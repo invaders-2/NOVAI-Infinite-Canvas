@@ -202,6 +202,13 @@ let checkoutAttempts = 0;
 let checkoutOpSeq = 0;
 let checkoutOpenOwner = 0;
 let checkoutOpenWait = null;
+let orderRequestSeq = 0;
+let liveOrderRequestId = 0;
+
+function invalidateOrderRequest() {
+    liveOrderRequestId = 0;
+    buyBusy.value = false;
+}
 
 function isCheckoutUrlUsable(url) {
     try {
@@ -452,11 +459,14 @@ async function buyPack(pack) {
         openCloudLogin();
         return;
     }
+    const requestId = ++orderRequestSeq;
+    liveOrderRequestId = requestId;
     buyBusy.value = true;
     buyError.value = '';
     helpShown.value = false;
     try {
         const order = await createRecharge({ pack_code: pack.code });
+        if (liveOrderRequestId !== requestId) return;
         if (!order.checkoutUrl) {
             reportCheckoutDiag('first', 'invalid_url');
             throw new Error('没拿到支付页地址，请稍后重试');
@@ -474,6 +484,7 @@ async function buyPack(pack) {
         void openCheckout();
         startOrderPolling(order);
     } catch (e) {
+        if (liveOrderRequestId !== requestId) return;
         if (e && e.status === 401) {
             toast('登录已过期，请重新登录 NOVAI 账号', { danger: true });
             openCloudLogin();
@@ -481,7 +492,7 @@ async function buyPack(pack) {
             buyError.value = String((e && e.message) || '创建订单失败，请稍后重试');
         }
     } finally {
-        buyBusy.value = false;
+        if (liveOrderRequestId === requestId) buyBusy.value = false;
     }
 }
 
@@ -495,6 +506,7 @@ function retryPolling() {
 }
 
 function exitFlow() {
+    invalidateOrderRequest();
     invalidateCheckoutOps();
     stopPolling();
     flowState.value = '';
@@ -504,6 +516,7 @@ function exitFlow() {
 }
 
 function backToApp() {
+    invalidateOrderRequest();
     invalidateCheckoutOps();
     stopPolling();
     closeRechargePage();
@@ -545,6 +558,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+    invalidateOrderRequest();
     invalidateCheckoutOps();
     window.removeEventListener('keydown', onKeydown, true);
     stopPolling();

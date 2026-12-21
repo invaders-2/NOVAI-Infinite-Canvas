@@ -49,14 +49,26 @@ function setup() {
         setTimeout: (fn) => { const id = nextTimer++; timers.set(id, fn); return id; },
         clearTimeout: (id) => { timers.delete(id); },
         event,
-        flowState: { value: 'waiting' },
+        flowState: { value: '' },
         helpShown: { value: false },
         stopPollingCalls: 0,
         stopPolling: () => { state.stopPollingCalls += 1; },
         loadCloud: async () => {},
         loadBilling: async () => {},
-        closeRechargePage: () => {},
+        closeRechargePage: () => { state.closeRechargeCalls = (state.closeRechargeCalls || 0) + 1; },
         onBeforeUnmount: fn => { state.unmount = fn; },
+        buyBusy: { value: false },
+        buyError: { value: '' },
+        cloud: { loggedIn: true, balance: 100 },
+        toastCalls: [],
+        toast: (...args) => { state.toastCalls.push(args); },
+        loginOpenCalls: 0,
+        openCloudLogin: () => { state.loginOpenCalls += 1; },
+        pollStarts: [],
+        startOrderPolling: order => { state.pollStarts.push(order); },
+        createRecharge: async () => ({ orderId: 'ord_default', checkoutUrl, credits: 500 }),
+        packAvailable: () => true,
+        pollBaseline: null,
     };
     vm.runInNewContext(mainHelpers, state);
     vm.runInNewContext(mainHandler, state);
@@ -71,8 +83,9 @@ function setup() {
     state.showCheckoutLink = { value: false };
     state.checkoutOpening = { value: false };
     vm.runInNewContext(vueLogic, state);
-    vm.runInNewContext(vue.slice(vue.indexOf('function exitFlow()'), vue.indexOf('function backToApp()')), state);
-    state.onKeydown = () => {};
+    vm.runInNewContext(vue.slice(vue.indexOf('function exitFlow()'), vue.indexOf('function toggleRow(key) {')), state);
+    vm.runInNewContext(vue.slice(vue.indexOf('function onKeydown(e) {'), vue.indexOf('watch(() => state.rechargeSection')), state);
+    vm.runInNewContext(vue.slice(vue.indexOf('async function buyPack(pack) {'), vue.indexOf('function retryPolling() {')), state);
     vm.runInNewContext(vue.slice(vue.indexOf('onBeforeUnmount(() => {'), vue.indexOf('</script>')), state);
     state.checkoutOpeningRef = state.checkoutOpening;
     state.api = api;
@@ -396,4 +409,138 @@ test('进行中：两个重试按钮都绑定 disabled 并显示正在打开，�
     assert.ok(copyLine && !copyLine.includes('disabled'), '复制支付链接按钮不应在打开中被禁用');
     assert.ok(!vue.includes(':disabled="checkoutOpening" @click="retryPolling"'), '继续查询不受打开中影响');
     assert.ok(!vue.includes(':disabled="checkoutOpening" @click="exitFlow"'), '返回档位不受打开中影响');
+});
+
+test('下单挂起后经返回软件 / Esc / 组件卸载退出，迟到的成功不打开、不轮询、不进 waiting', async () => {
+    const outcomes = [];
+    for (const mode of ['back', 'esc', 'unmount']) {
+        const s = setup();
+        const d = deferred();
+        s.createRecharge = () => d.promise;
+        const before = s.activeOrder.value;
+        const p = s.buyPack({ code: 'pack_1' });
+        assert.equal(s.buyBusy.value, true, mode + ': 下单中 busy');
+
+        if (mode === 'back') s.backToApp();
+        else if (mode === 'esc') s.onKeydown({ key: 'Escape', stopPropagation() {} });
+        else s.unmount();
+        if (mode !== 'unmount') s.unmount();
+        const busyAfterExit = s.buyBusy.value;
+
+        d.resolve({ orderId: 'ord_late', checkoutUrl, credits: 500 });
+        await p;
+        outcomes.push({
+            mode, opened: s.opened.length, pollStarts: s.pollStarts.length,
+            flowState: s.flowState.value, activeOrderSame: s.activeOrder.value === before,
+            buyError: s.buyError.value, busyAfterExit,
+            startLogs: s.logs.filter(line => line.endsWith('result=start')).length,
+        });
+    }
+    console.log('# 迟到成功计数', JSON.stringify(outcomes));
+    for (const o of outcomes) {
+        assert.equal(o.opened, 0, o.mode + ': 迟到的成功不得打开浏览器');
+        assert.equal(o.pollStarts, 0, o.mode + ': 不得启动订单轮询');
+        assert.notEqual(o.flowState, 'waiting', o.mode + ': 不得进入等待页');
+        assert.equal(o.activeOrderSame, true, o.mode + ': 不得改订单');
+        assert.equal(o.buyError, '', o.mode + ': 不得写错误');
+        assert.equal(o.busyAfterExit, false, o.mode + ': 退出后应可重新购买');
+        assert.equal(o.startLogs, 0, o.mode + ': 退出后不得记任何 checkout start');
+    }
+});
+
+test('退出后的迟到普通错误或 401 不再改提示、toast 或登录弹窗；当前有效请求错误仍正常', async () => {
+    for (const kind of ['error', '401']) {
+        const s = setup();
+        const d = deferred();
+        s.createRecharge = () => d.promise;
+        const p = s.buyPack({ code: 'pack_1' });
+        s.unmount();
+        if (kind === 'error') d.reject(new Error('boom'));
+        else d.reject(Object.assign(new Error('expired'), { status: 401 }));
+        await p;
+        assert.equal(s.buyError.value, '', kind + ': 不得写错误');
+        assert.equal(s.toastCalls.length, 0, kind + ': 不得 toast');
+        assert.equal(s.loginOpenCalls, 0, kind + ': 不得弹登录框');
+        assert.equal(s.flowState.value, '', kind + ': 状态不被改');
+    }
+
+    const s1 = setup();
+    s1.createRecharge = async () => { throw new Error('boom'); };
+    await s1.buyPack({ code: 'pack_1' });
+    assert.match(s1.buyError.value, /boom/);
+    assert.equal(s1.buyBusy.value, false);
+
+    const s2 = setup();
+    s2.createRecharge = async () => { throw Object.assign(new Error('expired'), { status: 401 }); };
+    await s2.buyPack({ code: 'pack_1' });
+    assert.equal(s2.toastCalls.length, 1);
+    assert.equal(s2.loginOpenCalls, 1);
+    assert.equal(s2.buyBusy.value, false);
+});
+
+test('A 退出重新进入后下单 B：A 在 B 等待中或 B 成功后返回都不影响 B 的忙碌、订单、提示和轮询', async () => {
+    for (const phase of ['duringB', 'afterB']) {
+        const s = setup();
+        const dA = deferred();
+        const dB = deferred();
+        let n = 0;
+        s.createRecharge = () => (++n === 1 ? dA.promise : dB.promise);
+        const pA = s.buyPack({ code: 'pack_1' });
+        s.unmount();
+        s.flowState.value = '';
+        assert.equal(s.buyBusy.value, false, '退出后应解除忙碌');
+        const pB = s.buyPack({ code: 'pack_2' });
+        assert.equal(s.buyBusy.value, true, 'B 应处于忙碌');
+
+        if (phase === 'duringB') {
+            dA.resolve({ orderId: 'ord_A', checkoutUrl, credits: 500 });
+            await pA;
+            assert.equal(s.buyBusy.value, true, 'A 迟到不得解除 B 的忙碌');
+            assert.equal(s.opened.length, 0);
+            assert.equal(s.pollStarts.length, 0);
+            assert.equal(s.checkoutHint.value, '', 'A 迟到不得改 B 的提示');
+            assert.notEqual(s.activeOrder.value.orderId, 'ord_A');
+            dB.resolve({ orderId: 'ord_B', checkoutUrl: 'https://creem.example/pay?id=B', credits: 500 });
+        } else {
+            dB.resolve({ orderId: 'ord_B', checkoutUrl: 'https://creem.example/pay?id=B', credits: 500 });
+        }
+        await pB;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(s.activeOrder.value.orderId, 'ord_B');
+        assert.equal(s.opened.length, 1);
+        assert.equal(s.pollStarts.length, 1);
+        assert.equal(s.pollStarts[0].orderId, 'ord_B');
+        assert.equal(s.flowState.value, 'waiting');
+        assert.match(s.checkoutHint.value, /已请求系统浏览器打开/);
+
+        if (phase === 'afterB') {
+            dA.resolve({ orderId: 'ord_A', checkoutUrl, credits: 500 });
+            await pA;
+        }
+        assert.equal(s.opened.length, 1, '仅 B 打开一次');
+        assert.equal(s.pollStarts.length, 1, '仅 B 启动一次轮询');
+        assert.equal(s.activeOrder.value.orderId, 'ord_B');
+    }
+});
+
+test('正常下单只打开一次并启动一次轮询；buyBusy 期间连续点击不重复下单', async () => {
+    const s = setup();
+    const d = deferred();
+    let createCalls = 0;
+    s.createRecharge = () => { createCalls += 1; return d.promise; };
+    const p1 = s.buyPack({ code: 'pack_1' });
+    const p2 = s.buyPack({ code: 'pack_1' });
+    const p3 = s.buyPack({ code: 'pack_1' });
+    assert.equal(createCalls, 1, '连续点击只能下一单');
+    assert.equal(s.buyBusy.value, true);
+    d.resolve({ orderId: 'ord_ok', checkoutUrl, credits: 500 });
+    await Promise.all([p1, p2, p3]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(s.buyBusy.value, false);
+    assert.equal(s.activeOrder.value.orderId, 'ord_ok');
+    assert.equal(s.flowState.value, 'waiting');
+    assert.equal(s.opened.length, 1);
+    assert.equal(s.pollStarts.length, 1);
+    assert.equal(s.pollStarts[0].orderId, 'ord_ok');
+    assert.match(s.checkoutHint.value, /已请求系统浏览器打开/);
 });
