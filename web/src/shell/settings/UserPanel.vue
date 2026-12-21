@@ -410,7 +410,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown, true));
                 <div class="up-r">
                     <label class="up-lb" for="up-nickname"><span>用户名<em class="up-req">*</em></span></label>
                     <label class="nv-field up-ctl">
-                        <input id="up-nickname" v-model="nickname" maxlength="40" placeholder="例如 Weiping" autocomplete="nickname" />
+                        <input id="up-nickname" v-model="nickname" maxlength="40" placeholder="请输入用户名" autocomplete="nickname" />
                     </label>
                 </div>
 

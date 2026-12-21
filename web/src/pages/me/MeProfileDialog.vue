@@ -248,7 +248,7 @@ onMounted(() => {
                     <div class="pe-frow">
                         <label class="pe-flabel" for="pe-nickname"><span class="pe-flabel-tx">用户名<em class="pe-req">*</em></span></label>
                         <div class="pe-fctl">
-                            <input id="pe-nickname" v-model="nickname" class="pe-input" maxlength="40" placeholder="例如 Weiping" @keydown.enter="save" />
+                            <input id="pe-nickname" v-model="nickname" class="pe-input" maxlength="40" placeholder="请输入用户名" @keydown.enter="save" />
                         </div>
                     </div>
                     <div class="pe-frow">
