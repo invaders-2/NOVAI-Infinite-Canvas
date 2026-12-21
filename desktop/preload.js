@@ -25,7 +25,9 @@ const api = {
   get_screen_sources: () => ipcRenderer.invoke('novai:recording-sources'),
   select_screen_source: (sourceId) => ipcRenderer.invoke('novai:recording-select-source', { sourceId }),
 
-  open_checkout: (url) => ipcRenderer.invoke('novai:open-checkout', url),
+  open_checkout: (url, attempt) => ipcRenderer.invoke('novai:open-checkout', url, attempt),
+  // 只传固定结果码，绝不传支付链接或异常原文；主进程会写入本地日志。
+  checkout_diag: (attempt, result) => ipcRenderer.send('novai:checkout-diag', { attempt, result }),
 
   // 数据目录 / 系统
   get_data_dir: () => ipcRenderer.invoke('novai:get-data-dir'),

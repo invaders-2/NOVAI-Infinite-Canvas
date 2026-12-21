@@ -3340,6 +3340,28 @@ function installDownloadHandler() {
   clog('download', '已注册 will-download 接管（每次下载弹系统「另存为」，默认落在上次保存目录）');
 }
 
+// 充值支付页打开诊断：只落固定结果码，不写链接、查询串、订单号或原始异常。
+const CHECKOUT_DIAG_RESULTS = new Set([
+  'start', 'invalid_url', 'bridge_missing', 'main_rejected', 'system_failed',
+  'accepted', 'timeout', 'ipc_error',
+]);
+function checkoutAttemptTag(attempt) {
+  return attempt === 'retry' ? 'retry' : 'first';
+}
+function logCheckoutDiag(attempt, result) {
+  if (!CHECKOUT_DIAG_RESULTS.has(result)) return;
+  clog('checkout', 'attempt=' + checkoutAttemptTag(attempt) + ' result=' + result);
+}
+function isMainWindowMainFrame(event) {
+  try {
+    if (!mainWindow || !event || event.sender !== mainWindow.webContents) return false;
+    if (event.senderFrame !== event.sender.mainFrame) return false;
+    return new URL(event.senderFrame.url).origin === new URL(appBaseUrl).origin;
+  } catch (_) {
+    return false;
+  }
+}
+
 function registerIpc() {
   // 渲染进程启动时主动取一次待打开的分享：事件可能早于它的监听注册（did-finish-load 竞态）。
   ipcMain.handle('novai:deep-link-take', () => deepLinkController.take());
@@ -3503,19 +3525,31 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle('novai:open-checkout', async (event, url) => {
-    try {
-      if (!mainWindow || event.sender !== mainWindow.webContents ||
-          event.senderFrame !== event.sender.mainFrame ||
-          new URL(event.senderFrame.url).origin !== new URL(appBaseUrl).origin) return false;
-      const target = new URL(url);
-      if (target.protocol !== 'https:' || target.username || target.password) return false;
-      await shell.openExternal(target.href);
-      return true;
-    } catch {
-      // 不记录含订单凭据的支付链接。
+  ipcMain.handle('novai:open-checkout', async (event, url, attempt) => {
+    if (!isMainWindowMainFrame(event)) {
+      logCheckoutDiag(attempt, 'main_rejected');
       return false;
     }
+    let target = null;
+    try { target = new URL(url); } catch (_) {}
+    if (!target || target.protocol !== 'https:' || target.username || target.password) {
+      logCheckoutDiag(attempt, 'invalid_url');
+      return false;
+    }
+    try {
+      await shell.openExternal(target.href);
+    } catch (_) {
+      logCheckoutDiag(attempt, 'system_failed');
+      return false;
+    }
+    logCheckoutDiag(attempt, 'accepted');
+    return true;
+  });
+
+  ipcMain.on('novai:checkout-diag', (event, payload) => {
+    if (!isMainWindowMainFrame(event)) return;
+    if (!payload || typeof payload.result !== 'string') return;
+    logCheckoutDiag(payload.attempt, payload.result);
   });
 
   ipcMain.handle('novai:get-data-dir', () => dataDir);

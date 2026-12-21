@@ -196,16 +196,73 @@ function openExternal(url) {
     try { window.open(target, '_blank', 'noopener'); } catch (e) {}
 }
 
+const CHECKOUT_OPEN_TIMEOUT_MS = 8000;
+let checkoutAttempts = 0;
+
+function isCheckoutUrlUsable(url) {
+    try {
+        const target = new URL(url);
+        return target.protocol === 'https:' && !target.username && !target.password;
+    } catch {
+        return false;
+    }
+}
+
+function reportCheckoutDiag(attempt, result) {
+    const api = window.pywebview?.api;
+    if (api?.checkout_diag) {
+        try { api.checkout_diag(attempt, result); return; } catch (e) {}
+    }
+    // 旧壳没有 checkout_diag，退回 console；Electron 的渲染 console 会汇入本地日志。
+    try { console.info('[checkout] attempt=' + attempt + ' result=' + result); } catch (e) {}
+}
+
 async function openCheckout() {
     const order = activeOrder.value;
+    const attempt = checkoutAttempts > 0 ? 'retry' : 'first';
+    checkoutAttempts += 1;
     checkoutHint.value = '';
+    reportCheckoutDiag(attempt, 'start');
+    if (!isCheckoutUrlUsable(order.checkoutUrl)) {
+        reportCheckoutDiag(attempt, 'invalid_url');
+        if (order === activeOrder.value) checkoutHint.value = '支付页地址无效，请返回档位重新下单。';
+        return;
+    }
+    const api = window.pywebview?.api;
+    if (api?.open_checkout) {
+        let timer = 0;
+        let outcome;
+        try {
+            outcome = await Promise.race([
+                api.open_checkout(order.checkoutUrl, attempt),
+                new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), CHECKOUT_OPEN_TIMEOUT_MS); }),
+            ]);
+        } catch (e) {
+            reportCheckoutDiag(attempt, 'ipc_error');
+            if (order === activeOrder.value) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+            return;
+        } finally {
+            clearTimeout(timer);
+        }
+        if (outcome === 'timeout') {
+            reportCheckoutDiag(attempt, 'timeout');
+            if (order === activeOrder.value) checkoutHint.value = '系统打开浏览器没有响应，请复制支付链接到浏览器打开。';
+            return;
+        }
+        if (outcome !== true) {
+            if (order === activeOrder.value) checkoutHint.value = '未能打开支付页，请复制支付链接到浏览器打开。';
+            return;
+        }
+        // 系统只确认受理，不代表浏览器真的弹出来了；提示复制链接的退路。
+        if (order === activeOrder.value) checkoutHint.value = '已请求系统浏览器打开。如果没看到支付页，请复制支付链接到浏览器打开。';
+        return;
+    }
     try {
-        const api = window.pywebview?.api;
-        if (api?.open_checkout) {
-            if (!await api.open_checkout(order.checkoutUrl)) throw new Error();
-        } else if (api) {
+        if (api) {
             // 旧桌面壳会拦截新窗口并交给系统，无法通过返回值判断成功。
+            reportCheckoutDiag(attempt, 'bridge_missing');
             window.open(order.checkoutUrl, '_blank', 'noopener');
+            if (order === activeOrder.value) checkoutHint.value = '已请求打开浏览器。如果没看到支付页，请复制支付链接到浏览器打开。';
         } else {
             // 直接使用 noopener 时成功也会返回 null。先隔离空白页再导航。
             const tab = window.open('about:blank', '_blank');
@@ -357,13 +414,16 @@ async function buyPack(pack) {
     helpShown.value = false;
     try {
         const order = await createRecharge({ pack_code: pack.code });
-        if (!order.checkoutUrl) throw new Error('没拿到支付页地址，请稍后重试');
-        let target;
-        try { target = new URL(order.checkoutUrl); } catch {}
-        if (target?.protocol !== 'https:' || target.username || target.password) {
+        if (!order.checkoutUrl) {
+            reportCheckoutDiag('first', 'invalid_url');
+            throw new Error('没拿到支付页地址，请稍后重试');
+        }
+        if (!isCheckoutUrlUsable(order.checkoutUrl)) {
+            reportCheckoutDiag('first', 'invalid_url');
             throw new Error('支付页地址无效，请稍后重试');
         }
         showCheckoutLink.value = false;
+        checkoutAttempts = 0;
         activeOrder.value = order;
         pollBaseline = cloud.balance;
         flowState.value = 'waiting';
