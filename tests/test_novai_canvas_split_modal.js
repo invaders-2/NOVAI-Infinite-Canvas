@@ -187,9 +187,9 @@ const lgTools = legacy.slice(legacy.indexOf('{layerGroup ? <>'), legacy.indexOf(
 assert(lgTools.length > 200 && (lgTools.match(/<FloatMenuButton /g) || []).length === 6, '收起态组工具条 6 颗都是 FloatMenuButton（编辑 / 展开·收起 / 合成 / 导出 / 解散 / 更多）');
 assert(!/<button/.test(lgTools), '收起态组工具条里没有裸 <button>（不另造常显按钮）');
 assert(!legacy.includes('data-fm-text'), '没有开「常显文字」开关（data-fm-text）');
-assert(fmCss.includes('.cn-root .cn-fm-btn {') && fmCss.includes('width: 36px'), '按钮固定 36×36 方块（悬停不撑宽）');
-assert(fmCss.includes('.cn-root .cn-fm-bubble') && fmCss.includes('max-width: 260px'), '全条唯一 .cn-fm-bubble：指针落在哪一颗，才在那一颗上方显示短标签');
-assert(fmCss.includes('.cn-root .cn-fm-bubble[data-on="1"]'), '指针落在哪一颗才显示那一颗的气泡（不是整条常显文字）');
+assert(/\.cn-root \.cn-fm-label \{[^}]*max-width: 0;/.test(fmCss), '标签折叠态 max-width:0：默认只剩一颗 36×36 图标');
+assert(/\.cn-root \.cn-fm-label \{[^}]*max-width \.16s var\(--fm-ease\)/.test(fmCss), '标签展开沿用 .16s 同一条曲线（和其它节点完全一致，没有另造一套）');
+assert(fmCss.includes('.cn-root .cn-fm-btn.is-open .cn-fm-label { margin-left: 6px; opacity: 1;'), '指针落在哪一颗才展开那一颗（不是整条常显文字）');
 assert(legacy.includes('展开：把 ${kids} 层铺到画布上') && legacy.includes('收起：合成为一张预览'), '展开/收起那颗同样是图标 + 悬停长标签 + title 提示');
 assert(legacy.includes('composeLayerNode(store, node.id)') && legacy.includes('await placeCompositeNode(store, gid)'), '合成 = 先播收拢再 placeCompositeNode');
 assert(legacy.includes('const COMPOSITE_MS = 150;'), '合成收拢 150ms');
@@ -404,7 +404,7 @@ assert(built.includes('/api/canvas/split/erase'), '构建产物包含擦字接�
 assert(built.includes('层压着文字，可在编辑里擦掉'), '构建产物包含完成提示「有 N 层压着文字，可在编辑里擦掉」');
 assert(built.includes('eraseTextLayer') || built.includes('擦字失败'), '构建产物包含 eraseTextLayer 的调用与失败文案');
 assert(builtCss.includes('.gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}'), '构建产物 CSS 带组框 12px 圆角');
-assert(builtCss.includes('.cn-fm-bubble{') && builtCss.includes('max-width:260px'), '构建产物 CSS 也是「固定图标 + 单气泡」那一套');
+assert(builtCss.includes('.cn-root .cn-fm-label{max-width:0') && builtCss.includes('.cn-fm-btn.is-open .cn-fm-label{margin-left:6px'), '构建产物 CSS 也是「默认收图标、悬停长标签」那一套');
 assert(/\.ie-dialog\.split\{[^}]*width:min\(1280px,100%\);height:min\(800px,100%\)/.test(builtCss), '构建产物 CSS 带限宽限高的拆分浮层');
 assert(!builtCss.includes('.ie-dialog.split.full'), '构建产物 CSS 不再有 refine 整屏规则');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');

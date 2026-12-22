@@ -329,9 +329,8 @@
 /* 节点工具条 #ntb 的观感 / 动效 / 交互全在 float-menu.css 的 .cn-fm 里（和多选条 / 分组 / 堆叠共用一套 dock 皮肤）：
    这里只留层级 —— id 选择器优先级比 .cn-fm 高，再写底色 / 圆角 / 投影会把 dock 压回旧的磨砂胶囊 */
 .cn-root #ntb{z-index:25}
-/* 分组之间用 6px 空白分隔（不画发丝线）；「再来一张」前要 ≥20px 净距，用 12px 的宽间隔（4+12+4） */
+/* 分组之间用 6px 空白分隔（不画发丝线） */
 .cn-root #ntb .vsep{width:6px;height:18px;background:none;margin:0}
-.cn-root #ntb .vsep.wide{width:12px}
 /* 空图片节点只有一颗「上传」：和整条 dock 同一套容器（padding 7 / 圆角 14 / 高 50 / 同款磨砂玻璃），
    里面一颗 36 高的按钮常显图标 + 文字；hover 时白色 12% 软底铺满这颗按钮 */
 /* 玻璃 V2（和 float-menu.css 的 .cn-fm 同一套）：74% 深色底 + 6% 白雾；暗色 80% + 4% 白雾 */
@@ -3852,6 +3851,13 @@ body:has([data-tabledoc]) #pop{z-index:90}
 .cn-root .gnode .nhead .lpartial:hover{background:rgba(var(--ink),.14);color:var(--fg)}
 .cn-root .gnode .nhead .lpartial:active{transform:scale(.97)}
 @media (prefers-reduced-motion: reduce){.cn-root .gnode .nhead .lpartial{transition:none}}
+
+/* 图层组工具条的四颗文字按钮：标签常显（图标 + 文字并排），只有「更多」保持折叠的图标按钮。
+   折叠 / 展开内距都按 12px 算，展开前后宽度一致，滑块不会跟着跳。 */
+.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"],
+.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"].is-open,
+.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"]:focus-visible{padding:0 12px}
+.cn-root .cn-fm .cn-fm-btn[data-fm-text="1"] .cn-fm-label{display:inline;max-width:max-content;margin-left:6px;opacity:1;transform:none;filter:none;transition:none}
 
 .cn-root .layer-row{display:flex;align-items:center;gap:6px;min-height:32px;padding:4px 6px 4px 8px;border-radius:9px;cursor:pointer;-webkit-app-region:no-drag}
 .cn-root .layer-row:hover,.cn-root .layer-row:focus-within{background:rgba(var(--ink),.06)}

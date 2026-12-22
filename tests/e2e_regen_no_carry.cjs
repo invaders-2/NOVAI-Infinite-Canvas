@@ -331,9 +331,6 @@ async function scenarioA(browser, api, calls) {
     const btn = page.locator('#ntb [data-tb="rerun"]');
     await btn.waitFor({ state: 'visible', timeout: 15000 });
     check('A 工具条「再来一张」按钮可见（点的是结果节点 R）', await btn.isVisible(), { count: await btn.count() });
-    // 1222：再来一张改两步确认（第一次只进入确认态，>300ms 后再点才真生成）
-    await btn.click();
-    await page.waitForTimeout(360);
     await btn.click();
     await waitCalls(calls, 1, 30000);
     const request = calls.image[0];

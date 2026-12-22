@@ -1,53 +1,78 @@
 /**
- * 浮动工具条（Floating Dock / Native）：
- *   · 按钮永远固定方块（36×36；手机 32×32）。悬停只换滑块，不撑宽、不挪位。
- *   · 一条工具栏只有一个气泡（.cn-fm-bubble，挂在 .cn-root 下、position: fixed，不受裁剪）：
- *     首次进入 120ms 后出现；已显示时换到旁边按钮，立即换字并 160ms 滑过去；
- *     停留 600ms 才补第二行说明；置灰按钮直接给原因；离开整条 90ms 后淡出。
- *   · 刚出现时指针已经压在条上：指针移动 >6px 或满 500ms 前忽略鼠标点击（防双击穿透）。
+ * 浮动工具条（Floating Dock / Native）：参照 Framer 的 Floating Dock。
+ *   · 平时只有 36×36 的图标方块；指针落在哪一颗，只让那一颗的标签长出来（max-width 写实测 px 才能连续插值）
+ *   · 悬停底色由条内的滑块（.cn-fm-hl）承担，按钮自己不加底色、不上浮
+ *   · 整条位置永远不动，只让标签在条内长出来；按折叠宽度定位的条（#ntb）用 margin-left 补回视觉中心
  */
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type FocusEvent, type MouseEventHandler, type ReactNode } from "react";
-import { createPortal } from "react-dom";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type MouseEventHandler, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 import "./float-menu.css";
 
-/** 首次进入工具条，延迟 120ms 才出气泡（扫过时不要一闪） */
-const SHOW_DELAY = 120;
-/** 气泡停在同一颗按钮 600ms 后，再补第二行说明 */
-const DESC_DELAY = 600;
-/** 指针离开整条 90ms 后才淡出（穿过按钮缝隙时不闪） */
-const LEAVE_DELAY = 90;
-/** 气泡和按钮之间的缝 */
-const BUBBLE_GAP = 8;
-/** 气泡离画布边缘至少留这么多 */
-const BUBBLE_MARGIN = 8;
-/** 刚出现时防穿透：指针移动不超过 6px、且不超 500ms 之前，忽略鼠标点击 */
-const GUARD_DISTANCE = 6;
-const GUARD_MS = 500;
-/** 「再来一张」两步确认：第一次点后的 300ms 内忽略点击（双击不能直接生成） */
-const CONFIRM_QUIET_MS = 300;
-/** 两步确认的等待窗口：3 秒没点就恢复原样 */
-const CONFIRM_TIMEOUT_MS = 3000;
+/** 展开一颗时左右各长出来的内距（折叠态是 36×36 的方块、内距 0；展开态 padding 0 12px） */
+const OPEN_PAD_X = 12;
+/** 展开时标签与图标（或装饰）之间的间距：由 .is-open .cn-fm-label 的 margin-left 给，按钮本身 gap 是 0 */
+const LABEL_GAP = 6;
+/** 指针从按钮缝隙穿过去时会先 leave 再 over，立刻折叠会闪：留 90ms（旧实现同值） */
+const COLLAPSE_DELAY = 90;
 
-/* ---------- 全局最近指针位置：条出现的那一刻用它判「指针是不是已经压在条上」 ---------- */
-type PointerMark = { x: number; y: number; type: string };
-let lastPointer: PointerMark | null = null;
-let pointerTracked = false;
-function trackPointer() {
-  if (pointerTracked || typeof window === "undefined") return;
-  pointerTracked = true;
-  const mark = (e: PointerEvent) => { lastPointer = { x: e.clientX, y: e.clientY, type: e.pointerType || "mouse" }; };
-  window.addEventListener("pointermove", mark, { capture: true, passive: true });
-  window.addEventListener("pointerdown", mark, { capture: true, passive: true });
+const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** 条上有反向缩放（scale）和画布缩放，量出来的 rect 都带着它，得除回菜单自己的坐标 */
+function localScale(menu: HTMLElement): number {
+  let scale = 1;
+  for (let node: HTMLElement | null = menu; node; node = node.parentElement) {
+    const cs = getComputedStyle(node);
+    const zoom = parseFloat(cs.zoom);
+    if (zoom > 0) scale *= zoom;
+    const transform = cs.transform;
+    if (transform && transform !== "none") {
+      const values = transform.slice(transform.indexOf("(") + 1, -1).split(",").map(Number);
+      if (values.length >= 4) scale *= Math.hypot(values[0], values[1]) || 1;
+    }
+    const own = cs.scale;
+    if (own && own !== "none") {
+      const ownScale = Math.abs(parseFloat(own));
+      if (ownScale > 0) scale *= ownScale;
+    }
+  }
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
 }
-trackPointer();
 
-const inBox = (r: DOMRect, x: number, y: number) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-const buttonDisabled = (btn: HTMLButtonElement) => btn.disabled || btn.getAttribute("aria-disabled") === "true";
-const buttonLabel = (btn: HTMLElement) => (btn.dataset.fmLabel || btn.getAttribute("aria-label") || btn.textContent || "").trim();
-const buttonTip = (btn: HTMLElement) => (btn.dataset.fmTip || "").trim();
-/** 取工具栏里直接挂的按钮（多选条里的计数、运行中文字这类 span 不算） */
+/** max-width:0 + overflow:hidden 会把标签盒子压扁，只能量文字本身的宽（Range） */
+function naturalWidth(span: HTMLElement, scale: number): number {
+  try {
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return range.getBoundingClientRect().width / scale;
+  } catch { return (span.scrollWidth || 0) / scale; }
+}
+
+const labelOf = (btn: HTMLElement) => btn.querySelector<HTMLElement>(":scope > .cn-fm-label");
 const buttonsOf = (menu: HTMLElement) => Array.from(menu.querySelectorAll<HTMLButtonElement>(":scope > .cn-fm-btn"));
+/** 收起一颗：标签 max-width 归零、展开态样式摘掉（高度 / 宽度都靠过渡自己回去） */
+function closeButton(btn: HTMLElement) {
+  const span = labelOf(btn);
+  if (span) span.style.maxWidth = "";
+  btn.classList.remove("is-open");
+}
+/**
+ * 这颗按钮还差多少才长到展开态：按「展开后的宽度 - 当前宽」算（已经展开完就是 0）。
+ * 不能拿标签当前位置换算：折叠态被 36 的方块兜着、内容居中，标签可见位置比它在展开态里的排位偏右，
+ * 量出来会多算半个留白。图标 / 装饰的宽不随过渡变化，所以直接拼固定部分 + 文字宽。
+ */
+function growthOf(btn: HTMLElement, scale: number): number {
+  const span = labelOf(btn); if (!span) return 0;
+  // 移动端标签 display:none：不展开、也不参与补偿
+  if (getComputedStyle(span).display === "none") return 0;
+  let inner = 0;
+  for (const child of Array.from(btn.children)) {
+    if (child === span) continue;
+    const cs = getComputedStyle(child);
+    inner += child.getBoundingClientRect().width / scale + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0);
+  }
+  const open = OPEN_PAD_X * 2 + inner + LABEL_GAP + naturalWidth(span, scale);
+  return Math.max(0, open - btn.getBoundingClientRect().width / scale);
+}
 
 export type FloatMenuBarProps = {
   /** 是否显示整条（不传 = 一直显示；显隐交给外面，条自己不猜） */
@@ -60,259 +85,154 @@ export type FloatMenuBarProps = {
   data?: Record<string, string>;
   onPointerDown?: MouseEventHandler<HTMLDivElement>;
   onDoubleClick?: MouseEventHandler<HTMLDivElement>;
-  /** 指针离开整条（给「再来一张」这类两步确认复位用） */
-  onPointerLeave?: () => void;
+  /**
+   * 外部给定位的用法（#ntb / 多选条）打开「展开时保持视觉中心」的补偿：
+   * 它们的 left 是按折叠宽度算的，标签长出来后要往左挪半个增量，才和旧画布那种居中向两边长一致。
+   * FloatMenu（自带 left:50% + translate(-50%)）不要开这个，否则会重复补偿。
+   */
+  compensate?: boolean;
 };
 
-type BubbleContent = { label: string; desc: string };
-
 /** 只管视觉 / 动效 / 交互，**不带定位**：给已经有自己定位方案的调用方（节点工具条 #ntb）复用 */
-export const FloatMenuBar = forwardRef<HTMLDivElement, FloatMenuBarProps>(function FloatMenuBar({ show = true, className, style, id, children, data, onPointerDown, onDoubleClick, onPointerLeave }, ref) {
+export const FloatMenuBar = forwardRef<HTMLDivElement, FloatMenuBarProps>(function FloatMenuBar({ show = true, className, style, id, children, data, onPointerDown, onDoubleClick, compensate = false }, ref) {
   const menuRef = useRef<HTMLDivElement>(null);
   const hlRef = useRef<HTMLSpanElement>(null);
-  const bubbleRef = useRef<HTMLDivElement>(null);
-
-  /** 指针在不在整条里（pointerenter / leave 维护）；换颗看 hitRef */
-  const insideRef = useRef(false);
-  const hitRef = useRef<HTMLButtonElement | null>(null);
-  const hoveredRef = useRef<HTMLButtonElement | null>(null);
-  const bubbleBtnRef = useRef<HTMLButtonElement | null>(null);
-  const bubbleOnRef = useRef(false);
-  const freshBubbleRef = useRef(false);
-  const showTimerRef = useRef<number | null>(null);
-  const hideTimerRef = useRef<number | null>(null);
-  const descTimerRef = useRef<number | null>(null);
-
-  /** 防穿透：条刚出现且指针已压在条上时，记下指针位置；移动 >6px 或满 500ms 解禁 */
-  const guardRef = useRef<{ x: number; y: number } | null>(null);
-  const guardTimerRef = useRef<number | null>(null);
-
-  const [bubble, setBubble] = useState<BubbleContent | null>(null);
-  const [bubbleOn, setBubbleOn] = useState(false);
-  const [portalHost, setPortalHost] = useState<HTMLElement | null>(null);
-
+  const inside = useRef(false);
+  const collapseTimer = useRef<number | null>(null);
+  const hovered = useRef<HTMLButtonElement | null>(null);
+  const lastX = useRef<number | null>(null);
+  /** 展开时为了保持视觉中心而下过的 margin-left 补偿（收起 / 外部重渲染后要归零） */
+  const marginRef = useRef(0);
   useImperativeHandle(ref, () => menuRef.current as HTMLDivElement, []);
 
   const setHighlightOpacity = (value: string) => { const hl = hlRef.current; if (hl) hl.style.opacity = value; };
 
-  const clearTimer = (slot: typeof showTimerRef) => {
-    if (slot.current !== null) { clearTimeout(slot.current); slot.current = null; }
-  };
-
-  const clearGuard = () => {
-    guardRef.current = null;
-    if (menuRef.current) delete menuRef.current.dataset.guard;
-    if (guardTimerRef.current !== null) { clearTimeout(guardTimerRef.current); guardTimerRef.current = null; }
-  };
-
-  /** 滑块只跟 36×36 的方块走：按按钮当前矩形摆，宽度就是方块本身的宽（不再有展开增量） */
-  const placeHighlight = (btn: HTMLButtonElement) => {
+  /** 把滑块摆到这一颗展开后的位置：宽 = 按钮当前宽 + 它还要长出来的那截 */
+  const placeHighlight = useCallback((btn: HTMLButtonElement) => {
     const menu = menuRef.current, hl = hlRef.current;
     if (!menu || !hl) return;
+    if (btn.disabled) { setHighlightOpacity("0"); hovered.current = null; return; }
+    const scale = localScale(menu);
     const menuRect = menu.getBoundingClientRect();
     const btnRect = btn.getBoundingClientRect();
-    const scale = menu.offsetWidth ? menuRect.width / menu.offsetWidth : 1;
-    const k = scale > 0 ? scale : 1;
-    const PAD = 7;
-    const width = Math.max(0, btnRect.width / k);
-    const maxW = menu.clientWidth;
-    const left = Math.min(Math.max((btnRect.left - menuRect.left) / k, PAD), Math.max(PAD, maxW - PAD - width));
-    const height = Math.min(36, Math.max(0, menu.clientHeight - PAD * 2));
+    hovered.current = btn;
+    // 滑块和按钮同尺寸（只有指针那一颗会长），夹在条的内边距盒里：条被 max-width 截断时末尾按钮会溢出，
+    // 高亮不能跟着跑出去（否则会在圆角处露头）。
+    const PAD = 7, HL_H = 36;
+    // 滑块块宽按展开后算，clamp 也得按展开后的总宽：只有一颗按钮的条（生成中的「停止」）展开后
+    // 不会再派发 pointerover，用折叠宽度 clamp 会把这步错算永久冻在右边界上
+    const grew = growthOf(btn, scale);
+    const maxW = parseFloat(getComputedStyle(menu).maxWidth) || Infinity;
+    const finalW = Math.min(menu.clientWidth + grew, maxW);
+    const width = Math.min(Math.max(0, btnRect.width / scale + grew), Math.max(0, finalW - PAD * 2));
+    const height = Math.min(HL_H, Math.max(0, menu.clientHeight - PAD * 2));
+    const left = Math.min(Math.max((btnRect.left - menuRect.left) / scale, PAD), Math.max(PAD, finalW - PAD - width));
     const top = Math.min(Math.max((menu.clientHeight - height) / 2, PAD), Math.max(PAD, menu.clientHeight - PAD - height));
     hl.style.left = left + "px";
     hl.style.top = top + "px";
     hl.style.width = width + "px";
     hl.style.height = height + "px";
     hl.style.opacity = "1";
-  };
-
-  const clearBubbleTimers = () => {
-    clearTimer(showTimerRef);
-    clearTimer(descTimerRef);
-  };
-
-  const hideBubble = () => {
-    clearBubbleTimers();
-    bubbleOnRef.current = false;
-    bubbleBtnRef.current = null;
-    hoveredRef.current = null;
-    hitRef.current = null;
-    setBubbleOn(false);
-    setHighlightOpacity("0");
-  };
-
-  /** 给这一颗显示（或立即换字）气泡；首次出现和已显示时换颗都走这里 */
-  const showBubbleFor = (btn: HTMLButtonElement) => {
-    const label = buttonLabel(btn);
-    const tip = buttonTip(btn);
-    const desc = tip && tip !== label ? tip : "";
-    const disabled = buttonDisabled(btn);
-    const wasOn = bubbleOnRef.current;
-    clearTimer(descTimerRef);
-    bubbleBtnRef.current = btn;
-    bubbleOnRef.current = true;
-    freshBubbleRef.current = !wasOn;
-    setBubble({ label, desc: disabled ? desc : "" });
-    setBubbleOn(true);
-    // 置灰按钮直接显示原因；正常的先只显示短标签，600ms 后还停在这一颗才补说明
-    if (desc && !disabled) {
-      descTimerRef.current = window.setTimeout(() => {
-        descTimerRef.current = null;
-        if (bubbleBtnRef.current === btn) setBubble((prev) => (prev ? { ...prev, desc } : prev));
-      }, DESC_DELAY);
-    }
-  };
-
-  const syncAt = (clientX: number, clientY: number) => {
-    const menu = menuRef.current;
-    if (!menu || !insideRef.current) return;
-    const hit = buttonsOf(menu).find((btn) => inBox(btn.getBoundingClientRect(), clientX, clientY)) || null;
-    if (hit === hitRef.current) return;
-    hitRef.current = hit;
-    if (!hit) { hoveredRef.current = null; setHighlightOpacity("0"); return; }
-    if (buttonDisabled(hit)) { hoveredRef.current = null; setHighlightOpacity("0"); }
-    else { hoveredRef.current = hit; placeHighlight(hit); }
-    if (bubbleOnRef.current) {
-      // 已显示：立即换字 + 滑过去；不重新淡入
-      showBubbleFor(hit);
-    } else if (showTimerRef.current === null) {
-      // 首次进入整条：等 120ms 才出现（期间移到哪颗就显示哪颗）
-      showTimerRef.current = window.setTimeout(() => {
-        showTimerRef.current = null;
-        if (insideRef.current && hitRef.current) showBubbleFor(hitRef.current);
-      }, SHOW_DELAY);
-    }
-  };
-
-  /** 气泡挂到 .cn-root 下：fixed 定位，不吃 #stage 的 overflow: hidden，也不受工具栏 scale 影响 */
-  useLayoutEffect(() => {
-    if (!portalHost) {
-      const host = (menuRef.current?.closest(".cn-root") as HTMLElement | null) || document.body;
-      setPortalHost(host);
-    }
-  }, [portalHost]);
-
-  /** 摆气泡：居中在所指按钮上方 8px；上面放不下就翻到下方；左右钳在画布内 */
-  useLayoutEffect(() => {
-    if (!bubbleOn) return;
-    const el = bubbleRef.current, btn = bubbleBtnRef.current;
-    if (!el || !btn) return;
-    const br = btn.getBoundingClientRect();
-    const w = el.offsetWidth, h = el.offsetHeight;
-    const stage = document.getElementById("stage")?.getBoundingClientRect();
-    const sl = stage ? stage.left : 0;
-    const sr = stage ? stage.right : window.innerWidth;
-    const st = stage ? stage.top : 0;
-    const sb = stage ? stage.bottom : window.innerHeight;
-    const cx = br.left + br.width / 2;
-    const x = Math.max(sl + BUBBLE_MARGIN, Math.min(cx - w / 2, sr - BUBBLE_MARGIN - w));
-    const above = br.top - BUBBLE_GAP - h >= st + BUBBLE_MARGIN;
-    let y = above ? br.top - BUBBLE_GAP - h : br.bottom + BUBBLE_GAP;
-    if (!above) y = Math.min(y, Math.max(st + BUBBLE_MARGIN, sb - BUBBLE_MARGIN - h)); // 下方也放不下就钳住，别被裁
-    const transform = "translate3d(" + Math.round(x) + "px, " + Math.round(y) + "px, 0)";
-    if (freshBubbleRef.current) {
-      // 首次出现直接到位（淡入），不能从 (0,0) 滑过来
-      el.style.transition = "none";
-      el.style.transform = transform;
-      void el.offsetWidth;
-      el.style.transition = "";
-      freshBubbleRef.current = false;
-    } else {
-      el.style.transform = transform;
-    }
-    el.dataset.side = above ? "top" : "bottom";
-  }, [bubbleOn, bubble]);
+  }, []);
 
   /**
-   * 新出现（挂载 / show=true）时，若指针已压在条上：开防穿透。
-   * 必须用 useEffect 而不是 useLayoutEffect：父层 SelectionUI 的 layout effect 才把 #ntb 从 OFFSCREEN 挪到
-   * 正确位置（React 的 layout effect 先子后父），在这里量才能量到真正盖住指针的那条。
+   * 外部给定位的用法（#ntb）left 是按折叠宽度算的：展开某颗时往左挪半个增量，视觉中心才停在原地。
+   * 用 margin-left 而不是 translate，避免和 .cn-fm-anchored 的 translate / 内联 scale 互相覆盖；
+   * margin-left 也带同一条过渡曲线，展开过程中中心一直是稳的。
    */
-  useEffect(() => {
-    if (!show) return;
+  const compensateFor = useCallback((before: DOMRect, scale: number, grown: number) => {
+    const menu = menuRef.current;
+    if (!menu || !compensate || grown <= 0) return;
+    const visual = scale > 0 ? scale : 1;
+    const parentW = menu.parentElement?.clientWidth || window.innerWidth;
+    const maxW = parseFloat(getComputedStyle(menu).maxWidth) || Infinity;
+    // 展开后的宽度会被 max-width 截住（12 个标签的天然宽度比上限略大）：按截断后的宽度算补偿，
+    // 否则会多挪「被截掉的那一半」，中心差几像素
+    const widened = Math.min(before.width / visual + grown, maxW) - before.width / visual;
+    let margin = -widened / 2;
+    // 补偿后整条不能出视口：宁可略微偏离中心，也不能跑出画布
+    const leftLimit = (8 - before.left) / visual;
+    const rightLimit = (parentW - 8 - before.left) / visual - (before.width / visual + widened);
+    margin = leftLimit > rightLimit ? leftLimit : Math.min(Math.max(margin, leftLimit), rightLimit);
+    menu.style.marginLeft = margin + "px";
+    marginRef.current = margin;
+  }, [compensate]);
+
+  /** 只展开指针所在那一颗（整条一起展开是旧行为，会把 dock 撑成一排文字） */
+  const openButton = useCallback((btn: HTMLButtonElement) => {
+    const menu = menuRef.current;
+    if (!menu || btn === hovered.current) return;
+    const scale = localScale(menu);
+    // 折叠态几何要在改 DOM 之前量：写 max-width / 加 is-open 之后，getBoundingClientRect 拿到的是过渡起点
+    const before = menu.getBoundingClientRect();
+    const grew = growthOf(btn, scale);
+    const span = labelOf(btn);
+    const width = span ? naturalWidth(span, scale) : 0;
+    const prev = hovered.current;
+    if (prev) closeButton(prev);
+    hovered.current = btn;
+    btn.classList.add("is-open");
+    if (span && width > 0) span.style.maxWidth = width + "px";
+    compensateFor(before, scale, grew);
+  }, [compensateFor]);
+
+  const collapse = useCallback(() => {
     const menu = menuRef.current;
     if (!menu) return;
-    const rect = menu.getBoundingClientRect();
-    const lp = lastPointer;
-    const onPoint = !!lp && lp.type !== "touch" && inBox(rect, lp.x, lp.y);
-    let hovering = false;
-    try { hovering = menu.matches(":hover"); } catch { /* 老浏览器没有 :hover 匹配也靠 lastPointer */ }
-    if (!onPoint && !hovering) return;
-    guardRef.current = { x: lp ? lp.x : rect.left + rect.width / 2, y: lp ? lp.y : rect.top + rect.height / 2 };
-    menu.dataset.guard = "1";
-    if (guardTimerRef.current !== null) clearTimeout(guardTimerRef.current);
-    guardTimerRef.current = window.setTimeout(() => { clearGuard(); }, GUARD_MS);
-  }, [show]);
-
-  /** 防穿透解禁：指针动了超过 6px */
-  useEffect(() => {
-    if (!show) return;
-    const onMove = (e: PointerEvent) => {
-      const g = guardRef.current;
-      if (g && Math.hypot(e.clientX - g.x, e.clientY - g.y) > GUARD_DISTANCE) clearGuard();
-    };
-    window.addEventListener("pointermove", onMove, { capture: true, passive: true });
-    return () => window.removeEventListener("pointermove", onMove, true);
-  }, [show]);
-
-  /** show 变 false（取消选中 / 开始拖动）立刻收起，别等指针事件 */
-  useEffect(() => {
-    if (show) return;
-    insideRef.current = false;
-    clearTimer(showTimerRef);
-    clearTimer(hideTimerRef);
-    hideBubble();
-  }, [show]);
-
-  useEffect(() => () => { clearTimer(showTimerRef); clearTimer(descTimerRef); clearTimer(hideTimerRef); clearGuard(); }, []);
-
-  const onEnter = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === "touch") return; // 触屏不出气泡
-    insideRef.current = true;
-    clearTimer(hideTimerRef);
-    syncAt(e.clientX, e.clientY);
-  };
-
-  const onLeave = () => {
-    insideRef.current = false;
-    hitRef.current = null;
-    hoveredRef.current = null;
-    clearTimer(showTimerRef);
+    for (const btn of buttonsOf(menu)) closeButton(btn);
+    if (marginRef.current) { menu.style.marginLeft = ""; marginRef.current = 0; }
+    hovered.current = null;
     setHighlightOpacity("0");
-    clearTimer(hideTimerRef);
-    hideTimerRef.current = window.setTimeout(() => { hideTimerRef.current = null; hideBubble(); }, LEAVE_DELAY);
-    onPointerLeave?.();
-  };
+  }, []);
 
-  /** 键盘 :focus-visible 也出气泡（不撑宽） */
-  const onFocus = (e: FocusEvent<HTMLDivElement>) => {
-    const btn = (e.target as HTMLElement).closest?.(".cn-fm-btn") as HTMLButtonElement | null;
-    if (!btn || !menuRef.current?.contains(btn)) return;
-    let visible = false;
-    try { visible = btn.matches(":focus-visible"); } catch { visible = true; }
-    if (!visible) return;
-    insideRef.current = true;
-    hitRef.current = btn;
-    clearTimer(hideTimerRef);
-    if (buttonDisabled(btn)) setHighlightOpacity("0");
-    else { hoveredRef.current = btn; placeHighlight(btn); }
-    showBubbleFor(btn);
-  };
+  // 外部重新渲染（平移 / 缩放 / 换选中）时，定位方会按「当前宽度」重算 left，这时补偿必须归零，
+  // 否则会和新的 left 叠成双重偏移。子层 layout effect 先于父层跑，所以父层量到的是归零后的位置。
+  useLayoutEffect(() => {
+    if (!marginRef.current) return;
+    const menu = menuRef.current;
+    if (menu) menu.style.marginLeft = "";
+    marginRef.current = 0;
+  });
 
-  const onBlur = (e: FocusEvent<HTMLDivElement>) => {
-    const next = e.relatedTarget as Node | null;
-    if (next && menuRef.current?.contains(next)) return;
-    if (hitRef.current) hitRef.current = null;
-    if (bubbleOnRef.current) {
-      insideRef.current = false;
-      clearTimer(hideTimerRef);
-      hideTimerRef.current = window.setTimeout(() => { hideTimerRef.current = null; hideBubble(); }, LEAVE_DELAY);
+  useEffect(() => () => { if (collapseTimer.current) clearTimeout(collapseTimer.current); }, []);
+
+  // show 变 false（取消选中 / 开始拖动）时立刻收起，别等指针事件
+  useEffect(() => { if (!show) { inside.current = false; if (collapseTimer.current) { clearTimeout(collapseTimer.current); collapseTimer.current = null; } collapse(); } }, [show, collapse]);
+
+  /** 指针落在按钮间隙 / 内边距上时滑块不亮（旧实现专门修过「凭空灰块」）；标签留着，横扫一排时不会来回抖 */
+  const syncAt = (clientX: number | null) => {
+    const menu = menuRef.current;
+    if (!menu || !inside.current) return;
+    if (clientX !== null) lastX.current = clientX;
+    const x = lastX.current;
+    if (x === null) return;
+    const hit = buttonsOf(menu).find((btn) => { const r = btn.getBoundingClientRect(); return x >= r.left && x <= r.right; }) || null;
+    if (!hit) { setHighlightOpacity("0"); return; }
+    // 禁用按钮既不长标签也不亮滑块（停在灰掉的「停止」上不该出现展开态）
+    if (hit.disabled) { if (hovered.current) collapse(); setHighlightOpacity("0"); return; }
+    if (hit === hovered.current) {
+      // 指针穿过间隙时滑块会先隐藏，回到同一颗要重新点亮（标签一直没收起）
+      if (hlRef.current?.style.opacity !== "1") placeHighlight(hit);
+      return;
     }
+    openButton(hit);
+    placeHighlight(hit);
+  };
+  // pointerover 先于 pointerenter 到（那一刻 inside 还是 false，syncAt 会忽略），所以进场时按当前位置补一次：
+  // 指针一次性跳进某颗按钮也会立刻展开，不用再晃一下
+  const onEnter = (e: React.PointerEvent<HTMLDivElement>) => {
+    inside.current = true;
+    if (collapseTimer.current) { clearTimeout(collapseTimer.current); collapseTimer.current = null; }
+    syncAt(e.clientX);
+  };
+  const onLeave = () => {
+    inside.current = false;
+    lastX.current = null;
+    if (collapseTimer.current) clearTimeout(collapseTimer.current);
+    collapseTimer.current = window.setTimeout(() => { collapseTimer.current = null; collapse(); }, COLLAPSE_DELAY);
   };
 
   const block = (e: React.SyntheticEvent) => e.stopPropagation();
-
-  const host = portalHost || (typeof document !== "undefined" ? document.body : null);
 
   return (
     <div
@@ -323,27 +243,17 @@ export const FloatMenuBar = forwardRef<HTMLDivElement, FloatMenuBarProps>(functi
       {...(data || {})}
       onPointerEnter={onEnter}
       onPointerLeave={onLeave}
-      onPointerOver={(e) => syncAt(e.clientX, e.clientY)}
-      onPointerMove={(e) => syncAt(e.clientX, e.clientY)}
-      onFocus={onFocus}
-      onBlur={onBlur}
-      onClickCapture={(e) => {
-        // 键盘触发的 click（detail = 0）一律不拦；只拦「条刚出现时指针已经压在上面」的鼠标点击
-        if (guardRef.current && e.detail > 0) { e.preventDefault(); e.stopPropagation(); }
-      }}
+      onPointerOver={(e) => syncAt(e.clientX)}
+      onPointerMove={(e) => syncAt(e.clientX)}
+      // 展开结束必须按最终几何重摆一次：只有一颗按钮的条不会再派发 pointerover，去重会把这次重算吞掉。
+      // 这里直接重摆而不是把 hovered 清空再 hit-test：换颗时旧那颗还在收，清空会让补偿按「剩余宽度」重算成错的
+      onTransitionEnd={(e) => { if (e.propertyName === "max-width" && inside.current && hovered.current) placeHighlight(hovered.current); }}
       onPointerDown={(e) => { block(e); onPointerDown?.(e); }}
       onDoubleClick={(e) => { block(e); onDoubleClick?.(e); }}
     >
-      {/* 高亮单独放在裁剪层里：条本身不能 overflow:hidden（会裁掉气泡的定位层） */}
+      {/* 高亮单独放在裁剪层里：条本身不能 overflow:hidden（会裁掉按钮上方的 data-tip tooltip） */}
       <span className="cn-fm-clip" aria-hidden="true"><span ref={hlRef} className="cn-fm-hl" /></span>
       {children}
-      {host && bubble ? createPortal(
-        <div ref={bubbleRef} className="cn-fm-bubble" data-on={bubbleOn ? "1" : "0"} data-side="top" role="tooltip" aria-hidden={bubbleOn ? undefined : "true"}>
-          <span className="cn-fm-bubble-label">{bubble.label}</span>
-          {bubble.desc ? <span className="cn-fm-bubble-desc">{bubble.desc}</span> : null}
-        </div>,
-        host,
-      ) : null}
     </div>
   );
 });
@@ -391,17 +301,15 @@ export type FloatMenuButtonProps = {
   adornment?: ReactNode;
 };
 
-/** 工具条按钮：固定 36×36 方块。标签交给同一条工具栏唯一的 .cn-fm-bubble（不再撑宽按钮）。 */
+/** 工具条按钮：图标 + 文字（文字默认折叠，指针落在这一颗时展开） */
 export const FloatMenuButton = forwardRef<HTMLButtonElement, FloatMenuButtonProps>(function FloatMenuButton({ icon, label, title, disabled, primary, danger, onClick, data, adornment }, ref) {
   return (
     <button
       ref={ref}
       type="button"
       className="cn-fm-btn"
+      title={title ?? label}
       disabled={disabled}
-      aria-label={title ?? label}
-      data-fm-label={label}
-      data-fm-tip={title ?? ""}
       onClick={onClick}
       {...(primary ? { "data-fm-primary": "1" } : {})}
       {...(danger ? { "data-fm-danger": "1" } : {})}
@@ -409,91 +317,7 @@ export const FloatMenuButton = forwardRef<HTMLButtonElement, FloatMenuButtonProp
     >
       <Icon name={icon} />
       {adornment}
-    </button>
-  );
-});
-
-export type FloatMenuConfirmButtonProps = {
-  icon: IconName;
-  label: string;
-  confirmLabel?: string;
-  title?: string;
-  disabled?: boolean;
-  data?: Record<string, string>;
-  onConfirm: () => void;
-};
-
-/**
- * 两步确认按钮（「再来一张 / 再来一条」）：
- *   · 常驻显示图标 + 文字；两种文字叠在同一个网格格子里，宽度取较宽的那个，切换时整条不动
- *   · 第一次点进入确认态、不调用 onConfirm；300ms 内的点击忽略（双击不能直接生成）
- *   · 3 秒没点、指针离开整条、按 Esc 都恢复原样；确认后立刻同步锁住，连点只新建一个
- */
-export const FloatMenuConfirmButton = forwardRef<HTMLButtonElement, FloatMenuConfirmButtonProps>(function FloatMenuConfirmButton({ icon, label, confirmLabel = "确认生成", title, disabled, data, onConfirm }, ref) {
-  const [armed, setArmed] = useState(false);
-  const localRef = useRef<HTMLButtonElement | null>(null);
-  const armedAtRef = useRef(0);
-  const timerRef = useRef<number | null>(null);
-  const lockedRef = useRef(false);
-
-  // 把外面传进来的 ref 和本地 ref 合并（两步确认要拿按钮找整条工具栏）
-  const setRefs = (el: HTMLButtonElement | null) => {
-    localRef.current = el;
-    if (typeof ref === "function") ref(el);
-    else if (ref) (ref as React.MutableRefObject<HTMLButtonElement | null>).current = el;
-  };
-
-  const clearArmTimer = () => { if (timerRef.current !== null) { clearTimeout(timerRef.current); timerRef.current = null; } };
-  const disarm = () => { clearArmTimer(); setArmed(false); };
-
-  useEffect(() => () => clearArmTimer(), []);
-
-  useEffect(() => {
-    if (!armed) return;
-    const btn = localRef.current;
-    const menu = btn?.closest<HTMLElement>(".cn-fm");
-    const onLeave = (ev: PointerEvent) => { if (ev.pointerType === "touch") return; disarm(); };
-    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") disarm(); };
-    menu?.addEventListener("pointerleave", onLeave);
-    window.addEventListener("keydown", onKey, true);
-    return () => { menu?.removeEventListener("pointerleave", onLeave); window.removeEventListener("keydown", onKey, true); };
-  }, [armed]);
-
-  const onClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (disabled || lockedRef.current) return;
-    const now = performance.now();
-    if (!armed) {
-      setArmed(true);
-      armedAtRef.current = now;
-      clearArmTimer();
-      timerRef.current = window.setTimeout(() => { timerRef.current = null; setArmed(false); }, CONFIRM_TIMEOUT_MS);
-      return;
-    }
-    if (now - armedAtRef.current < CONFIRM_QUIET_MS) return;
-    lockedRef.current = true;
-    clearArmTimer();
-    onConfirm();
-  };
-
-  return (
-    <button
-      ref={setRefs}
-      type="button"
-      className="cn-fm-btn cn-fm-confirm"
-      disabled={disabled}
-      data-confirm={armed ? "1" : "0"}
-      aria-label={armed ? confirmLabel : (title ?? label)}
-      data-fm-label={armed ? confirmLabel : label}
-      data-fm-tip={title ?? ""}
-      onClick={onClick}
-      {...(data || {})}
-    >
-      <Icon name={icon} />
-      <span className="cn-fm-confirm-text">
-        <span className="cn-fm-confirm-label">{label}</span>
-        <span className="cn-fm-confirm-armed">{confirmLabel}</span>
-      </span>
+      <span className="cn-fm-label">{label}</span>
     </button>
   );
 });

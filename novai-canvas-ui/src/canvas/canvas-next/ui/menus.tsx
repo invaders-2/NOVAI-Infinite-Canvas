@@ -522,17 +522,8 @@ export async function downloadMany(nodes: CanvasNode[], store: CanvasStore, zipN
   store.toast(`已打包下载 ${files.length} 个文件${notes ? "；" + notes : ""}`, notes ? 6000 : 2600);
 }
 
-/** 同一节点上一次下载还没结束时，重复点击直接忽略（工具栏「下载」防连点） */
-const downloadingNodes = new Set<string>();
-
 /** 下载节点结果：能直连后端的一律走流式原生下载（大视频不进内存），其余才取字节保存 */
 export async function download(n: CanvasNode, store?: CanvasStore) {
-  if (downloadingNodes.has(n.id)) return;
-  downloadingNodes.add(n.id);
-  try { await downloadOnce(n, store); } finally { downloadingNodes.delete(n.id); }
-}
-
-async function downloadOnce(n: CanvasNode, store?: CanvasStore) {
   const o = outOf(n); if (!o) return;
   // 只有远程直链（本地还没落盘 / 落盘失败）：先别导出一个可能取不全的文件
   if (isRemoteOnlyNode(n)) { store?.toast(REMOTE_ONLY_HINT, 4200); return; }
