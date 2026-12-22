@@ -61,15 +61,15 @@ window.__hlProbe = (() => {
     const buttons = Array.from(menu.querySelectorAll(':scope > .cn-fm-btn'));
     let shift = 0;
     for (const item of buttons) { if (item === btn) break; shift += growth(item, scale); }
-    const PAD_X = 6, HL_INSET = 3;
-    // 复刻修复后的算法：clamp 的可用宽度按「展开后的总宽」（= 当前宽 + 所有按钮剩余成长量，再夹 max-width）
+    // 1222 新算法：按钮固定 36×36，没有 growth；滑块直接与按钮同宽同 left（内边距 PAD=7）
+    const PAD_X = 7, HL_INSET = 0;
     let totalGrowth = 0;
     for (const item of buttons) totalGrowth += growth(item, scale);
     const maxW = parseFloat(getComputedStyle(menu).maxWidth) || Infinity;
-    const finalW = Math.min(menu.clientWidth + totalGrowth, maxW);
+    const finalW = menu.clientWidth;
     const innerW = Math.max(0, finalW - PAD_X * 2);
-    const width = Math.min(Math.max(rect.width / scale + growth(btn, scale) - HL_INSET * 2, 0), innerW);
-    const rawLeft = (rect.left - menuRect.left) / scale + shift + HL_INSET;
+    const width = Math.min(Math.max(rect.width / scale, 0), innerW);
+    const rawLeft = (rect.left - menuRect.left) / scale;
     const left = Math.min(Math.max(rawLeft, PAD_X), Math.max(PAD_X, finalW - PAD_X - width));
     return {
       tb: btn.getAttribute('data-tb') || btn.getAttribute('data-tk') || btn.getAttribute('data-k') || '?',
@@ -319,8 +319,7 @@ async function shotTimeline(page, selector, prefix) {
             return file;
         })();
 
-        /* F. 回归重点：窄视口 → 工具条被 max-width 截断，末尾按钮溢出，滑块必须夹在胶囊内
-           做法：先悬停第一颗让条展开（位置稳定），再移到一颗「本身会溢出胶囊」的按钮（下载 dl）上 */
+        /* F. 回归：窄视口 900 → 新设计按钮固定 36 宽、不展开，条不再被标签撑宽（以前会把末尾按钮挤出胶囊） */
         await page.setViewportSize({ width: 900, height: 950 });
         await page.evaluate((id) => window.__cn.updateNode(id, (n) => ({ ...n, x: 0 })), normalId);
         await page.waitForTimeout(900);
@@ -391,17 +390,17 @@ async function shotTimeline(page, selector, prefix) {
         checkAt(C, 'C', 't200', 'C 普通·直接落最后一颗');
         checkAt(C, 'C', 't600', 'C 普通·直接落最后一颗');
         checkAt(E, 'E', 't600', 'E 普通·从最后一颗滑到素材库');
-        // A 组不能是「冻结了一个碰巧正确的值」：200ms 与 600ms 的 inline left 都应等于最终 62
+        // A 组不能是「冻结了一个碰巧正确的值」：200ms 与 600ms 的 inline left 都等于正确位置（= 按钮的 left，直接对齐 36×36 方块）
         const a200 = rowOf(A, 't200'), a600 = rowOf(A, 't600');
-        c.check('A 组 200ms/600ms 的 inline left 都等于最终值（62）且不再变化',
-            !!a200 && !!a600 && parseFloat(a200.hl.inline.left) === parseFloat(a600.hl.inline.left) && Math.abs(parseFloat(a600.hl.inline.left) - 62) <= 1,
-            { t200: a200 && a200.hl.inline.left, t600: a600 && a600.hl.inline.left });
+        c.check('A 组 200ms/600ms 的 inline left 都等于最终值（滑块直接对 36 方块）且不再变化',
+            !!a200 && !!a600 && parseFloat(a200.hl.inline.left) === parseFloat(a600.hl.inline.left) && Math.abs(parseFloat(a600.hl.inline.left) - parseFloat(a600.actual.correct.left)) <= 1,
+            { t200: a200 && a200.hl.inline.left, t600: a600 && a600.hl.inline.left, correct: a600 && a600.actual && a600.actual.correct.left });
         // F 组：截断场景下高亮必须留在胶囊内边距盒里（右缘 ≤ 条右缘 - 6）
         const f600 = rowOf(F, 't600');
         const fInside = !!f600 && !!f600.hl.rect && !!f600.bar && f600.hl.rect.right <= (f600.bar.left + f600.bar.width) - 6 + 1;
         c.check('F 窄视口截断时：滑块右缘留在胶囊内（≤ 条右缘-6），没有在圆角处露头', fInside, f600 ? { hlRight: f600.hl.rect && f600.hl.rect.right, barRight: f600.bar.left + f600.bar.width } : null);
-        c.check('F 窄视口截断时：悬停的「下载」确实被 clamp 夹住（rawLeft > 上限）', !!(f600 && f600.actual && f600.actual.correct && f600.actual.correct.clamped) && f600.underTb === 'dl', f600 && { under: f600.underTb, correct: f600.actual && f600.actual.correct });
-        c.check('F 窄视口下条确实被 max-width 截断（条宽 ≤ 900-24+1）', !!f600 && !!f600.bar && f600.bar.width <= 900 - 24 + 1, f600 && f600.bar);
+        c.check('F 窄视口 900：固定宽度后不再因标签撑宽 → 「下载」不被 clamp 也可点（under=dl）', !!(f600 && f600.actual && f600.actual.correct && !f600.actual.correct.clamped) && f600.underTb === 'dl', f600 && { under: f600.underTb, correct: f600.actual && f600.actual.correct });
+        c.check('F 窄视口下固定宽度条不超上限（条宽 ≤ 900-24+1）', !!f600 && !!f600.bar && f600.bar.width <= 900 - 24 + 1, f600 && f600.bar);
 
         /* 打印 */
         const table = { groups: result.groups };

@@ -36,6 +36,9 @@ async function barState(page, selector) {
             opacity: cs.opacity,
             rect: { left: Math.round(r.left * 10) / 10, top: Math.round(r.top * 10) / 10, right: Math.round(r.right * 10) / 10, bottom: Math.round(r.bottom * 10) / 10, width: Math.round(r.width * 10) / 10, height: Math.round(r.height * 10) / 10 },
             bg: cs.backgroundColor, backdrop: (cs.backdropFilter || cs.webkitBackdropFilter || ''), radius: cs.borderRadius, shadow: cs.boxShadow.slice(0, 60),
+            bubbleOn: !!document.querySelector('.cn-fm-bubble[data-on="1"]'),
+            bubbleText: (document.querySelector('.cn-fm-bubble[data-on="1"]') || {}).textContent || '',
+            bw: buttons.map(function (b) { return Math.round(b.getBoundingClientRect().width * 10) / 10; }),
             labelCount: labels.length,
             labelMaxWidths: labels.map(function (l) { return l.style.maxWidth || getComputedStyle(l).maxWidth; }),
             labelOpacity: labels.length ? getComputedStyle(labels[0]).opacity : null,
@@ -157,17 +160,20 @@ async function moveStackToScreenX(page, targetX) {
         const barBox = await page.locator('[data-act="stack-tools"]').first().boundingBox();
         await shot(page, c, '01-stack-collapsed', [bodyBox, barBox]);
         c.check('V1 悬停堆叠本体 → 工具条出现（.cn-fm.on，4 个按钮）', collapsed.exists && collapsed.on && collapsed.btns.length === 4, { on: collapsed.on, btns: collapsed.btns });
-        c.check('V2 折叠态：4 个标签都还没展开（max-width 0/很小）', collapsed.labelCount === 4 && collapsed.labelMaxWidths.every(function (w) { return parseFloat(w) <= 1; }), collapsed.labelMaxWidths);
+        c.check('V2 固定方块：4 颗按钮宽都是 36，未悬停时无气泡', collapsed.bw.every(function (w) { return Math.abs(w - 36) <= 0.5; }) && !collapsed.bubbleOn, { bw: collapsed.bw, bubbleOn: collapsed.bubbleOn });
 
         await hoverBar(page);
+        const firstStackBtn = await page.locator('[data-act="stack-tools"] > .cn-fm-btn').first().boundingBox();
+        await page.mouse.move(firstStackBtn.x + firstStackBtn.width / 2, firstStackBtn.y + firstStackBtn.height / 2);
+        await page.waitForTimeout(300);
         const expanded = await barState(page, '[data-act="stack-tools"]');
         result.states.expanded = expanded;
         const barBox2 = await page.locator('[data-act="stack-tools"]').first().boundingBox();
         await shot(page, c, '02-stack-expanded-light', [bodyBox, barBox2]);
-        c.check('V3 指针进整条 → 4 个标签展开（max-width = 自然宽度）', expanded.opened && expanded.labelMaxWidths.every(function (w) { return parseFloat(w) > 4; }), { opened: expanded.opened, maxWidths: expanded.labelMaxWidths });
-        c.check('V4 磨砂胶囊：78% panel 底 + blur(44px) saturate(190%) + 圆角 9999 + 两层投影',
-            /blur\(44px\)/.test(expanded.backdrop) && /saturate\((1\.9|190%)\)/.test(expanded.backdrop) && expanded.radius === '9999px' && /0\.78|78%/.test(expanded.bg),
-            { bg: expanded.bg, backdrop: expanded.backdrop, radius: expanded.radius });
+        c.check('V3 指针进一颗按钮 → 全条唯一气泡出现，文字=「取消堆叠」，4 颗按钮宽度仍 36', expanded.bubbleOn && expanded.bubbleText.indexOf('取消堆叠') >= 0 && expanded.bw.every(function (w) { return Math.abs(w - 36) <= 0.5; }), { bubbleOn: expanded.bubbleOn, bubbleText: expanded.bubbleText, bw: expanded.bw });
+        c.check('V4 磨砂胶囊：blur(44px) saturate(190%) + 圆角 14',
+            /blur\(44px\)/.test(expanded.backdrop) && /saturate\((1\.9|190%)\)/.test(expanded.backdrop) && expanded.radius === '14px',
+            { backdrop: expanded.backdrop, radius: expanded.radius });
 
         // 深色主题同状态
         await page.evaluate(function () { window.__cn.setUI({ theme: 'dark', themePref: 'dark' }); });
@@ -175,11 +181,11 @@ async function moveStackToScreenX(page, targetX) {
         await moveAway(page);
         await hoverBody(page);
         await hoverBar(page);
-        const dark = await page.evaluate(function () { const bar = document.querySelector('[data-act="stack-tools"]'); const cs = getComputedStyle(bar); return { bg: cs.backgroundColor, backdrop: cs.backdropFilter, theme: document.querySelector('.cn-root').getAttribute('data-theme'), opened: bar.classList.contains('opened') }; });
+        const dark = await page.evaluate(function () { const bar = document.querySelector('[data-act="stack-tools"]'); const cs = getComputedStyle(bar); return { bg: cs.backgroundColor, backdrop: cs.backdropFilter, theme: document.querySelector('.cn-root').getAttribute('data-theme'), bubbleOn: !!document.querySelector('.cn-fm-bubble[data-on="1"]') }; });
         result.states.dark = dark;
         const barBox3 = await page.locator('[data-act="stack-tools"]').first().boundingBox();
         await shot(page, c, '03-stack-expanded-dark', [bodyBox, barBox3]);
-        c.check('V5 深色主题：data-theme=dark、70% 底 + 同样 blur44、标签同样展开', dark.theme === 'dark' && /blur\(44px\)/.test(dark.backdrop) && dark.opened, dark);
+        c.check('V5 深色主题：data-theme=dark、同样 blur44、气泡仍显示', dark.theme === 'dark' && /blur\(44px\)/.test(dark.backdrop) && dark.bubbleOn, dark);
 
         // 与 #ntb 并排：加一个图片节点并选中 → 它出 #ntb；同时悬停堆叠
         await page.evaluate(function () { window.__cn.setUI({ theme: 'light', themePref: 'light' }); });

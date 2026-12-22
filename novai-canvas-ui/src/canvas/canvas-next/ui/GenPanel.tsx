@@ -23,7 +23,7 @@ import { keyHint } from "./shortcuts";
 import { ratioDisplayLabel, sourceBoxForNode, sourceSizeForTier, type RatioParams, type SourceBox } from "../originalRatio";
 import { fitSourceBox, isAdaptiveRatio } from "../mediaFit";
 import { ComboMenu } from "./combo";
-import { FloatMenuBar, FloatMenuButton } from "./FloatMenu";
+import { FloatMenuBar, FloatMenuButton, FloatMenuConfirmButton } from "./FloatMenu";
 import { Icon, type IconName } from "./Icon";
 import { AnimatedSendIcon } from "./AnimatedSendIcon";
 import { ITEMS, download } from "./menus";
@@ -362,7 +362,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 这张源图正在拆：只留「拆分中」+ 停止；停止 = abort 请求（拿到 jobId 时再通知后端取消云端任务）
   if (splitRunKey) {
     const [pid, label] = splitRunKey.split("\u0000");
-    return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
+    return <FloatMenuBar id="ntb" ref={refEl} show className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
       <span className="est" data-running="1">{label || "拆分中"}</span>
       <FloatMenuButton icon="x" label="停止" title="停止这次拆分（同时取消云端任务）" data={{ "data-tb": "stop", "data-tip": "停止这次拆分" }} onClick={() => stopNode(store, pid)} />
     </FloatMenuBar>;
@@ -371,7 +371,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 失败态用节点遮罩上的「重试 / 关闭」，不挂上传 / 生成 / 编辑这些普通入口
   if (splitPlaceholderOf(node)) {
     if (!running) return null;
-    return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
+    return <FloatMenuBar id="ntb" ref={refEl} show className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
       <FloatMenuButton icon="x" label="停止" title="停止这次拆分（同时取消云端任务）" data={{ "data-tb": "stop", "data-tip": "停止这次拆分" }} onClick={() => stopNode(store, node.id)} />
     </FloatMenuBar>;
   }
@@ -395,7 +395,9 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   const LABEL: Record<string, string> = { mask: "局部", adjust: "调色", lossless: "无损", more: "更多", bg: "背景色", pin: "标记", lib: "素材库", dl: "下载", full: "全屏", frame: "截帧", stop: "停止", upload: "上传", copy: "复制", trim: "修剪", smartclip: "切分", final: "出成片" };
   const B = (act: string, ic: IconName, tip: string, lab = "", on?: (el: HTMLElement) => void) => <FloatMenuButton key={act} icon={ic} label={lab || LABEL[act] || tip} title={tip} data={{ "data-tb": act, "data-tip": tip }} onClick={(e) => on ? on(e.currentTarget) : edit(act, e.currentTarget)} />;
   const hasModel = !!out && !!(g?.params as { model?: string } | undefined)?.model;
-  const rerunBtn = hasModel ? B("rerun", "redo", node.kind === "video" ? "用同样的提示词、参考素材和参数再生成一条，新结果放在右边" : "用同样的提示词、参考图和参数再生成一张，新结果放在右边", node.kind === "video" ? "再来一条" : "再来一张", () => {
+  const rerunLabel = node.kind === "video" ? "再来一条" : "再来一张";
+  const rerunTip = node.kind === "video" ? "用同样的提示词、参考素材和参数再生成一条，新结果放在右边" : "用同样的提示词、参考图和参数再生成一张，新结果放在右边";
+  const rerun = () => {
     // fresh：新节点不再和这个结果节点连箭头（那只表示来源），改为复制来源节点自己的输入作为参考；
     // 模型生成的上一版结果不再自动当参考图（见 mentions.autoSelfUrl / buildRequest 的来源剔除）
     const fresh = regenAsNew(store, node, undefined, { linkSelf: false, fresh: true });
@@ -416,7 +418,9 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
       return;
     }
     void runNode(store, fresh.id);
-  }) : null;
+  };
+  const rerunBtn = hasModel ? <FloatMenuConfirmButton key="rerun" icon="redo" label={rerunLabel} confirmLabel="确认生成" title={rerunTip}
+    data={{ "data-tb": "rerun", "data-tip": rerunTip }} onConfirm={rerun} /> : null;
   /** TapNow「背景颜色」：无色 + 7 种低饱和色，竖排弹出 */
   const bgBtn = () => <FloatMenuButton key="bg" icon="palette" label="背景色" title="背景颜色" data={{ "data-tb": "bg", "data-tip": "背景颜色" }}
     adornment={<i className="bgdot" style={{ background: bgColor(g!.bg) || "var(--fg)" }} />}
@@ -459,10 +463,10 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
     <FloatMenuButton key="layersplit" icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote)}
       disabled={!splitOK} data={{ "data-tb": "layersplit", "data-tip": splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote), "data-price": splitPriceLabel(splitQuote) }}
       onClick={() => { if (!splitOK) return; void splitWithFirstRun(store, node.id, () => startAutoSplit(store, node.id)); }} />,
-    B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
+    B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id }))), <span key="s2" className="vsep" />, B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [<span key="s3" className="vsep wide" />, rerunBtn] : [])];
   else if (node.kind === "text") items = [bgBtn(), tagBtn(), <span key="s" className="vsep" />, B("copy", "copy", "复制全部", "", async () => { try { await navigator.clipboard.writeText(textOf(node)); store.toast("已复制全部内容"); } catch { store.toast("剪贴板不可用"); } }), B("lib", "libadd", "保存到素材库", "", (el) => { const r = el.getBoundingClientRect(); void saveNodeToLibrary(ctl, node, { x: r.left, y: r.bottom + 6 }); }), B("full", "expand", "全屏编辑", "", () => window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: node.id })))];
   else if (node.kind === "video" && out) items = [
-    // TapNow 视频工具栏：修剪 / 智能切镜 / AI 编辑（替换·移除·续写·重拍）/ 截帧 / 更多 ┃ 标签 ┃ 保存素材库 / 下载 / 全屏
+    // TapNow 视频工具栏：修剪 / 智能切镜 / AI 编辑（替换·移除·续写·重拍）/ 截帧 / 更多 ┃ 标签 ┃ 保存素材库 / 全屏 ┃ 下载 ┃ 再来一条
     // 草稿模式出的低清版本最前面多一个「出成片」
     ...(segRetakeOf(node) ? [B("segreplace", "upload", "用这一版替换原视频：原节点多一个版本（可切回），用到它的剪辑时间线跟着换", "替换原视频", () => replaceSourceWithTake(store, node.id))] : []),
     ...(out.draft ? [B("final", "sparkle", draftTaskId && draftFinals.length
@@ -477,12 +481,13 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
     <FloatMenuButton key="vmore" icon="more" label="更多" title="更多" data={{ "data-tb": "vmore", "data-tip": "更多" }} onClick={(e) => videoMore(ctl, node, e.currentTarget)} />,
     <span key="s1" className="vsep" />, tagBtn(), <span key="s2" className="vsep" />,
     B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)),
-    B("dl", "download", "下载", "", () => void download(node, store)),
-    ...(rerunBtn ? [rerunBtn] : []),
     B("full", "expand", "全屏播放", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id }))),
+    <span key="s3" className="vsep" />,
+    B("dl", "download", "下载", "", () => void download(node, store)),
+    ...(rerunBtn ? [<span key="s4" className="vsep wide" />, rerunBtn] : []),
   ];
   // TapNow 音频结果：颜色标记 ┃ 保存素材库 / 下载
-  else if (node.kind === "audio" && out) items = [tagBtn(), <span key="s" className="vsep" />, B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store))];
+  else if (node.kind === "audio" && out) items = [tagBtn(), <span key="s" className="vsep" />, B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), <span key="s2" className="vsep" />, B("dl", "download", "下载", "", () => void download(node, store))];
   // 多维表格：文件类操作（复制 / 导入 / 全屏）放顶部浮条，表内编辑（加行加列 / 分镜出片）留在节点底部 .tfoot。
   // 复制与导入走自定义事件交回 TableNodeBody，那里才有 CsvImportDialog 和 csvFromTable。
   else if (node.kind === "table") items = [
@@ -500,7 +505,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   if (!items.length) return null;
   // 位置仍由 SelectionUI 用屏幕坐标算（pos.tb），这里只换外观/动效；
   // #ntb 在 .cn-root 层、不在画布 world 缩放下，所以显式 scale:1（别被 --zinv 放大）
-  return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>{items}</FloatMenuBar>;
+  return <FloatMenuBar id="ntb" ref={refEl} show className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>{items}</FloatMenuBar>;
 }
 
 /**

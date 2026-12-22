@@ -2,11 +2,11 @@
  * 浮动工具条（Floating Dock / Native 观感 + 磨砂玻璃）：
  *   · 玻璃胶囊（默认 / 深色：color-mix(#111 74%) + 6% 白雾，深色再加深成 #1c1c1e 80% + 4% 白雾；浅色：96% 白实底 + 深色图标）
  *     + blur(44px) saturate(190%)，圆角 14、7px 内边距、gap 4，里面一排 36×36 图标方块
- *   · 只有指针所在那一颗长标签（整条不再一起展开），滑块（--fm-hl）跟着它走
- *   · 白雾层是叠在底色之上的一层 linear-gradient（不是描边 / 高光），给磨砂那种「起雾」的雾面感；
- *     底色 74% 是可读性底限：blur 失效时压在白画布上合成 rgb(89,89,89)（实测像素），白字对比度 ≈7.0:1（≥7:1），
- *     所以能透一点，但不能再往 60% 以下降
- *   浅色反过来：96% 白实底不靠 blur 也读得清（见下面的 [data-theme="light"] 段），深色控件贴在浅色画布上会像另一个主题的浮层
+ *   · 按钮尺寸固定：悬停只让滑块（--fm-hl）落到那一颗，不撑宽、不挪位。
+ *   · 短标签 / 说明 / 置灰原因 / 键盘焦点都在同一条工具栏唯一的 .cn-fm-bubble 气泡里：
+ *     它挂在 .cn-root 下（position: fixed），不被 #stage 的 overflow: hidden 裁，也不受工具栏 scale 影响。
+ *   · 白雾层是叠在底色之上的一层 linear-gradient（不是描边 / 高光）… 底色 74% 是可读性底限，
+ *     浅色反过来：96% 白实底不靠 blur 也读得清（见下面的 [data-theme="light"] 段），深色控件贴在浅色画布上会像另一个主题的浮层
  * 只在 .cn-fm* 前缀下：整条工具栏的底色 / 模糊全在这里，canvas-next.css 那边只留层级（id 选择器优先级更高）；
  * 空图片节点那颗单按钮条不是 .cn-fm，同款玻璃写在 canvas-next.css 的 #ntb.ntb-empty-upload 里。
  */
@@ -27,7 +27,6 @@
     gap: 4px;
     width: min-content;
     height: 50px;
-    /* 展开后一整排（图片结果 12 颗）实测约 963px，960 的旧上限会在正常窗口就截断、末尾按钮挤出胶囊 */
     max-width: min(1200px, calc(100vw - 24px));
     padding: 7px;
     border: 0;
@@ -43,8 +42,7 @@
     transform-origin: 50% 50%;
     opacity: 0;
     pointer-events: none;
-    /* margin-left 承载「展开时保持视觉中心」的补偿，和 label 展开用同一条曲线，过渡中中心也是稳的 */
-    transition: opacity .14s ease, margin-left .16s var(--fm-ease);
+    transition: opacity .14s ease;
 }
 .cn-root .cn-fm.on { opacity: 1; pointer-events: auto; }
 /* 纯黑画布上 74% 会糊成一片：深色底提到 80%，白雾也降到 4%（深色上雾感太重会发灰）。
@@ -94,22 +92,21 @@
     transform-origin: 50% 0;
 }
 
-/* 折叠态是 36×36 的方块：min-width 兜住图标，展开时靠内距 + 标签把它撑开（宽度连续，不写死） */
+/* 固定 36×36 方块：没有「展开」态，也不写 padding 过渡（悬停改不了任何按钮的宽高） */
 .cn-root .cn-fm-btn {
     position: relative;
     z-index: 1;
-    overflow: hidden;
+    width: 36px;
     min-width: 36px;
     height: 36px;
+    overflow: hidden;
     padding: 0;
     border: 0;
     border-radius: 8px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    /* 间距由标签的 margin-left 给（展开 6）：gap 连折叠态那个 0 宽标签也算一份，图标会被挤偏 3px */
     gap: 0;
-    /* 不参与压缩：条宽超过上限时宁可让它开横向滚动，也别把标签挤成半个字 */
     flex: 0 0 auto;
     background: transparent;
     color: var(--fm-fg);
@@ -119,37 +116,39 @@
     font-weight: 500;
     letter-spacing: -0.02em;
     cursor: pointer;
-    transition: color .16s var(--fm-ease), padding .16s var(--fm-ease);
+    transition: color .16s var(--fm-ease);
 }
 /* 底色统一由滑块承担：按钮自己不再叠一层 hover 底色，也不做 translateY（会推动相邻按钮、滑块对不上） */
 .cn-root .cn-fm-btn:hover:not(:disabled),
-.cn-root .cn-fm-btn.is-open { color: var(--fm-fg-hi); }
-.cn-root .cn-fm-btn.is-open { padding: 0 12px; }
+.cn-root .cn-fm-btn:focus-visible { color: var(--fm-fg-hi); }
 .cn-root .cn-fm-btn:disabled { opacity: .36; cursor: not-allowed; }
 .cn-root .cn-fm-btn[data-fm-danger="1"]:hover:not(:disabled) { color: var(--bad); }
 /* 主操作（分组一键运行 / 多选一键运行）常驻一层浅底，其余按钮只有滑块 */
 .cn-root .cn-fm-btn[data-fm-primary="1"] { background: var(--fm-primary); color: var(--fm-fg-hi); }
 .cn-root .cn-fm .cn-fm-btn svg.i { width: 15px; height: 15px; }
 
-/* 标签进场：宽度 / 位移 / 模糊一起走 160ms（max-width 由 JS 写实测文字宽，才能连续插值） */
-.cn-root .cn-fm-label {
-    max-width: 0;
-    margin-left: 0;
-    overflow: hidden;
+/* ── 两步确认按钮（再来一张 / 再来一条）：常驻图标 + 文字，两个文案叠在同一个格子，宽度取较宽的 ── */
+.cn-root .cn-fm-btn.cn-fm-confirm {
+    width: auto;
+    padding: 0 10px;
+    gap: 6px;
     white-space: nowrap;
-    color: var(--fm-fg-hi);
-    opacity: 0;
-    transform: translateX(-4px);
-    filter: blur(3px);
-    transition: max-width .16s var(--fm-ease), margin-left .16s var(--fm-ease), opacity .16s ease, transform .16s var(--fm-ease), filter .16s var(--fm-ease);
 }
-.cn-root .cn-fm-btn.is-open .cn-fm-label { margin-left: 6px; opacity: 1; transform: none; filter: blur(0); }
-/* 键盘走到哪一颗就展开哪一颗（和指针展开同一套观感；max-width 由 JS 写，这里只兜底） */
-.cn-root .cn-fm-btn:focus-visible { padding: 0 12px; }
-.cn-root .cn-fm-btn:focus-visible .cn-fm-label { max-width: max-content; margin-left: 6px; opacity: 1; transform: none; filter: blur(0); }
+.cn-root .cn-fm-confirm-text {
+    display: inline-grid;
+    grid-template-columns: max-content;
+    align-items: center;
+}
+.cn-root .cn-fm-confirm-text > span { grid-area: 1 / 1; white-space: nowrap; }
+.cn-root .cn-fm-confirm-armed { opacity: 0; visibility: hidden; transition: opacity .14s ease; }
+.cn-root .cn-fm-confirm[data-confirm="1"] .cn-fm-confirm-label { opacity: 0; visibility: hidden; }
+.cn-root .cn-fm-confirm[data-confirm="1"] .cn-fm-confirm-armed { opacity: 1; visibility: visible; }
+.cn-root .cn-fm-confirm-label { transition: opacity .14s ease; }
+.cn-root .cn-fm-confirm[data-confirm="1"] { background: var(--fm-primary); color: var(--fm-fg-hi); }
 
-/* 只裁高亮块的一层：条本身不能 overflow:hidden —— 按钮上的 [data-tip]:after 是绝对定位在条上方的，
-   裁了条会把 tooltip 一起裁掉。这一层 inset:0 + border-radius:inherit，坐标系和高亮原来的定位原点一致 */
+/* 已禁用按钮的说明、键盘焦点可读性：气泡本身由 JS 挂 .cn-fm-bubble */
+
+/* 只裁高亮块的一层：条本身不能 overflow:hidden（气泡已挂到 .cn-root，不在这里） */
 .cn-root .cn-fm-clip {
     position: absolute;
     inset: 0;
@@ -195,17 +194,78 @@
 /* 「生成中」这类纯文字：灰白，不抢图标，也要压在滑块上面 */
 .cn-root .cn-fm .est { position: relative; z-index: 1; color: var(--fm-dim); font-size: 12px; }
 
+/* ── 全条唯一的气泡（portal 到 .cn-root，position: fixed）：不受工具栏 scale 影响，不被 stage 裁掉 ── */
+.cn-root .cn-fm-bubble {
+    --fm-ease: cubic-bezier(.22, 1, .36, 1);
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 500;
+    width: max-content;
+    max-width: 260px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: rgba(24, 24, 24, .95);
+    color: #fff;
+    font-family: var(--font);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+    text-align: center;
+    white-space: normal;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .28), 0 4px 12px rgba(0, 0, 0, .18);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    backdrop-filter: blur(20px) saturate(160%);
+    transition: transform .16s var(--fm-ease), opacity .14s ease, visibility 0s linear .14s;
+    will-change: transform;
+}
+.cn-root .cn-fm-bubble[data-on="1"] {
+    opacity: 1;
+    visibility: visible;
+    transition: transform .16s var(--fm-ease), opacity .14s ease;
+}
+.cn-root .cn-fm-bubble-label { display: block; white-space: nowrap; }
+.cn-root .cn-fm-bubble-desc {
+    display: block;
+    margin-top: 3px;
+    max-width: 260px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-weight: 400;
+    line-height: 1.4;
+    color: rgba(255, 255, 255, .72);
+}
+.cn-root[data-theme="light"] .cn-fm-bubble {
+    background: rgba(255, 255, 255, .96);
+    color: var(--fg);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .16), 0 4px 12px rgba(0, 0, 0, .10);
+}
+.cn-root[data-theme="light"] .cn-fm-bubble-desc { color: rgba(0, 0, 0, .55); }
+
+/* 这些按钮的提示统一由 .cn-fm-bubble 承担，不能再让 [data-tip]:after 冒第二个（data-tip 留给测试 / 功能） */
+.cn-root .cn-fm [data-tip]:after { content: none; display: none; }
+
 @media (max-width: 760px) {
     .cn-root .cn-fm { top: -48px; padding: 6px; gap: 4px; border-radius: 13px; overflow-x: auto; scrollbar-width: none; }
     .cn-root .cn-fm::-webkit-scrollbar { display: none; }
-    .cn-root .cn-fm-btn, .cn-root .cn-fm-btn.is-open { min-width: 32px; height: 32px; padding: 0; }
-    .cn-root .cn-fm-label { display: none; }
+    .cn-root .cn-fm-btn { width: 32px; min-width: 32px; height: 32px; padding: 0; }
+    .cn-root .cn-fm-btn.cn-fm-confirm { width: auto; padding: 0 8px; }
     .cn-root .cn-fm-hl { display: none; }
+}
+
+@media (hover: none) {
+    .cn-root .cn-fm-bubble { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
     .cn-root .cn-fm,
     .cn-root .cn-fm-btn,
-    .cn-root .cn-fm-hl { transition: none; }
-    .cn-root .cn-fm-label { transition: none; transform: none; filter: none; }
+    .cn-root .cn-fm-hl,
+    .cn-root .cn-fm-confirm-text > span,
+    .cn-root .cn-fm-bubble { transition: none; }
+    .cn-root .cn-fm-confirm-armed, .cn-root .cn-fm-confirm-label { transition: none; }
 }
