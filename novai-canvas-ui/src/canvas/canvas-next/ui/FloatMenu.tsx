@@ -4,7 +4,7 @@
  *   · 悬停底色由条内的滑块（.cn-fm-hl）承担，按钮自己不加底色、不上浮
  *   · 整条位置永远不动，只让标签在条内长出来；按折叠宽度定位的条（#ntb）用 margin-left 补回视觉中心
  */
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, type CSSProperties, type MouseEventHandler, type ReactNode } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEventHandler, type ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 import "./float-menu.css";
 
@@ -140,19 +140,18 @@ export const FloatMenuBar = forwardRef<HTMLDivElement, FloatMenuBarProps>(functi
    * 用 margin-left 而不是 translate，避免和 .cn-fm-anchored 的 translate / 内联 scale 互相覆盖；
    * margin-left 也带同一条过渡曲线，展开过程中中心一直是稳的。
    */
-  const compensateFor = useCallback((before: DOMRect, scale: number, grown: number) => {
+  const compensateFor = useCallback((baseLeft: number, baseWidth: number, scale: number, grown: number) => {
     const menu = menuRef.current;
     if (!menu || !compensate || grown <= 0) return;
     const visual = scale > 0 ? scale : 1;
     const parentW = menu.parentElement?.clientWidth || window.innerWidth;
     const maxW = parseFloat(getComputedStyle(menu).maxWidth) || Infinity;
-    // 展开后的宽度会被 max-width 截住（12 个标签的天然宽度比上限略大）：按截断后的宽度算补偿，
-    // 否则会多挪「被截掉的那一半」，中心差几像素
-    const widened = Math.min(before.width / visual + grown, maxW) - before.width / visual;
+    // 基准宽永远用「没展开时的宽」，不能用当前已经展开的宽度：换颗按钮时前者才会回到同一条中心线。
+    const widened = Math.min(baseWidth / visual + grown, maxW) - baseWidth / visual;
     let margin = -widened / 2;
     // 补偿后整条不能出视口：宁可略微偏离中心，也不能跑出画布
-    const leftLimit = (8 - before.left) / visual;
-    const rightLimit = (parentW - 8 - before.left) / visual - (before.width / visual + widened);
+    const leftLimit = (8 - baseLeft) / visual;
+    const rightLimit = (parentW - 8 - baseLeft) / visual - (baseWidth / visual + widened);
     margin = leftLimit > rightLimit ? leftLimit : Math.min(Math.max(margin, leftLimit), rightLimit);
     menu.style.marginLeft = margin + "px";
     marginRef.current = margin;
@@ -163,8 +162,11 @@ export const FloatMenuBar = forwardRef<HTMLDivElement, FloatMenuBarProps>(functi
     const menu = menuRef.current;
     if (!menu || btn === hovered.current) return;
     const scale = localScale(menu);
-    // 折叠态几何要在改 DOM 之前量：写 max-width / 加 is-open 之后，getBoundingClientRect 拿到的是过渡起点
-    const before = menu.getBoundingClientRect();
+    // 展开补偿的基准永远取「折叠宽」而不是当前 rect（换颗时当前 rect 还带着上一颗的长宽，会把中心算歪）。
+    const baseWidth = Number(menu.dataset.fmBaseW) || menu.offsetWidth;
+    const rect = menu.getBoundingClientRect();
+    const center = rect.left + rect.width / 2;
+    const baseLeft = center - (baseWidth * scale) / 2;
     const grew = growthOf(btn, scale);
     const span = labelOf(btn);
     const width = span ? naturalWidth(span, scale) : 0;
@@ -173,7 +175,7 @@ export const FloatMenuBar = forwardRef<HTMLDivElement, FloatMenuBarProps>(functi
     hovered.current = btn;
     btn.classList.add("is-open");
     if (span && width > 0) span.style.maxWidth = width + "px";
-    compensateFor(before, scale, grew);
+    compensateFor(baseLeft, baseWidth, scale, grew);
   }, [compensateFor]);
 
   const collapse = useCallback(() => {
@@ -185,13 +187,11 @@ export const FloatMenuBar = forwardRef<HTMLDivElement, FloatMenuBarProps>(functi
     setHighlightOpacity("0");
   }, []);
 
-  // 外部重新渲染（平移 / 缩放 / 换选中）时，定位方会按「当前宽度」重算 left，这时补偿必须归零，
-  // 否则会和新的 left 叠成双重偏移。子层 layout effect 先于父层跑，所以父层量到的是归零后的位置。
+  // 记下「没展开时」的基准宽：父层 SelectionUI 的 applyRef 只用它算 left（见 GenPanel）。
+  // 这样外部重渲染时不会把当前展开后的 offsetWidth 当成基准，整条中心线不会跳；margin 补偿也保留着不清。
   useLayoutEffect(() => {
-    if (!marginRef.current) return;
     const menu = menuRef.current;
-    if (menu) menu.style.marginLeft = "";
-    marginRef.current = 0;
+    if (menu && !hovered.current) menu.dataset.fmBaseW = String(menu.offsetWidth);
   });
 
   useEffect(() => () => { if (collapseTimer.current) clearTimeout(collapseTimer.current); }, []);
@@ -300,6 +300,72 @@ export type FloatMenuButtonProps = {
   /** 图标旁的附加小标（如颜色标记的小圆点） */
   adornment?: ReactNode;
 };
+
+/**
+ * 「再来一张 / 再来一条」两步确认：第一次点进入确认态（不建节点、不发请求），
+ * 300ms 内忽略点击，第二次点才走原来的 onClick；3 秒 / 指针离开整条 / Esc / 换选中节点就恢复原样。
+ * 用的是原来那颗会展开长标签的按钮（效果不变），只是 label 在「再来一张」和「确认生成」之间切换。
+ */
+export type FloatMenuConfirmButtonProps = {
+  icon: IconName;
+  label: string;
+  confirmLabel?: string;
+  title?: string;
+  disabled?: boolean;
+  onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  data?: Record<string, string>;
+};
+
+export const FloatMenuConfirmButton = forwardRef<HTMLButtonElement, FloatMenuConfirmButtonProps>(function FloatMenuConfirmButton({ icon, label, confirmLabel = "确认生成", title, disabled, onClick, data }, ref) {
+  const [armed, setArmed] = useState(false);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const armedAtRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  const lockedRef = useRef(false);
+
+  const setRefs = (el: HTMLButtonElement | null) => {
+    btnRef.current = el;
+    if (typeof ref === "function") ref(el);
+    else if (ref) (ref as { current: HTMLButtonElement | null }).current = el;
+  };
+  const clearTimer = () => { if (timerRef.current !== null) { clearTimeout(timerRef.current); timerRef.current = null; } };
+  const disarm = () => { clearTimer(); setArmed(false); };
+
+  useEffect(() => () => clearTimer(), []);
+  useEffect(() => {
+    if (!armed) return;
+    const menu = btnRef.current?.closest<HTMLElement>(".cn-fm");
+    const onLeave = (ev: PointerEvent) => { if (ev.pointerType !== "touch") disarm(); };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") disarm(); };
+    menu?.addEventListener("pointerleave", onLeave);
+    window.addEventListener("keydown", onKey, true);
+    return () => { menu?.removeEventListener("pointerleave", onLeave); window.removeEventListener("keydown", onKey, true); };
+  }, [armed]);
+
+  const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (disabled || lockedRef.current) return;
+    const now = performance.now();
+    if (!armed) {
+      setArmed(true);
+      armedAtRef.current = now;
+      clearTimer();
+      timerRef.current = window.setTimeout(() => { timerRef.current = null; setArmed(false); }, 3000);
+      return;
+    }
+    if (now - armedAtRef.current < 300) return; // 双击不能直接生成
+    lockedRef.current = true;
+    clearTimer();
+    onClick?.(e);
+  };
+
+  return (
+    <button ref={setRefs} type="button" className="cn-fm-btn" data-confirm={armed ? "1" : "0"} title={title ?? label} disabled={disabled} onClick={handleClick} {...(data || {})}>
+      <Icon name={icon} />
+      <span className="cn-fm-label cn-fm-confirm-label">{armed ? confirmLabel : label}</span>
+    </button>
+  );
+});
 
 /** 工具条按钮：图标 + 文字（文字默认折叠，指针落在这一颗时展开） */
 export const FloatMenuButton = forwardRef<HTMLButtonElement, FloatMenuButtonProps>(function FloatMenuButton({ icon, label, title, disabled, primary, danger, onClick, data, adornment }, ref) {

@@ -129,6 +129,8 @@
 .cn-root .cn-fm-btn[data-fm-danger="1"]:hover:not(:disabled) { color: var(--bad); }
 /* 主操作（分组一键运行 / 多选一键运行）常驻一层浅底，其余按钮只有滑块 */
 .cn-root .cn-fm-btn[data-fm-primary="1"] { background: var(--fm-primary); color: var(--fm-fg-hi); }
+/* 「再来一张」第一步点下后的确认态：和主操作同一层浅底（第二次点才真的生成，防误触） */
+.cn-root .cn-fm-btn[data-confirm="1"] { background: var(--fm-primary); color: var(--fm-fg-hi); }
 .cn-root .cn-fm .cn-fm-btn svg.i { width: 15px; height: 15px; }
 
 /* 标签进场：宽度 / 位移 / 模糊一起走 160ms（max-width 由 JS 写实测文字宽，才能连续插值） */

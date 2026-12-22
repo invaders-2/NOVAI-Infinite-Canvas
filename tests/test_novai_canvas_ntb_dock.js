@@ -222,6 +222,16 @@ const cache = checkStaticCacheVersions({ root, page: 'static/canvas.html' });
 assert.ok(cache.ok, 'canvas.html 的 ?v= 满足：VERSION 前缀 / 10 位 mtime / 无裸链接 / 多处一致' + (cache.problems.length ? '：' + cache.problems.join('；') : ''));
 assert.ok(cache.refs.has('/static/novai-canvas/canvas.css') && cache.refs.has('/static/novai-canvas/canvas.js'), 'css / js 两处 ?v= 都在：' + vers.join(' / '));
 
+/* ---------- 13. 二版：更丝滑（折叠基准宽）+ 再来一张两步确认 ---------- */
+assert(fmJs.includes('dataset.fmBaseW') && genPanel.includes('dataset.fmBaseW'), '外部定位用折叠基准宽（重渲染不按展开宽把整条算歪）');
+assert(fmJs.includes('compensateFor(baseLeft, baseWidth, scale, grew)'), '换颗按钮的补偿按折叠基准宽 / 当前中心算');
+assert(!fmJs.includes('if (!marginRef.current) return;\n    const menu = menuRef.current;\n    if (menu) menu.style.marginLeft = "";'), '不再每次重渲染就把 margin-left 补偿清掉');
+assert(fmJs.includes('export const FloatMenuConfirmButton') && genPanel.includes('FloatMenuConfirmButton') && genPanel.includes('确认生成'), '再来一张走 FloatMenuConfirmButton 两步确认');
+assert(fmCss.includes('.cn-root .cn-fm-btn[data-confirm="1"]'), '确认态有 --fm-primary 浅底样式');
+assert(fmJs.includes('now - armedAtRef.current < 300'), '第一次点后 300ms 内点击忽略（双击不能直接生成）');
+assert(fmJs.includes('window.setTimeout(() => { timerRef.current = null; setArmed(false); }, 3000)'), '3 秒超时恢复');
+assert(builtJs.includes('data-confirm') && builtJs.includes('确认生成'), '构建产物含两步确认');
+
 console.log('[PASS] 节点工具栏 #ntb：Floating Dock + 磨砂玻璃 V2（浅 color-mix(#111 74%)+6% 白雾 / 深 color-mix(#1c1c1e 80%)+4% 白雾'
     + ' + blur(44px) saturate(190%)、圆角 14、padding 7、gap 4、高 50、border 0 + 两层柔和投影；'
     + '按钮 36×36 / 圆角 8 / 图标 15；只有指针那一颗长标签 13px/500/-0.02em 160ms；'

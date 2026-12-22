@@ -23,7 +23,7 @@ import { keyHint } from "./shortcuts";
 import { ratioDisplayLabel, sourceBoxForNode, sourceSizeForTier, type RatioParams, type SourceBox } from "../originalRatio";
 import { fitSourceBox, isAdaptiveRatio } from "../mediaFit";
 import { ComboMenu } from "./combo";
-import { FloatMenuBar, FloatMenuButton } from "./FloatMenu";
+import { FloatMenuBar, FloatMenuButton, FloatMenuConfirmButton } from "./FloatMenu";
 import { Icon, type IconName } from "./Icon";
 import { AnimatedSendIcon } from "./AnimatedSendIcon";
 import { ITEMS, download } from "./menus";
@@ -116,7 +116,9 @@ export function SelectionUI() {
     // 左侧竖排工具栏（#lb）所在的高度范围内，浮层不压到它上面：左边界让到工具栏右侧
     const lb = (tbEl || gpEl)?.closest(".cn-root")?.querySelector("#lb")?.getBoundingClientRect();
     const minLeft = (top: number, h: number) => (lb && lb.width && top < lb.bottom - sr.top && top + h > lb.top - sr.top ? Math.max(8, lb.right - sr.left + 8) : 8);
-    if (tbEl) { const tw = tbEl.offsetWidth, th = tbEl.offsetHeight; const ty = a.y - sr.top - 60; const top = Math.max(8, ty); tb = ty > sr.height - 60 || b.y < sr.top ? { left: -9999, top: -9999 } : { left: clamp(cx - tw / 2, minLeft(top, th), sr.width - tw - 8), top }; }
+    // 宽度用 FloatMenuBar 记下的「折叠基准宽」：offsetWidth 在悬停展开时是展开宽，拿它算 left 会让
+    // store 更新 / 重渲染后整条突然左跳（原先是 17px 的已知 bug）。
+    if (tbEl) { const tw = Number(tbEl.dataset.fmBaseW) || tbEl.offsetWidth, th = tbEl.offsetHeight; const ty = a.y - sr.top - 60; const top = Math.max(8, ty); tb = ty > sr.height - 60 || b.y < sr.top ? { left: -9999, top: -9999 } : { left: clamp(cx - tw / 2, minLeft(top, th), sr.width - tw - 8), top }; }
     const srH = srEl ? srEl.offsetHeight + 10 : 0; let strip: { left: number; top: number; width: number } | null = null;
     if (gpEl) {
       const gh = gpEl.offsetHeight;
@@ -395,7 +397,9 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   const LABEL: Record<string, string> = { mask: "局部", adjust: "调色", lossless: "无损", more: "更多", bg: "背景色", pin: "标记", lib: "素材库", dl: "下载", full: "全屏", frame: "截帧", stop: "停止", upload: "上传", copy: "复制", trim: "修剪", smartclip: "切分", final: "出成片" };
   const B = (act: string, ic: IconName, tip: string, lab = "", on?: (el: HTMLElement) => void) => <FloatMenuButton key={act} icon={ic} label={lab || LABEL[act] || tip} title={tip} data={{ "data-tb": act, "data-tip": tip }} onClick={(e) => on ? on(e.currentTarget) : edit(act, e.currentTarget)} />;
   const hasModel = !!out && !!(g?.params as { model?: string } | undefined)?.model;
-  const rerunBtn = hasModel ? B("rerun", "redo", node.kind === "video" ? "用同样的提示词、参考素材和参数再生成一条，新结果放在右边" : "用同样的提示词、参考图和参数再生成一张，新结果放在右边", node.kind === "video" ? "再来一条" : "再来一张", () => {
+  const rerunLabel = node.kind === "video" ? "再来一条" : "再来一张";
+  const rerunTip = node.kind === "video" ? "用同样的提示词、参考素材和参数再生成一条，新结果放在右边" : "用同样的提示词、参考图和参数再生成一张，新结果放在右边";
+  const rerun = () => {
     // fresh：新节点不再和这个结果节点连箭头（那只表示来源），改为复制来源节点自己的输入作为参考；
     // 模型生成的上一版结果不再自动当参考图（见 mentions.autoSelfUrl / buildRequest 的来源剔除）
     const fresh = regenAsNew(store, node, undefined, { linkSelf: false, fresh: true });
@@ -416,7 +420,9 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
       return;
     }
     void runNode(store, fresh.id);
-  }) : null;
+  };
+  const rerunBtn = hasModel ? <FloatMenuConfirmButton key="rerun" icon="redo" label={rerunLabel} confirmLabel="确认生成" title={rerunTip}
+    data={{ "data-tb": "rerun", "data-tip": rerunTip }} onClick={rerun} /> : null;
   /** TapNow「背景颜色」：无色 + 7 种低饱和色，竖排弹出 */
   const bgBtn = () => <FloatMenuButton key="bg" icon="palette" label="背景色" title="背景颜色" data={{ "data-tb": "bg", "data-tip": "背景颜色" }}
     adornment={<i className="bgdot" style={{ background: bgColor(g!.bg) || "var(--fg)" }} />}
