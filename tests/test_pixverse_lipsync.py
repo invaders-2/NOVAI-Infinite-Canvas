@@ -67,7 +67,7 @@ class PixverseCanvasTests(unittest.TestCase):
             with self.assertRaises(main.HTTPException) as caught:
                 asyncio.run(main.generate_pixverse_lipsync(payload, self.provider()))
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("NOVAI 暂不提供让人物开口说话的视频功能", str(caught.exception.detail))
+        self.assertIn("Shotpad 暂不提供让人物开口说话的视频功能", str(caught.exception.detail))
         generate.assert_not_awaited()
 
     def test_lipsync_entry_closed_even_with_audio_and_consent(self):
