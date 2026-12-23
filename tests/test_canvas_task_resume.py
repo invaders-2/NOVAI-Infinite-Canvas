@@ -25,7 +25,11 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 
 def fresh_client() -> TestClient:
-    return TestClient(main.app, client=("127.0.0.1", 50000), follow_redirects=False)
+    try:
+        return TestClient(main.app, client=("127.0.0.1", 50000), follow_redirects=False)
+    except TypeError:
+        # 老 Starlette 的 TestClient 没有 client= 参数（本地环境兼容）
+        return TestClient(main.app, follow_redirects=False)
 
 
 class CanvasTaskListTests(unittest.TestCase):
@@ -99,6 +103,18 @@ class CanvasTaskListTests(unittest.TestCase):
         self.assertEqual(row["status"], "failed")
         self.assertEqual(row["raw_status"], "cancelled")
         self.assertEqual(row["error"], "任务已取消")
+
+    def test_list_exposes_parameters_seed_for_resume(self):
+        task = main.task_create(
+            kind="video",
+            payload={"prompt": "seed video", "canvas_id": self.canvas_a, "node_id": "nseed", "seed": 123456},
+            runner_name="run_canvas_video_task",
+            provider_id="apimart",
+            model_id="magi-2",
+        )
+        data = self.client.get("/api/canvas-tasks", params={"canvas_id": self.canvas_a}).json()
+        row = next(item for item in data["items"] if item["task_id"] == task["id"])
+        self.assertEqual((row.get("parameters") or {}).get("seed"), 123456)
 
     def test_requires_local_canvas_id(self):
         self.assertEqual(self.client.get("/api/canvas-tasks").status_code, 422)

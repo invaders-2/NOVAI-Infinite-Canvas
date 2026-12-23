@@ -102,7 +102,7 @@ export type GenOutput = {
   draftTaskId?: string;
   /** 音频波形（0~1），后端不给时前端从音频解码或用占位 */
   bars?: number[];
-  meta?: { model?: string; ratio?: string; size?: string; at?: number; runId?: string; /** 上游出了片、本地落盘失败：url 是远程直链，界面给「重试保存」入口 */ localSaveFailed?: boolean; localSaveError?: string; remote?: string; /** 上传文档的文件名 */ doc?: string; /** 后端返回的尺寸收敛说明（如 GIF 每帧尺寸被拼版上限缩小），写回后 toast 一次 */ notice?: string; /** 生成这一版时「@ 本节点」实际发出去的自我参考图：string = 那张源图；null = 明确没发（没有可用源图 / 模型不收）。字段缺失 = 这次改动之前的旧数据，读取时走旧回退（见 mentions.selfSourceOf） */ selfSrc?: string | null; /** 出这一版时用的提示词（归一比较见 mentions.samePromptAsVersion）：提示词没改 = 重复生成，不再带上一版结果；改过 = 用户在这张基础上改，仍带当前这一版当第一参考 */ prompt?: string };
+  meta?: { model?: string; ratio?: string; size?: string; at?: number; runId?: string; /** 自动种子（或手填固定种子）实际发出去的值；旧版本没有这个字段 = 不参与种子匹配 */ seed?: number; /** 同一条生成配方：模型 + 生成方式 + resolvedPrompt + 各输入角色与 url */ genKey?: string; /** 这一版的参数：比例、时长、分辨率、声音 */ paramKey?: string; /** 上游出了片、本地落盘失败：url 是远程直链，界面给「重试保存」入口 */ localSaveFailed?: boolean; localSaveError?: string; remote?: string; /** 上传文档的文件名 */ doc?: string; /** 后端返回的尺寸收敛说明（如 GIF 每帧尺寸被拼版上限缩小），写回后 toast 一次 */ notice?: string; /** 生成这一版时「@ 本节点」实际发出去的自我参考图：string = 那张源图；null = 明确没发（没有可用源图 / 模型不收）。字段缺失 = 这次改动之前的旧数据，读取时走旧回退（见 mentions.selfSourceOf） */ selfSrc?: string | null; /** 出这一版时用的提示词（归一比较见 mentions.samePromptAsVersion）：提示词没改 = 重复生成，不再带上一版结果；改过 = 用户在这张基础上改，仍带当前这一版当第一参考 */ prompt?: string };
 };
 
 export type GenData = {

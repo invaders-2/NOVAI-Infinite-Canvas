@@ -33087,6 +33087,7 @@ async def list_canvas_tasks(request: Request,
         ref = _task_canvas_ref(task)
         if ref["canvas_id"] != canvas_id:
             continue
+        _task_parameters = task.get("parameters") if isinstance(task.get("parameters"), dict) else {}
         items.append({
             "task_id": task.get("id"),
             "node_id": ref["node_id"],
@@ -33098,6 +33099,8 @@ async def list_canvas_tasks(request: Request,
             "error": task.get("error") or "",
             "created_at": task.get("created_at") or 0,
             "updated_at": task.get("updated_at") or 0,
+            # 离开画布后回来续跑：补写这一版的 meta.seed（当初真发出去的自动/固定种子）
+            "parameters": {"seed": _task_parameters.get("seed")},
         })
     items.sort(key=lambda x: x["created_at"] or 0, reverse=True)
     return {"total": len(items), "items": items[:limit]}

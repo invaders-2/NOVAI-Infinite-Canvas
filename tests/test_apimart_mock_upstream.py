@@ -764,6 +764,27 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assertIs(body.get("watermark"), True)
         self.assertNotIn("aigc_watermark", body)
 
+    def test_video_seed_body_follows_caps(self):
+        # 自动种子从 /api/canvas-video 一路带到 APIMart 上游请求体：magi-2 的 caps.seed 为真 → 有 seed；
+        # kling-v4 的 caps.seed 非真 → 就算 payload 带了 seed，也不会发给上游。
+        async def run(model, seed):
+            payload = main.CanvasVideoRequest(
+                prompt="mock seed video", provider_id=self.provider_id, model=model,
+                duration=5, aspect_ratio="16:9", resolution="1080p", seed=seed)
+            return await main._canvas_video_run_unlimited(payload)
+
+        asyncio.run(run("magi-2", 123456789))
+        body = next(item for item in self.requests()
+                    if item["method"] == "POST" and item["path"] == "/v1/videos/generations")["body"]
+        self.assertEqual(body.get("seed"), 123456789)
+
+        with self.server.log_lock:
+            self.server.requests.clear()
+        asyncio.run(run("kling-v4", 123456789))
+        body = next(item for item in self.requests()
+                    if item["method"] == "POST" and item["path"] == "/v1/videos/generations")["body"]
+        self.assertNotIn("seed", body)
+
     def test_video_body_follows_document_fields(self):
         seedance = self._run_video("seedance-2.0", 20, "21:9", "4k")
         kling = self._run_video("kling-v3", 1, "21:9", "1080p")

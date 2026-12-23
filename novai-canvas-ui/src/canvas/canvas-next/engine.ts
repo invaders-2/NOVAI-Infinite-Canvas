@@ -21,6 +21,7 @@ import { autoVideoMode, clamp, cloneParams, draftActive, draftRes, expandGroupIn
 import type { CanvasStore } from "./store";
 import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, splitPlaceholderOf, takeLayerWriteback } from "./layerGroup";
 import { restoredNodeFromSnapshot, stopGate } from "./restore";
+import { fixedSeedOf, randomSeedInt, reusedSeedOf, seedEligible, videoGenKey, videoParamKey, withVideoSeedMeta } from "./videoSeed";
 import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
 
 /* ---------- 请求组装 ---------- */
@@ -234,6 +235,24 @@ export function selfInputRole(kind: GenKind, eff: unknown, m: ModelSpec, imageCo
   return null;
 }
 
+/**
+ * 自动种子匹配的候选版本：「被点的节点 + 它的结果节点」里的全部历史版本。
+ * 必须在新建 / 切换结果节点之前取（快照），否则刚切换的节点会混进来。
+ */
+function seedVersionsOf(store: CanvasStore, clickedId: string): GenOutput[] {
+  const doc = store.state.doc;
+  const clicked = doc.nodes.find((n) => n.id === clickedId);
+  const out: GenOutput[] = clicked && isGenKind(clicked.kind) ? [...genOf(clicked).hist] : [];
+  for (const n of doc.nodes) {
+    if (n.id === clickedId || !isGenKind(n.kind)) continue;
+    if ((n.data as { sourceNodeId?: unknown } | undefined)?.sourceNodeId !== clickedId) continue;
+    // 结果节点和来源之间必须还有那条表示来源的连线（同 runNode 找同比例结果节点的口径）
+    if (clicked && clicked.kind !== "text" && !doc.edges.some((e) => e.from === clickedId && e.to === n.id)) continue;
+    out.push(...genOf(n).hist);
+  }
+  return out;
+}
+
 /** 表格批量生成出来的「行节点」上冻结的请求快照（data.frozen）：记录这一行绑定了哪些输入 */
 const frozenOf = (node: CanvasNode) => (node.data as { frozen?: GenRequest } | undefined)?.frozen;
 
@@ -334,6 +353,9 @@ export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}
       : "先写一句提示词，或者连一个上游节点");
     return false;
   }
+  // 自动种子的候选版本快照：必须在下面「切到已有结果节点 / 新建结果节点」之前取
+  const seedVersions = seedVersionsOf(store, id);
+  const seedCurrent = outOf(node);
   let selfSrcSeed: string | null | undefined; let selfSrcBox: { w: number; h: number } | null | undefined; let madeResult = false;
   // 已有结果：默认先找「由它生成的结果节点」（data.sourceNodeId），有就在它上面覆盖生成；
   // 还没有就新建一个结果节点（原名 · N）。节点自己就是结果节点时原地覆盖，避免无限往下套娃。
@@ -357,10 +379,26 @@ export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}
       });
       if (result) {
         if (store.state.runtime[result.id]) return false;
-        // 结果节点是「点生成的那个节点」派生的，提示词是复制过去的：它自己没有引用模式标记时沿用源节点的，
-        // 否则面板提示「没 @ 的不发送」，实际请求在结果节点上又把所有输入都发了。
-        if (genOf(node).refMode && !genOf(result).refMode) store.patchGen(result.id, { refMode: genOf(node).refMode });
+        // 切到同比例的结果节点前，把原节点当前的提示词 / 参数 / 引用模式同步过去再组请求（图片 / 视频同一段）。
+        // 结果节点自己的历史版本保留，照旧在后面追加。
+        const src = node; const srcGen = genOf(src);
+        const hasSelfMention = mentionedIds(srcGen.prompt).has(src.id);
+        const cur = outOf(src);
+        // 参考图按原节点算（同新建分支的 selfSrcSeed）：同步新提示词后结果节点的 autoSelfUrl
+        // 会判成「提示词改过」而把它自己的上一版当参考带进去，那是错的。
+        const seed = hasSelfMention ? selfSourceOf(src) : autoSelfUrl(store, src);
+        const seedBox = selfBoxOf(src, seed) || (cur && Number(cur.w) > 0 && Number(cur.h) > 0 ? { w: Number(cur.w), h: Number(cur.h) } : null);
+        store.patchGen(result.id, { prompt: srcGen.prompt, params: JSON.parse(JSON.stringify(srcGen.params)), refMode: srcGen.refMode }, { history: false });
         node = store.node(result.id)!; id = result.id;
+        if (hasSelfMention) {
+          // 原节点提示词 @ 了它自己：结果节点里这个 @ 指的是上游（原节点），原样保留；
+          // 只剩这一个 @ 时去掉引用模式，其它已连接的上游照旧全部发送（同新建分支）。
+          const others = mentionedIds(srcGen.prompt); others.delete(src.id);
+          if (!others.size && genOf(node).refMode) { store.patchGen(id, { refMode: undefined }, { history: false }); node = store.node(id)!; }
+        } else {
+          selfSrcSeed = seed;
+          selfSrcBox = seedBox;
+        }
       } else {
         // 用户把节点拖大后再生成：新结果节点沿用当前宽度，只按比例改高（不缩回 360×640 的默认盒）
         const box = want ? refitNodeBox(node, want, 1) : null;
@@ -378,8 +416,10 @@ export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}
         const linked = node.kind !== "text" && !frozenOf(store.node(from)!);
         if (linked && !store.state.doc.edges.some((e) => e.from === from && e.to === id)) {
           store.addNodes([], [{ id: uid("e"), from, to: id }], { history: false });
-          // 视频：来源视频连进来后要切到能吃视频输入的生成方式，否则这条连线只是摆设（同 regenAsNew 带自连线时的处理）
-          if (node.kind === "video") preferSourceVideoMode(store, id);
+          // 只有来源视频真的会作为输入发送（提示词 @ 了来源节点，或 keepSourceInput）才切生成方式；
+          // 否则保留用户选的方式 —— 不能把「参考生视频」第二次悄悄改成首帧 / 首尾帧。
+          const keepsSourceInput = (node.data as { keepSourceInput?: unknown } | undefined)?.keepSourceInput === true;
+          if (node.kind === "video" && (hasSelfMention || keepsSourceInput)) preferSourceVideoMode(store, id);
           node = store.node(id)!;
         }
         store.toast(linked ? `已在右边新建「${genOf(node).title}」重新生成，并把「${srcTitle}」连成它的上游，原结果保留` : `已在右边新建「${genOf(node).title}」重新生成，原结果保留`);
@@ -406,6 +446,14 @@ export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}
   if (!req) return false;
   // 新建结果节点时把这次请求实际用的 params（含原图比例 sourceSize）写回，和源节点面板最终值一致
   if (madeResult) { store.patchGen(node.id, { params: JSON.parse(JSON.stringify(req.params)) }, { history: false }); node = store.node(node.id)!; }
+  // 自动种子：caps.seed 为真的视频模型、用户没填固定种子时，由客户端挑一个真发出去（不写回 params.seed）。
+  // 先看「被点节点 + 它的结果节点」里有没有同 genKey 的版本：有同 paramKey 的（同参数再抽）→ 新种子；
+  // 没有同 paramKey 的（只改比例 / 时长）→ 沿用被点节点当前版本的种子，它不匹配时用最近的匹配版本。
+  if (seedEligible(req) && fixedSeedOf(req) === undefined && req.autoSeed === undefined) {
+    const genKey = videoGenKey(req), paramKey = videoParamKey(req);
+    const reused = reusedSeedOf(seedVersions, seedCurrent, genKey, paramKey);
+    req.autoSeed = reused !== null ? reused : randomSeedInt();
+  }
   return execute(store, node, req);
 }
 
@@ -424,6 +472,8 @@ async function execute(store: CanvasStore, node: CanvasNode, req: GenRequest, la
   const wantBox = want && (node.kind === "image" || node.kind === "video") ? refitNodeBox(node, want, 1) : null;
   if (wantBox) store.updateNode(id, (n) => ({ ...n, w: wantBox.w, h: wantBox.h }));
   store.setRun(id, { status: "running", progress: .02, abort, startedAt: Date.now() });
+  // 表格批量等其它入口不走 runNode 的种子选择：这里兜底给 seed 能力模型一个随机种子（同样不写回 params.seed）
+  if (seedEligible(req) && fixedSeedOf(req) === undefined && req.autoSeed === undefined) req.autoSeed = randomSeedInt();
   try {
     const res = await store.backend.generate(req, (e) => {
       if (e.type === "progress") store.patchRun(id, { progress: clamp(e.progress, .02, 1) });
@@ -443,7 +493,8 @@ async function execute(store: CanvasStore, node: CanvasNode, req: GenRequest, la
     // 生成期间节点被删除 / 撤销掉：结果无处可写，按「已停止」记录，不当成报错
     if (!store.node(id)) throw new GenError("STOPPED", "节点已被删除或撤销，生成结果未写回");
     const isDraft = req.kind === "video" && !!(req.params as VideoParams).draft;
-    const measured = await applyRunResult(store, id, req.kind, res.outputs, { draft: isDraft, selfSrc: req.selfSrc, prompt: req.prompt });
+    // 每一版 meta 记 seed / genKey / paramKey（次数 > 1 时每条各自 meta.seed 由后端写好，这里不覆盖）
+    const measured = await applyRunResult(store, id, req.kind, withVideoSeedMeta(req, res.outputs), { draft: isDraft, selfSrc: req.selfSrc, prompt: req.prompt });
     store.patchGen(id, { taskId: undefined });
     store.setRun(id, null);
     const cur = store.node(id)!;
@@ -778,13 +829,17 @@ async function resumeRun(store: CanvasStore, node: CanvasNode, task: CanvasTask)
     // 续跑拿不到当初的请求对象：按同一条组装路径以节点当前状态重建（任务发起后结果还没写回，口径一致），
     // 让新版本记录当初实际发出去的自我参考图，而不是等写回时从结果反推。
     // 提示词取节点当前值（任务发起后没改过，同一条组装路径），和首次生成写回的口径一致。
-    const selfSrc = requestForNode(store, cur)?.selfSrc;
+    const curReq = requestForNode(store, cur);
+    const selfSrc = curReq?.selfSrc;
     // 离开画布期间跑完的草稿：后端结果里的 task_id 就是出成片要用的草稿任务 id，补到版本上
     const upstreamDraftTask = draft ? String(task.result?.task_id || "") : "";
     const outputsWithDraft = upstreamDraftTask && !outputs.some((out) => out.draftTaskId)
       ? outputs.map((out) => ({ ...out, draftTaskId: upstreamDraftTask }))
       : outputs;
-    await applyRunResult(store, id, kind, outputsWithDraft, { draft, selfSrc, prompt: genOf(cur).prompt });
+    // 续跑也补写 meta.seed：当初真发出去的种子在任务记录的 parameters.seed 里（重新挑一个新种子会记错）
+    const taskSeed = typeof task.parameters?.seed === "number" ? task.parameters.seed : undefined;
+    const seededOutputs = curReq ? withVideoSeedMeta(curReq, outputsWithDraft, taskSeed) : outputsWithDraft;
+    await applyRunResult(store, id, kind, seededOutputs, { draft, selfSrc, prompt: genOf(cur).prompt });
     store.patchGen(id, { taskId: undefined });
     store.setRun(id, null);
     const done = store.node(id)!;

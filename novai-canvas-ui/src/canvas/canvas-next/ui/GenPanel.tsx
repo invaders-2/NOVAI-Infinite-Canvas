@@ -1894,11 +1894,11 @@ function VideoSetPop({ node, m, disabled = false }: { node: CanvasNode; m: Model
       <button data-vopt="dyn:sdr" className={p.dynamicRange !== "hdr" ? "on" : ""} disabled={disabled} onClick={() => set({ dynamicRange: undefined })}>标准</button>
       <button data-vopt="dyn:hdr" className={p.dynamicRange === "hdr" ? "on" : ""} disabled={disabled || String(p.res || "").toLowerCase() !== "4k"} title={String(p.res || "").toLowerCase() === "4k" ? "4K 高动态范围（HDR）" : "HDR 需要把分辨率选为 4K"} onClick={() => set({ dynamicRange: "hdr" })}>HDR</button>
     </div></> : null}
-    {/* 固定种子：只有 caps.seed 的模型才出现；留空 = 随机（不带 seed 字段） */}
+    {/* 固定种子：只有 caps.seed 的模型才出现；留空 = 自动种子（客户端随机发，只改比例 / 时长会沿用上一版） */}
     {m.seed ? <div className="draft-mode vseed" data-p="vseed" data-seed={p.seed ?? ""}>
       <span className="tx">
         <span className="t">固定种子</span>
-        <span className="d">相同种子结果更接近（不保证一致）；留空 = 随机</span>
+        <span className="d">留空 = 自动：只改比例或时长会沿用上一版的种子，参数不变再生成会换新。相同种子只是更接近，不保证一致</span>
       </span>
       <input className="vseed-in" type="number" min={0} max={2147483647} step={1} inputMode="numeric" placeholder="随机" aria-label="固定种子"
         value={p.seed === undefined || p.seed === null ? "" : String(p.seed)} disabled={disabled}

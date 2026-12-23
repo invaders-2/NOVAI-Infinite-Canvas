@@ -38,6 +38,11 @@ export type GenRequest = {
   /** 视频：TapNow modelType */
   videoMode?: { name: VideoMode; api: string };
   /**
+   * 自动种子：caps.seed 为真、用户没填固定种子时，客户端为这次请求挑的 0–2147483647 随机整数。
+   * 请求真的带上 seed；不写回 params.seed（否则面板会把自动种子显示成手填的固定值）。
+   */
+  autoSeed?: number;
+  /**
    * 文本节点：这次要整份结构化结果（表格规划 / 出表 / 修复），走非流式 POST /api/canvas-llm。
    * 非流式才能稳定拿到上游 usage，也不会因为流式尾包没收全让网关按兜底估价结算。
    */
@@ -137,6 +142,8 @@ export type CanvasTask = {
   updatedAt?: number;
   /** 已提交上游（超出「可退款窗口」）：回来续跑的任务按已提交处理，停止按钮直接置灰 */
   submitted?: boolean;
+  /** 任务记录的参数摘要（目前只有 seed）：离开画布后回来续跑时补写这一版的 meta.seed */
+  parameters?: { seed?: number } | null;
   /** 上游出了片、本地落盘失败：结果里是远程直链，节点仍可播放，但要给「重试保存」入口 */
   localSaveFailed?: boolean;
   localSaveError?: string;

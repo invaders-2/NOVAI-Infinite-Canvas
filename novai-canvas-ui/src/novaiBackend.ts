@@ -6,6 +6,7 @@ import { emptyDoc, hasContent, readDoc, sanitizeDoc, type CanvasDoc, type Canvas
 import { queueLocalMirror } from "./canvas/canvas-next/localMirror";
 import { clampImageSize, clampMaiSize, indexModelCaps, mergeCapsReferenceCapability, modelCapsKey, modelCapsUi, type ModelCapsItem } from "./canvas/canvas-next/modelCaps";
 import { midjourneyPrompt } from "./canvas/canvas-next/midjourney";
+import { randomSeedInt } from "./canvas/canvas-next/videoSeed";
 import { readExtraModels } from "./canvas/canvas-next/modelExtras";
 import { compositeMaskedImage, MASK_SENTENCE, maskPatternDataUrl } from "./canvas/canvas-next/backend/maskComposite";
 
@@ -404,7 +405,7 @@ async function pollTask(taskId: string, path: "image" | "video", signal: AbortSi
 }
 
 /** 后端任务结果 → 画布版本。首次生成和回到画布续跑共用这一套字段映射（两边口径必须一致） */
-export function outputsFromTaskResult(kind: "image" | "video", taskId: string, result: Row, meta: { model?: string; ratio?: string; size?: string; dur?: number; res?: string }): GenOutput[] {
+export function outputsFromTaskResult(kind: "image" | "video", taskId: string, result: Row, meta: { model?: string; ratio?: string; size?: string; dur?: number; res?: string; seed?: number }): GenOutput[] {
   const at = Date.now();
   if (kind === "image") {
     // 后端把「尺寸被收敛」的说明放在任务结果的 size_notice（如 GIF 每帧尺寸缩小），挂到 meta 上让引擎 toast 一次
@@ -414,7 +415,7 @@ export function outputsFromTaskResult(kind: "image" | "video", taskId: string, r
   }
   const rows = Array.isArray(result?.videos) ? result.videos : [];
   const saveFailed = result?.local_save_failed === true;
-  return rows.map((row: any) => ({ url: urlOf(row), frame: row?.poster || row?.thumbnail || undefined, dur: Number(row?.duration) || meta.dur, res: meta.res, meta: { model: meta.model || "", at, runId: taskId, ...(saveFailed ? { localSaveFailed: true, localSaveError: String(result?.local_save_error || "") } : {}) } })).filter((output: GenOutput) => output.url);
+  return rows.map((row: any) => ({ url: urlOf(row), frame: row?.poster || row?.thumbnail || undefined, dur: Number(row?.duration) || meta.dur, res: meta.res, meta: { model: meta.model || "", at, runId: taskId, ...(typeof meta.seed === "number" ? { seed: meta.seed } : {}), ...(saveFailed ? { localSaveFailed: true, localSaveError: String(result?.local_save_error || "") } : {}) } })).filter((output: GenOutput) => output.url);
 }
 
 async function createImageTask(req: GenRequest | EditRequest, prompt: string, params: ImageParams, references: Row[], signal: AbortSignal, onEvent: (event: GenEvent) => void, sizeOverride?: string, countOverride?: number, caps?: ModelCapsItem, resolution?: string): Promise<GenOutput[]> {
@@ -1285,6 +1286,10 @@ export function createNovaiBackend(): CanvasBackend {
         // 这里再兜一层：模型没声明的方式不发，空着由后端按输入推断（老模型保持原行为）。
         const videoModeName: VideoMode = req.videoMode?.name || params.mode;
         const videoModeApi = (req.model.modes || []).includes(videoModeName) ? VMODES[videoModeName]?.api || "" : "";
+        // 固定种子（用户手填）原样发；用户留空时 engine 挑的自动种子在 req.autoSeed 里。
+        // 不在 params 里写回，面板才不会把自动种子显示成手填的固定值。
+        const fixedSeed = req.model.seed && params.seed !== undefined && params.seed !== null && String(params.seed).trim() !== "" ? Math.floor(Number(params.seed)) : undefined;
+        const autoSeed = req.model.seed ? req.autoSeed : undefined;
         const body = mjVideo ? {
           prompt: req.resolvedPrompt,
           provider_id: selected.provider,
@@ -1322,8 +1327,8 @@ export function createNovaiBackend(): CanvasBackend {
           // 比例为空（caps.ratios=()）= 模型没有画幅字段：不发 aspect_ratio，免得把空串塞给上游
           ...(String(params.ratio || "").trim() ? { aspect_ratio: params.ratio } : {}),
           ...(declaresResolution ? { resolution: draftStage ? draftRes(params, req.model) : params.res } : {}),
-          // 固定种子 / 水印：只有 caps 声明了能力位的模型才带
-          ...(req.model.seed && params.seed !== undefined && params.seed !== null && String(params.seed).trim() !== "" ? { seed: Math.floor(Number(params.seed)) } : {}),
+          // 固定种子 / 自动种子：只有 caps 声明了能力位的模型才带（MJ 视频 / 草稿成片步走其它分支，一个字段都不多发）
+          ...(fixedSeed !== undefined ? { seed: fixedSeed } : autoSeed !== undefined ? { seed: autoSeed } : {}),
           // 水印：开 = 明确发 true；关 = 发 false（MiniMax-H3 在 1080P 下连 false 都不许带，用分辨率避让）
           ...(req.model.watermark ? (params.watermark === true ? { watermark: true } : /^1080/i.test(String(params.res || "")) ? {} : { watermark: false }) : {}),
           images: refs.filter((ref) => ref.kind === "image"),
@@ -1350,12 +1355,15 @@ export function createNovaiBackend(): CanvasBackend {
         const outputs: GenOutput[] = [];
         try {
           for (let copy = 0; copy < copies; copy++) {
-            const task = await request("/api/canvas-video?async=1", { ...jsonBody(body), signal });
+            // 次数 > 1 的自动种子：每条各用一个（第 1 条用 engine 挑的那个，后面每条新随机），各自记 meta.seed；固定种子照旧每条同值
+            const copySeed = fixedSeed !== undefined ? fixedSeed : autoSeed !== undefined ? (copy === 0 ? autoSeed : randomSeedInt()) : undefined;
+            const copyBody = copySeed !== undefined && copy > 0 ? { ...body, seed: copySeed } : body;
+            const task = await request("/api/canvas-video?async=1", { ...jsonBody(copyBody), signal });
             if (!task.task_id) throw new GenError("NO_TASK", "视频任务没有返回任务 ID");
             lastTaskId = String(task.task_id);
             onEvent({ type: "started", runId: lastTaskId });
             result = await pollTask(String(task.task_id), "video", signal, onEvent, req.model.secs || 120);
-            outputs.push(...outputsFromTaskResult("video", String(task.task_id), result, { model: req.model.name, dur: params.dur, res: draftStage ? draftRes(params, req.model) : params.res }));
+            outputs.push(...outputsFromTaskResult("video", String(task.task_id), result, { model: req.model.name, dur: params.dur, res: draftStage ? draftRes(params, req.model) : params.res, ...(copySeed !== undefined ? { seed: copySeed } : {}) }));
           }
         } catch (error) {
           if (mjVideo) throw mjVideoError(error);
@@ -1455,6 +1463,9 @@ export function createNovaiBackend(): CanvasBackend {
         submitted: TASK_SUBMITTED_STAGES.has(String(row?.raw_status || "")),
         localSaveFailed: row?.local_save_failed === true,
         ...(row?.local_save_failed === true ? { localSaveError: String(row?.local_save_error || "") } : {}),
+        // 续跑写回 meta.seed 用：任务记录 parameters.seed 里是当初真发出去的种子（列表只带这一项）
+        ...(row?.parameters?.seed !== undefined && row?.parameters?.seed !== null && String(row.parameters.seed).trim() !== ""
+          ? { parameters: { seed: Number(row.parameters.seed) } } : {}),
       })).filter((task: CanvasTask) => task.taskId);
     },
     async listRestores(canvasId: string): Promise<CanvasRestore[]> {
