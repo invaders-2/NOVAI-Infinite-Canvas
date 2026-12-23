@@ -65,6 +65,13 @@ def main():
         if phrase not in acceptable.lower():
             bad.append("acceptable-use.html 缺 %s" % phrase)
 
+    title_match = re.search(r"<title>(.*?)</title>", acceptable, re.IGNORECASE | re.DOTALL)
+    acceptable_title = title_match.group(1) if title_match else ""
+    if "可接受使用政策" not in acceptable_title or "积分与退款政策" in acceptable_title:
+        bad.append("acceptable-use.html 的 <title> 应为「可接受使用政策」")
+    if "novai.club" in terms:
+        bad.append("terms.html 仍有旧域名 novai.club")
+
     if bad:
         print("FAIL")
         for item in bad:
