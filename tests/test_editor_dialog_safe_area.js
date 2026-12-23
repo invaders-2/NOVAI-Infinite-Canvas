@@ -14,6 +14,7 @@ const root = path.join(__dirname, '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 const ui = 'novai-canvas-ui/src/canvas/canvas-next/ui';
 const css = read(ui + '/editors/editors.css');
+const cnCss = read(ui + '/canvas-next.css');
 const built = read('static/novai-canvas/canvas.css');
 const se = read(ui + '/editors/SplitEditor.tsx');
 const bridge = read('web/src/lib/bridge.js');
@@ -38,18 +39,35 @@ assert(pad, 'scrim 顶部跟着 --cn-chrome-top 让位（并带 safe-area-inset-
 const GAP_BELOW_CHROME = Number(pad[1]); const PAD_X = Number(pad[2]); const PAD_BOTTOM = Number(pad[3]);
 assert.strictEqual(GAP_BELOW_CHROME, 48, '48 = 40 顶栏高 + 8 缝（不只要躲红绿灯，顶栏那排也别压）');
 
-/* ---------- 三个对话框同一档上限（共用一条规则） ---------- */
-const sizeRule = css.match(/\.cn-root \.ie-dialog\.le,\n\.cn-root \.ie-dialog\.ca,\n\.cn-root \.ie-dialog\.split\{width:min\((\d+)px,100%\);height:min\((\d+)px,100%\);\}/);
-assert(sizeRule, 'le / ca / split 三条选择器共用同一档限宽限高');
+/* ---------- 四个对话框同一档上限（共用一条规则，含剪辑时间线） ---------- */
+const sizeRule = css.match(/\.cn-root \.ie-dialog\.le,\n\.cn-root \.ie-dialog\.ca,\n\.cn-root \.ie-dialog\.split,\n\.cn-root \.ie-dialog\.tl\{width:min\((\d+)px,100%\);height:min\((\d+)px,100%\);\}/);
+assert(sizeRule, 'le / ca / split / tl 四条选择器共用同一档限宽限高');
 const MAX_W = Number(sizeRule[1]); const MAX_H = Number(sizeRule[2]);
 assert.deepStrictEqual([MAX_W, MAX_H], [1280, 800], '对话框上限 1280×800（原先是 100vw-32 × 100vh-32 铺满）');
 assert(!css.includes('100vw - 32px') && !css.includes('100vh - 32px'), '旧的 100vw / 100vh 铺满尺寸已删');
 assert(!/\.ie-dialog\.split\.full\b/.test(css) && !/\.ie-scrim\.full\b/.test(css) && !/\.ie-load\.full\b/.test(css), 'refine 不再整屏：旧 .full 覆盖样式已删');
 assert(!se.includes('" full"'), 'SplitEditor 渲染不再追加 full 整屏类');
 assert(se.includes('className="ie-scrim" data-split-editor="1"') && se.includes('className="ie-dialog split" role="dialog"'), '拆分与 refine 共用同一套限宽限高外壳');
-assert(built.includes('.cn-root .ie-dialog.le,.cn-root .ie-dialog.ca,.cn-root .ie-dialog.split{width:min(1280px,100%);height:min(800px,100%)}'), '构建产物 CSS 带新尺寸');
+assert(built.includes('.cn-root .ie-dialog.le,.cn-root .ie-dialog.ca,.cn-root .ie-dialog.split,.cn-root .ie-dialog.tl{width:min(1280px,100%);height:min(800px,100%)}'), '构建产物 CSS 带新尺寸（含时间线弹窗）');
 assert(built.includes('padding:calc(var(--cn-chrome-top,16px) + 48px + env(safe-area-inset-top,0px)) 32px'), '构建产物 CSS 带顶部让位 padding');
 assert(!built.includes('.ie-dialog.split.full'), '构建产物 CSS 不再有 refine 整屏');
+
+/* ---------- 剪辑时间线弹窗：同一套壳、层级仍在 #pop / 重拍弹窗之下 ---------- */
+const tleSrc = read(ui + '/TimelineEditor.tsx');
+assert(tleSrc.includes('className="ie-scrim tle-scrim"') && tleSrc.includes('className="ie-dialog tl"'), '时间线复用 ie-scrim + ie-dialog.tl 壳');
+assert(tleSrc.includes('aria-modal="true"') && tleSrc.includes('aria-label="剪辑时间线"'), '时间线弹窗是带 aria 的模态框');
+assert(tleSrc.includes('data-tl="fullmode" data-tip="关闭（Esc）"'), '弹窗顶栏最左是关闭按钮（data-tl=fullmode，title 关闭（Esc））');
+assert(tleSrc.includes('剪辑时间线</span>'), '弹窗顶栏有「剪辑时间线」标题');
+assert(tleSrc.includes('正在弹窗中剪辑'), '节点占位文案改为「正在弹窗中剪辑」');
+assert(!/\btle-full\b/.test(tleSrc), '旧的 .tle-full 全屏类不再被引用（占位 .tle-fullph 保留）');
+assert(!/\.tle-full(?![\w-])/.test(cnCss) && !/\.tle-full(?![\w-])/.test(built), '旧的 .tle-full 全屏样式已删（源码 + 构建产物；.tle-fullph 占位保留）');
+const zScrim = Number((cnCss.match(/\.cn-root \.ie-scrim\.tle-scrim\{z-index:(\d+)\}/) || [])[1]);
+const zPop = Number((cnCss.match(/\.cn-root #pop,.*?\{position:fixed;z-index:(\d+)/) || [])[1]);
+const zModal = Number((cnCss.match(/\.cn-root \.modal-bg\{position:fixed;inset:0;z-index:(\d+)/) || [])[1]);
+assert.strictEqual(zScrim, 50, 'tle-scrim z-index = 50（与旧全屏同层）');
+assert(zScrim < zPop && zPop < zModal, 'tle-scrim 低于 #pop 和重拍弹窗（modal-bg）');
+assert(cnCss.includes('.cn-root .ie-dialog.tl .tle-lanes{max-height:42cqh;overflow-y:auto}'), '轨道区 max-height 用 42cqh（容器高度）');
+assert(cnCss.includes('.cn-root .tle{container-type:size;'), '.tle 自带 container-type:size，42cqh 按它算');
 
 /* ---------- 1680×963：算出来弹窗落在红绿灯 & 顶栏下面 ---------- */
 function layout(viewport, top) {

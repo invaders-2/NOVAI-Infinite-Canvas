@@ -98,7 +98,7 @@ assert(se.includes('className="ie-frame"'), 'iframe 填满浮层');
 assert(!se.includes('SIZE_KEY') && !se.includes('DEFAULT_SIZE') && !se.includes('MIN_SIZE'), '删掉 SIZE_KEY 那套窗口尺寸记忆');
 assert(!se.includes('startResize') && !se.includes('ie-resize'), '删掉右下角拖拽改尺寸');
 assert(!se.includes('localStorage'), '不再往 localStorage 写窗口尺寸');
-assert(/\.cn-root \.ie-dialog\.split\{[^}]*width:min\(1280px,100%\);height:min\(800px,100%\)/.test(css), '拆分 / refine 与调色同一档限宽限高（1280×800）');
+assert(/\.cn-root \.ie-dialog\.split,\n\.cn-root \.ie-dialog\.tl\{[^}]*width:min\(1280px,100%\);height:min\(800px,100%\)/.test(css), '拆分 / refine / 时间线弹窗与调色同一档限宽限高（1280×800）');
 assert(!css.includes('.ie-scrim.full') && !css.includes('.ie-dialog.split.full') && !css.includes('.ie-load.full'), 'refine 不再单独整屏，和拆分共用同一套限宽限高外壳');
 assert(!css.includes('1100px') && !css.includes('.ie-resize'), '旧的 1100×800 小窗与尺寸把手样式已删除');
 assert(se.includes('e.key === "Escape"') && se.includes('setSe(null)'), 'Esc / ✕ 关闭不保存');
@@ -405,7 +405,7 @@ assert(built.includes('层压着文字，可在编辑里擦掉'), '构建产物�
 assert(built.includes('eraseTextLayer') || built.includes('擦字失败'), '构建产物包含 eraseTextLayer 的调用与失败文案');
 assert(builtCss.includes('.gnode.layergroup>.gbody{border-radius:12px;overflow:hidden}'), '构建产物 CSS 带组框 12px 圆角');
 assert(builtCss.includes('.cn-root .cn-fm-label{max-width:0') && builtCss.includes('.cn-fm-btn.is-open .cn-fm-label{margin-left:6px'), '构建产物 CSS 也是「默认收图标、悬停长标签」那一套');
-assert(/\.ie-dialog\.split\{[^}]*width:min\(1280px,100%\);height:min\(800px,100%\)/.test(builtCss), '构建产物 CSS 带限宽限高的拆分浮层');
+assert(/\.ie-dialog\.split[,{][^}]*width:min\(1280px,100%\);height:min\(800px,100%\)/.test(builtCss), '构建产物 CSS 带限宽限高的拆分浮层');
 assert(!builtCss.includes('.ie-dialog.split.full'), '构建产物 CSS 不再有 refine 整屏规则');
 assert(!builtCss.includes('.ie-resize'), '构建产物 CSS 不再有尺寸把手');
 

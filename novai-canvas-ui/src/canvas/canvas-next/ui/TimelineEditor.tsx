@@ -13,7 +13,8 @@
  *   · 片段重拍（交互同 LibTV）：选中视频片段点「片段重拍」，新建「原名-片段重拍」节点（来源视频当参考视频），
  *     弹窗里大预览 + 胶片条，点胶片条截片段（最多 5 段），提示词自动写成「把 @视频 中 00:03–00:08：」；出片后换进时间线。
  *     图片片段的「重拍」直接打开来源节点的生成面板，在来源节点上原地出新版本（inPlace）。「版本」切的是来源节点的当前版本
- *   · 全屏剪辑：工具条右上角「全屏」或双击节点空白处进入，同一份数据；Esc（没有选中片段时）或「退出全屏」返回画布
+ *   · 放大剪辑：工具条右上角「放大剪辑」或双击节点空白处打开弹窗（ie-dialog.tl，与调色弹窗同壳同尺寸，1280×800 上限），同一份数据；
+ *     Esc 逐层退（菜单 → 重拍弹窗 → 全屏预览 → 取消选中片段 → 关弹窗）
  *   · 撤销 / 重做：工具条按钮或 ⌘Z / ⇧⌘Z（与画布共用一条历史）；播放头、拖动修剪都对齐到帧（30fps）
  *   · 画中画轨：视频 / 图片叠在主画面上，自由摆放；选中画面片段可调位置 / 缩放 / 不透明度 / 旋转，或在预览里直接拖动、滚轮缩放
  *   · 关键帧：在播放头处打关键帧（◆），各属性在关键帧之间缓入缓出；有关键帧时改数值会自动记到播放头那一帧
@@ -46,7 +47,7 @@ import { SegPicker } from "./SegRetake";
 import { mentionToken } from "../mentions";
 import { addFiles } from "../actions";
 import { clipable, clipFromNode, syncTimelineEdges } from "../playlist";
-import { closePop, openModal, openPop } from "./overlay";
+import { closePop, openModal, openPop, popOpen } from "./overlay";
 import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, needsCompositor, nextOf, prevOf, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_LEN, moveGroupTo, normalize, place, RATIOS, renderPlan, RESES, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
 import { grabThumb, recordWebM, TimelinePlayer, type SubStyle } from "../timelinePlayer";
 import { exportMp4Browser } from "../timelineExportMp4";
@@ -1081,8 +1082,10 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
     // Delete / Backspace 先于 stopPropagation 判断：时间线里没有选中片段时一概不拦（不 preventDefault、不
     // stopPropagation），事件冒泡给画布，画布才能删节点；选中了片段才按「删片段」处理。输入框里照旧让给输入框。
     if (e.key === "Delete" || e.key === "Backspace") {
-      if (!sel.size || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      e.preventDefault(); e.stopPropagation(); remove(); return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      // 弹窗开着时没有选中也归剪辑器（不然漏给画布会把节点删掉）；内嵌没选中才放给画布删节点
+      if (!sel.size && !full) return;
+      e.preventDefault(); e.stopPropagation(); if (sel.size) remove(); return;
     }
     e.stopPropagation();
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -1109,6 +1112,60 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
     else if (e.key === "Escape") { if (sel.size || !full) setSel(new Set()); else onFull?.(false); }
     else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); seekNow(t + (e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 1 : frameSec)); }
   };
+
+  // 弹窗开着时焦点掉到 body（点完菜单 / 点弹窗空白）也把快捷键收住；Esc 逐层退：
+  // 菜单 → 重拍弹窗 → 全屏预览 → 取消选中片段 → 关弹窗。
+  const onKeyLive = useRef(onKey); onKeyLive.current = onKey;
+  const busyLive = useRef(busy); busyLive.current = busy;
+  const moreLive = useRef(more); moreLive.current = more;
+  const retakeLive = useRef(retake); retakeLive.current = retake;
+  const closeRetakeLive = useRef(closeRetake); closeRetakeLive.current = closeRetake;
+  useEffect(() => {
+    if (!full) return;
+    const isEditable = (tg: HTMLElement | null) => !!tg && !!tg.closest && !!tg.closest("input,textarea,select,[contenteditable='true']");
+    const inMenu = (tg: HTMLElement | null) => !!tg && !!tg.closest && !!tg.closest("#pop");
+    let menuWasOpen = false; let scrimDown = false;
+    const onWinDown = () => { menuWasOpen = popOpen() || !!moreLive.current || !!retakeLive.current; };
+    const onWinKey = (e: KeyboardEvent) => {
+      const tg = e.target as HTMLElement | null;
+      if (e.key === "Escape") {
+        if (popOpen() || inMenu(tg)) return;      // 菜单自己收（overlay 的 document 捕获阶段会先处理）
+        if (moreLive.current) { e.preventDefault(); e.stopPropagation(); setMore(null); return; }
+        if (retakeLive.current) { e.preventDefault(); e.stopPropagation(); closeRetakeLive.current(); return; }
+        if (document.fullscreenElement) { e.preventDefault(); e.stopPropagation(); const r = document.exitFullscreen?.(); if (r) void r.catch(() => undefined); return; }
+        if (isEditable(tg)) return;               // 输入框里照常操作
+        e.preventDefault(); e.stopPropagation();
+        if (selRef.current.size) { setSel(new Set()); return; }
+        if (busyLive.current) return;              // 导出 / AI 剪辑进行中：Esc 不关弹窗
+        onFull?.(false); return;
+      }
+      if (isEditable(tg) || inMenu(tg) || (tg && tg.closest && tg.closest(".tle-rt-bg"))) return;
+      if (tg && root.current && root.current.contains(tg)) return;  // .tle 自己的 onKey 会处理
+      onKeyLive.current(e as unknown as React.KeyboardEvent);
+    };
+    const onDocDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;                          // 右键不走「点暗处关闭」
+      const tg = e.target as HTMLElement | null;
+      const onScrim = !!tg && !!tg.closest && !!tg.closest(".tle-scrim") && !tg.closest(".ie-dialog");
+      scrimDown = onScrim && !busyLive.current && !menuWasOpen;
+    };
+    const onDocUp = (e: PointerEvent) => {
+      if (!scrimDown) return;
+      scrimDown = false;
+      const tg = e.target as HTMLElement | null;
+      if (tg && tg.closest && tg.closest(".tle-scrim") && !tg.closest(".ie-dialog")) onFull?.(false);
+    };
+    window.addEventListener("pointerdown", onWinDown, true);
+    window.addEventListener("keydown", onWinKey, true);
+    document.addEventListener("pointerdown", onDocDown, true);
+    document.addEventListener("pointerup", onDocUp, true);
+    return () => {
+      window.removeEventListener("pointerdown", onWinDown, true);
+      window.removeEventListener("keydown", onWinKey, true);
+      document.removeEventListener("pointerdown", onDocDown, true);
+      document.removeEventListener("pointerup", onDocUp, true);
+    };
+  }, [full]);
 
   const span = Math.max(total + 4, 12); const width = span * pps; const step = tickStep(pps);
   const [w, h] = ratio.split(":").map(Number); const out = frameSize(ratio, res);
@@ -1369,7 +1426,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
 
   /**
    * 建议轨按区间分行：from 升序依次找第一行放得下的位置（和那行已占区间不重叠），放不下就换行。
-   * 行数上限按模式：节点内嵌 2 行、全屏剪辑 3 行；再按「预览不得低于 240px」压低行数（最低 1 行）。
+   * 行数上限按模式：节点内嵌 2 行、弹窗剪辑 3 行；再按「预览不得低于 240px」压低行数（最低 1 行）。
    * 轨道高 = 4 + 36 × 行数；放不下的收进最后一行的「+N 更多」聚合卡，点开逐条处理。
    */
   const ROW_H = 36; const PREVIEW_MIN = 240;
@@ -1447,6 +1504,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
   return <div className={"tle" + (full ? " full" : "")} ref={root} data-act="timeline" data-drag={full ? undefined : ""} tabIndex={0} onWheel={stop} onKeyDown={onKey}
     onDoubleClick={(e) => { stop(e); if (!full && onFull && !(e.target as HTMLElement).closest("button,input,select,textarea,.tle-clip,.tle-ruler,.tle-side,.tle-va")) onFull(true); }}>
     <div className="tle-top" onPointerDown={stopOnControl}>
+      {full ? <><button className="ib" data-tl="fullmode" data-tip="关闭（Esc）" title="关闭（Esc）" aria-label="关闭" onClick={() => onFull?.(false)}><Icon name="x" size="s" /></button><span className="tle-dialog-title">剪辑时间线</span></> : null}
       <button className="pill strong" data-tl="add" onClick={addRoot}><Icon name="plus" size="xs" />添加素材</button>
       <button className="pill tle-ai" data-tl="ai" onClick={aiMenu} aria-label={"AI 剪辑" + (pend.length ? ` · ${pend.length} 条建议待确认` : "")}>
         <Icon name="sparkle" size="xs" />AI 剪辑<Icon name="down" size="xs" className="tle-caret" />
@@ -1458,7 +1516,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
       <select className="tle-sel" data-tl="res" value={explicitRes || "auto"} onChange={(e) => setMeta({ tlRes: e.target.value === "auto" ? undefined : e.target.value })} title={explicitRes ? "导出清晰度" : `导出清晰度（跟随素材：${autoOut.width}×${autoOut.height}）`}><option value="auto">跟随素材</option>{RESES.map((r) => <option key={r} value={r}>{r}</option>)}</select>
       <button className="pill" data-tl="export" disabled={!total || !!busy} onClick={exportMenu}><Icon name="download" size="xs" />导出<Icon name="down" size="xs" className="tle-caret" /></button>
       <button className="pill strong" data-tl="tocanvas" disabled={!total || !!busy} title="合成成片，作为新视频节点放到画布上" onClick={() => void exportToCanvas()}>导出到画布</button>
-      {onFull ? <button className="ib tipB" data-tl="fullmode" data-tip={full ? "回到画布（Esc）" : "全屏剪辑"} onClick={() => onFull(!full)}><Icon name={full ? "x" : "expand"} size="s" /></button> : null}
+      {onFull && !full ? <button className="ib tipB" data-tl="fullmode" data-tip="放大剪辑" onClick={() => onFull(true)}><Icon name="expand" size="s" /></button> : null}
     </div>
 
     <div className="tle-main">
@@ -1653,8 +1711,32 @@ function SugCard({ s, left, top, width, onAccept, onIgnore, onSeek, onMove }: Su
   </div>;
 }
 
+/** 时间线弹窗外壳：复用编辑对话框壳（ie-scrim + ie-dialog.tl，与调色弹窗同一档 1280×800 上限）。 */
+function TimelineDialog({ node, onClose }: { node: CanvasNode; onClose: (on: boolean) => void }) {
+  const scrimRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = scrimRef.current; if (!el) return;
+    // React 的停止冒泡在 root 上，管不了 window/document 上的原生 listener；滚轮、右鍵、双击再各补一层原生拦截
+    // 只拦「暗处」（scrim 自身 / 对话框外）：对话框里的右键菜单、双击、滚轮必须照常给到时间线内部
+    const outside = (e: Event) => { const t = e.target as HTMLElement | null; return !t || t === el || !t.closest || !t.closest(".ie-dialog"); };
+    const block = (e: Event) => { if (outside(e)) e.stopPropagation(); };
+    const blockWheel = (e: WheelEvent) => { if (outside(e)) { e.preventDefault(); e.stopPropagation(); } };
+    el.addEventListener("wheel", blockWheel, { passive: false });
+    el.addEventListener("contextmenu", block, true);
+    el.addEventListener("dblclick", block, true);
+    return () => { el.removeEventListener("wheel", blockWheel); el.removeEventListener("contextmenu", block, true); el.removeEventListener("dblclick", block, true); };
+  }, []);
+  return <div ref={scrimRef} className="ie-scrim tle-scrim" data-tle-scrim
+    onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}
+    onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }} onWheel={(e) => e.stopPropagation()}>
+    <div className="ie-dialog tl" role="dialog" aria-modal="true" aria-label="剪辑时间线">
+      <TimelineEditor node={node} full onFull={onClose} />
+    </div>
+  </div>;
+}
+
 /**
- * 画布上的剪辑节点：平时在节点里编辑；切到全屏时整个编辑器 portal 到画布最上层铺满窗口（同一份数据），
+ * 画布上的剪辑节点：平时在节点里编辑；点「放大剪辑」时整个编辑器 portal 成 ie-dialog.tl 弹窗（同一份数据），
  * 节点里只留占位，免得两套播放器同时跑。
  */
 export function TimelineNodeBody({ node }: { node: CanvasNode }) {
@@ -1662,12 +1744,12 @@ export function TimelineNodeBody({ node }: { node: CanvasNode }) {
   const host = typeof document !== "undefined" ? ((document.querySelector(".cn-root") as HTMLElement | null) || document.body) : null;
   useEffect(() => {
     if (!full) return;
-    const t = window.setTimeout(() => (document.querySelector(".tle-full .tle") as HTMLElement | null)?.focus({ preventScroll: true }), 30);
+    const t = window.setTimeout(() => (document.querySelector(".ie-dialog.tl .tle") as HTMLElement | null)?.focus({ preventScroll: true }), 30);
     return () => window.clearTimeout(t);
   }, [full]);
   if (full && host) return <>
-    <div className="tle-fullph" data-drag=""><Icon name="expand" size="s" /><span>正在全屏剪辑</span><button className="pill" onPointerDown={stop} onClick={() => setFull(false)}>回到这里</button></div>
-    {createPortal(<div className="tle-full" role="dialog" aria-label="全屏剪辑" onPointerDown={(e) => e.stopPropagation()}><TimelineEditor node={node} full onFull={setFull} /></div>, host)}
+    <div className="tle-fullph" data-drag=""><Icon name="expand" size="s" /><span>正在弹窗中剪辑</span><button className="pill" onPointerDown={stop} onClick={() => setFull(false)}>回到这里</button></div>
+    {createPortal(<TimelineDialog node={node} onClose={setFull} />, host)}
   </>;
   return <TimelineEditor node={node} onFull={setFull} />;
 }

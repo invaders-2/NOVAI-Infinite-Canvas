@@ -77,7 +77,8 @@
    不再记窗口尺寸、也没有右下角的拖拽把手。 */
 .cn-root .ie-dialog.le,
 .cn-root .ie-dialog.ca,
-.cn-root .ie-dialog.split{width:min(1280px,100%);height:min(800px,100%);}
+.cn-root .ie-dialog.split,
+.cn-root .ie-dialog.tl{width:min(1280px,100%);height:min(800px,100%);}
 .cn-root .ie-head{display:flex;align-items:center;gap:10px;padding:10px 12px;flex:0 0 auto;}
 .cn-root .ie-title{font-size:14px;font-weight:600;color:var(--fg);}
 .cn-root .ie-hint{font-size:12px;color:var(--fg3);}

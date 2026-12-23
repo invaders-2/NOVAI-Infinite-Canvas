@@ -3144,11 +3144,12 @@
 .cn-root .tle-rp-row .grow{flex:1}
 .cn-root .tle-rp-tip{margin:0;font-size:11px;color:var(--fg3,var(--fg2))}
 
-/* 全屏剪辑：编辑器铺满窗口，预览和时间线都变大；节点里留占位 */
-.cn-root .tle-full{position:fixed;inset:0;z-index:50;background:var(--canvas-bg,var(--bg,#f4f4f5));display:flex;animation:riseIn var(--d-quick) var(--e-std)}
-.cn-root .tle-full .tle.full{position:relative;inset:auto;flex:1;padding:14px 18px 12px;gap:10px}
-.cn-root .tle-full .tle-mon{min-height:240px}
-.cn-root .tle-full .tle-lanes{max-height:42vh;overflow-y:auto}
+/* 剪辑时间线弹窗：复用编辑对话框壳（ie-scrim / ie-dialog.tl），和调色弹窗同一档 1280×800 上限；节点里留占位 */
+.cn-root .ie-scrim.tle-scrim{z-index:50}
+.cn-root .ie-dialog.tl .tle.full{position:relative;inset:auto;flex:1;min-height:0;padding:14px 18px 12px;gap:10px}
+.cn-root .ie-dialog.tl .tle-mon{min-height:240px}
+.cn-root .ie-dialog.tl .tle-lanes{max-height:42cqh;overflow-y:auto}
+.cn-root .tle-dialog-title{font-size:14px;font-weight:600;color:var(--fg);white-space:nowrap}
 .cn-root .tle-fullph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--fg2);font-size:13px;background:var(--sunken);border-radius:inherit}
 
 /* 画中画轨 / 画面变换 / 关键帧 */
@@ -3360,7 +3361,8 @@ html.tle-scrubbing,html.tle-scrubbing *{cursor:ew-resize!important;user-select:n
 .cn-root .tle-ruler{z-index:auto}
 .cn-root .tle-lab{width:116px;z-index:8}
 .cn-root .tle-ruler-lab{width:116px;z-index:8;background:linear-gradient(var(--sunken),var(--sunken)),var(--card)}
-.cn-root .tle-full .tle-lab,.cn-root .tle-full .tle-ruler-lab{background:linear-gradient(var(--sunken),var(--sunken)),var(--canvas-bg,var(--bg))}
+.cn-root .ie-dialog.tl .tle-lab,.cn-root .ie-dialog.tl .tle-ruler-lab{background:linear-gradient(var(--sunken),var(--sunken)),var(--panel)}
+.cn-root[data-theme=light] .ie-dialog.tl .tle-lab,.cn-root[data-theme=light] .ie-dialog.tl .tle-ruler-lab{background:linear-gradient(var(--sunken),var(--sunken)),var(--bg)}
 /* ================= 定稿视觉（设计稿 C · NOVAI 时间线 / AI 导演台） ================= */
 /* 1) 去色相：五条轨只靠行高 + 轨头线性图标区分，底色统一走 ink 灰阶；深浅色由 --ink 自动翻转 */
 .cn-root{
