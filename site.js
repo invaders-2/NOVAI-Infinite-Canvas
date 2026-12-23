@@ -146,7 +146,7 @@ document.addEventListener('click', event => {
     const current = one('.capture img.active',button.closest('.panel'));
     const screen = new Image();
     screen.src = current ? current.src : './split.webp';
-    screen.alt = current ? current.alt : 'NOVAI 深色界面 · 对比原图';
+    screen.alt = current ? current.alt : 'Shotpad 深色界面 · 对比原图';
     showMedia(screen,'桌面客户端界面截图 · 使用预先导入的示例素材');
   }
   if (one('dialog[open]')) updateVideos();
@@ -223,10 +223,10 @@ all('.choices').forEach(group=>{
 // Only version numbers and mirror availability come from the local catalog.
 // Keep both download hosts and filenames fixed here, even if the catalog is malformed.
 const formats = {
-  mac: ['DMG', v => 'NOVAI-' + v + '-arm64.dmg'],
-  win: ['EXE', v => 'NOVAI-Electron-Setup-' + v + '.exe'],
-  linux: ['AppImage', v => 'NOVAI-' + v + '.AppImage'],
-  deb: ['DEB', v => 'novai-desktop_' + v + '_amd64.deb']
+  mac: ['DMG', v => 'Shotpad-' + v + '-arm64.dmg'],
+  win: ['EXE', v => 'Shotpad-Electron-Setup-' + v + '.exe'],
+  linux: ['AppImage', v => 'Shotpad-' + v + '.AppImage'],
+  deb: ['DEB', v => 'shotpad-desktop_' + v + '_amd64.deb']
 };
 const releaseStatus = one('#release-status');
 function renderDownloads(catalog) {
@@ -240,8 +240,8 @@ function renderDownloads(catalog) {
     }
     const [format,filename] = formats[key];
     const mirror = item.mirror === true;
-    const base = mirror ? 'https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/'
-      : 'https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/download/v' + item.version + '/';
+    const base = mirror ? 'https://modelscope.cn/models/bllack/Shotpad-releases/resolve/master/electron-release/'
+      : 'https://github.com/invaders-2/Shotpad-Infinite-Canvas/releases/download/v' + item.version + '/';
     const href = base + filename(item.version);
     if (one('a',row)?.href === href) continue;
     const link = document.createElement('a');

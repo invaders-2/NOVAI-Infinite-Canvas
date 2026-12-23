@@ -26,7 +26,8 @@ header{position:fixed;inset:0 0 auto;z-index:10;background:linear-gradient(#0307
 header.solid{background:#07090ce0;backdrop-filter:blur(24px)}
 .bar{height:82px;gap:46px;font-size:14px}
 .brand{font:700 25px/1 Arial,sans-serif;letter-spacing:-1px;gap:9px;margin-right:auto}
-.brand img{width:1.24em;filter:invert(1)}
+.brand img{width:1.24em}
+.brand .brand-logo{width:auto;height:24px}
 nav{gap:clamp(22px,3vw,56px);color:#f0f6f7}
 .primary,.glass,.expand,.close,#motion{background:#d7f6ff17;backdrop-filter:blur(18px);box-shadow:0 6px 25px #01050b24;gap:10px;border-radius:30px;font-weight:500}
 .primary,.glass{height:50px;padding:0 25px;white-space:nowrap;font-size:15px}
@@ -167,6 +168,7 @@ dialog .glass{margin-top:22px;height:40px;font-size:14px}
   .bar{height:68px;gap:12px}
   #menu{display:grid;place-items:center;font-size:22px;padding:6px}
   .brand{font-size:21px}
+  .brand .brand-logo{height:20px}
   .bar .glass{height:34px;padding:0 16px;font-size:13px}
   nav{display:none;position:absolute;top:62px;right:var(--edge);padding:12px;border-radius:18px;background:#0f1724ef;backdrop-filter:blur(24px);box-shadow:0 15px 44px #0007}
   nav.shown{display:grid;gap:0}
