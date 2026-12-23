@@ -56,9 +56,11 @@ code{font-family:"SF Mono",ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Li
   border-right:1px solid var(--hair);background:linear-gradient(180deg,rgba(255,255,255,.022),transparent 40%)}
 .sidebar::-webkit-scrollbar{width:8px}
 .sidebar::-webkit-scrollbar-thumb{background:var(--fill-2);border-radius:8px}
-.brand{display:flex;align-items:baseline;gap:8px;padding:0 8px}
+.brand{display:flex;align-items:center;gap:8px;padding:0 8px}
 .brand b{font-size:17px;font-weight:600;letter-spacing:.02em}
 .brand span{font-size:13px;color:var(--muted)}
+.brand .brand-logo{height:22px;width:auto;display:block;flex:none}
+html[data-theme="light"] .brand .brand-logo{filter:invert(1)}
 .side-ver{margin:6px 8px 20px;font-size:12.5px;color:var(--faint);line-height:1.5}
 .nav-group{margin-bottom:18px}
 .nav-group h4{margin:0 0 6px;padding:0 8px;font-size:11px;font-weight:600;letter-spacing:.12em;
@@ -285,7 +287,7 @@ footer.doc-foot a:hover{color:var(--text)}
 <a class="skip" href="#main">跳到正文</a>
 <div class="layout">
   <aside class="sidebar" id="sidebar">
-    <div class="brand" style="align-items:center"><img src="images/logo-horizontal.svg" alt="Shotpad" style="height:22px;width:auto;display:block"><span>帮助文档</span></div>
+    <div class="brand"><img class="brand-logo" src="/images/logo-horizontal.svg" alt="Shotpad"><span>帮助文档</span></div>
     <p class="side-ver">v2.0.36 · 无限画布 AI 创作平台</p>
 
     <nav aria-label="文档目录">

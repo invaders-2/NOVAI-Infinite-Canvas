@@ -369,6 +369,27 @@ def main() -> int:
             server.server_close()
             thread.join(timeout=5)
 
+    # 附加：官方 Shotpad-Horizontal 横版组合字标（官方原版 viewBox 1135×200 / path；页面不用系统字体拼装）
+    wordmark_errors = []
+    logo_svg = (ROOT / "images" / "logo-horizontal.svg").read_text(encoding="utf-8")
+    index_src = (ROOT / "index.html").read_text(encoding="utf-8")
+    docs_src = (ROOT / "docs.html").read_text(encoding="utf-8")
+    if 'viewBox="0 0 1135 200"' not in logo_svg or "<path " not in logo_svg:
+        wordmark_errors.append("images/logo-horizontal.svg 不是官方横版组合标（缺 viewBox 1135×200）")
+    if index_src.count('src="/images/logo-horizontal.svg"') < 2:
+        wordmark_errors.append("index.html 顶栏与页脚的 .brand 要用 /images/logo-horizontal.svg")
+    if 'src="/images/logo-horizontal.svg"' not in docs_src:
+        wordmark_errors.append("docs.html 品牌区要用 /images/logo-horizontal.svg")
+    if 'html[data-theme="light"] .brand .brand-logo{filter:invert(1)}' not in docs_src:
+        wordmark_errors.append("docs.html 浅色主题缺 .brand-logo invert(1)")
+    if "<span>Shotpad</span>" in index_src or "<span>Shotpad</span>" in docs_src:
+        wordmark_errors.append("仍有系统字体 <span>Shotpad</span> 拼装")
+    errors.extend(wordmark_errors)
+    print("[附加] 官方 Shotpad-Horizontal 横版组合字标（index 顶栏/页脚 + docs 侧栏，浅色 invert）: %s"
+          % ("PASS" if not wordmark_errors else "FAIL"))
+    for wm in wordmark_errors:
+        print("      -", wm)
+
     print()
     if errors:
         print("FAIL: Shotpad 官网 + Waffo 合规页验收共 %d 项未通过" % len(errors))
