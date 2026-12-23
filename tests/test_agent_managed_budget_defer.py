@@ -217,9 +217,10 @@ class StepWillSpendTests(unittest.TestCase):
                                              units=0, defer=False))
         self.assertFalse(main.step_will_spend("apply_template", {"run": False}, units=3, defer=False))
 
-    def test_lipsync_counts_as_generation_unit(self):
-        self.assertEqual(main._agent_step_generation_units("lipsync_video", {}), 1)
-        self.assertEqual(main._agent_step_modality("lipsync_video", {}), "video")
+    def test_lipsync_video_is_no_longer_a_paid_step(self):
+        # 2026-12-23：lipsync_video 助手工具已下线，不再算付费生成单元
+        self.assertEqual(main._agent_step_generation_units("lipsync_video", {}), 0)
+        self.assertNotIn("lipsync_video", main.AGENT_TOOLS)
 
 
 class ManagedDeferProducerTests(unittest.TestCase):

@@ -101,11 +101,12 @@ class StoreCatalogTests(unittest.TestCase):
         unavailable = [item for item in items if not item["store_available"]]
         hidden_children = [item for item in items if not item["store_visible"] and item["store_available"]]
         # 内置技能也是可见可用的技能，计入可见数
+        # 2026-12-23：7 个 digital-human-* Skill 不再展示（其中 1 个原在 root_items）
         self.assertEqual(self.data["visible_counts"],
-                         {"all": 20 + builtin_count(), "skill": 20 + builtin_count(), "app": 0})
-        self.assertEqual(len(visible), 20 + builtin_count())
-        self.assertEqual(len(unavailable), 33)
-        self.assertEqual(len(hidden_children), 30)
+                         {"all": 19 + builtin_count(), "skill": 19 + builtin_count(), "app": 0})
+        self.assertEqual(len(visible), 19 + builtin_count())
+        self.assertEqual(len(unavailable), 40)
+        self.assertEqual(len(hidden_children), 24)
         self.assertTrue(all(item["kind"] == "skill" for item in visible))
         self.assertTrue(all(item["store_available"] for item in visible if item.get("builtin")))
         self.assertTrue(all(not item["enabled"] for item in unavailable))
@@ -114,6 +115,26 @@ class StoreCatalogTests(unittest.TestCase):
         child = next(item for item in items if item["name"] == "primordia-art-director")
         self.assertFalse(child["store_visible"])
         self.assertTrue(child["store_available"])
+
+    def test_digital_human_skills_are_hidden(self):
+        items = self.data["items"]
+        names = ("digital-human-asset", "digital-human-course-explainer", "digital-human-market-bulletin",
+                 "digital-human-product-demo", "digital-human-property-tour",
+                 "digital-human-social-talking-head", "digital-human-studio")
+        for name in names:
+            item = next(item for item in items if item["name"] == name)
+            self.assertFalse(item["store_visible"], name)
+            self.assertFalse(item["store_available"], name)
+        # 详情入口也 404（不再展示）
+        resp = self.c.get("/api/store/items/skill/digital-human-studio")
+        self.assertEqual(resp.status_code, 404)
+        featured = [entry.get("name") for entry in self.data["featured"] if isinstance(entry, dict)]
+        self.assertNotIn("digital-human-studio", featured)
+
+    def test_ai_influencer_studio_drops_talking_head_step(self):
+        detail = detail_of("skill", "ai-influencer-studio")
+        entries = ((detail.get("collection") or {}).get("entries") or [])
+        self.assertFalse([e for e in entries if (e.get("item") or {}).get("name") == "digital-human-social-talking-head"])
 
     def test_categories_featured_trending(self):
         categories = self.data["categories"]

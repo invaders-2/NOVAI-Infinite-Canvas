@@ -50,6 +50,21 @@ REDSKILL_SOURCE_TYPE = "redskill"
 SKILLS_GATE_MARKER = ".skills_gate_v1"
 SKILLS_GATE_VERSION = 1
 DETAILS_DIRNAME = "details"
+# 2026-12-23 Creem 二次审核：数字人 / 音频驱动口播 相关 7 个 Skill 不再展示。
+# 数据文件保留（不删），只从市场目录、详情入口与 featured 里隐藏。
+HIDDEN_SKILL_NAMES = frozenset((
+    "digital-human-asset",
+    "digital-human-course-explainer",
+    "digital-human-market-bulletin",
+    "digital-human-product-demo",
+    "digital-human-property-tour",
+    "digital-human-social-talking-head",
+    "digital-human-studio",
+))
+
+
+def is_hidden_skill(kind: str, name: str) -> bool:
+    return str(kind or "").strip().lower() == "skill" and str(name or "").strip() in HIDDEN_SKILL_NAMES
 # skill_ref 的内部引用前缀（不显示在界面上）：新数据一律 store:<技能id>，
 # 解析端仍兼容历史前缀（见 main.py 的 _agent_store_skill_manual）
 SKILL_REF_PREFIX = "store:"
@@ -337,6 +352,10 @@ def _curate_item(item: Dict[str, Any], curation: Dict[str, Any]) -> Dict[str, An
     item["store_available"] = available
     if not available:
         item["enabled"] = False
+    if is_hidden_skill(item.get("kind"), item.get("name")):
+        item["store_visible"] = False
+        item["store_available"] = False
+        item["enabled"] = False
     return item
 
 
@@ -507,6 +526,8 @@ def _lookup(kind: str, name: str) -> Tuple[Optional[Dict[str, Any]], bool]:
         builtin = builtin_index().get(clean_name)
         if builtin:
             return builtin, True
+    if is_hidden_skill(clean_kind, clean_name):
+        return None, False
     return _catalog_index().get((clean_kind, clean_name)), False
 
 
@@ -523,6 +544,21 @@ def _resolve(kind: str, name: str) -> Dict[str, Any]:
 
 def _installed_flag(kind: str, name: str, installed: List[str]) -> bool:
     return ("%s:%s" % (kind, name)) in installed
+
+
+def _visible_featured(entries: List[Any]) -> List[Any]:
+    return [entry for entry in entries
+            if not (isinstance(entry, dict) and is_hidden_skill(entry.get("kind"), entry.get("name")))]
+
+
+def _visible_trending(entries: List[Any]) -> List[Any]:
+    out = []
+    for entry in entries:
+        item = entry.get("item") if isinstance(entry, dict) else None
+        if isinstance(item, dict) and is_hidden_skill(item.get("kind"), item.get("name")):
+            continue
+        out.append(entry)
+    return out
 
 
 def build_catalog() -> Dict[str, Any]:
@@ -568,8 +604,8 @@ def build_catalog() -> Dict[str, Any]:
         "visible_counts": {"all": len(visible),
                            "skill": sum(1 for item in visible if item.get("kind") == "skill"),
                            "app": sum(1 for item in visible if item.get("kind") == "app")},
-        "featured": data.get("featured") or [],
-        "trending_use_cases": data.get("trending_use_cases") or [],
+        "featured": _visible_featured(data.get("featured") or []),
+        "trending_use_cases": _visible_trending(data.get("trending_use_cases") or []),
         "content_version": data.get("content_version") or "",
     }
 

@@ -31,7 +31,6 @@ export const STEP_LABEL: Record<string, string> = {
   run_generation: "执行生成",
   batch_generate: "批量生成", run_batch: "批量生成",
   run_downstream: "执行下游生成",
-  lipsync_video: "视频对口型",
   mux_audio: "合成音轨",
   edit_timeline: "剪辑时间线",
   analyze_video: "解析分镜",

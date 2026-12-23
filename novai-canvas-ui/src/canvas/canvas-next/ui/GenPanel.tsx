@@ -715,7 +715,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     ? `${m.name} 的参考图上限服务商没有声明（按名字估 ${m.maxRefs} 张）：本次按最保守的 ${m.maxRefs} 张发送，超出部分不会带。`
     : `${m.name} 最多接收 ${m.maxRefs} 张参考图，按连线顺序只发送前 ${m.maxRefs} 张。`);
   if (m && kind === "text" && imgIns.length && m.vision === false) warns.push(`${m.name} 不读图片，${imgIns.length} 张图片输入会被忽略。`);
-  if (kind === "video") { const vp = p as VideoParams; if (["视频编辑", "视频延长", "参考视频生视频"].includes(vp.mode) && !ins.some((x) => x.node.kind === "video") && !tables.length && !(m && mentionedIds(g.prompt).has(node.id) && selfInputRole(kind, p, m, imgIns.length))) warns.push(`「${vp.mode}」需要连入一段视频。`); if (vp.mode === "数字人" && !(imgIns.length && ins.some((x) => x.node.kind === "audio"))) warns.push("「数字人」需要 1 张人像和 1 段音频。"); if (imgIns.length && vp.mode === "文生视频") warns.push("当前是文生视频，图片输入不会发送。切到「首帧」可以用上第 1 张图。"); if (m?.mjVideo && !imgIns.length) warns.push("Midjourney 图生视频需要一张首帧图：把一张图片连到「首帧」（文档不支持文生视频）。"); }
+  if (kind === "video") { const vp = p as VideoParams; if (["视频编辑", "视频延长", "参考视频生视频"].includes(vp.mode) && !ins.some((x) => x.node.kind === "video") && !tables.length && !(m && mentionedIds(g.prompt).has(node.id) && selfInputRole(kind, p, m, imgIns.length))) warns.push(`「${vp.mode}」需要连入一段视频。`); if (imgIns.length && vp.mode === "文生视频") warns.push("当前是文生视频，图片输入不会发送。切到「首帧」可以用上第 1 张图。"); if (m?.mjVideo && !imgIns.length) warns.push("Midjourney 图生视频需要一张首帧图：把一张图片连到「首帧」（文档不支持文生视频）。"); }
   // 音频节点的输入现在会带一条「来源」连线（媒体节点再生成时自己也是输入），但音频模型还不收音频 / 图片参考
   if (kind === "audio" && ins.some((x) => x.node.kind !== "text" && x.node.kind !== "table")) warns.push("音频模型还不支持把音频 / 图片输入当参考：这条连线只表示来源，不会随请求发送。");
   // 视频参考图上限：只认 caps 的 ref_max；没声明时给保守值并明确说「未声明」，不能把按名字猜的 2 张说成已验证

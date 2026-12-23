@@ -84,7 +84,7 @@ const TIER_LABELS = ["1K", "2K", "4K"];
 const IMAGE_RATIO_COLON = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9", "9:21", "1:2", "2:1", "5:4", "4:5", "3:1", "1:3"];
 const VIDEO_RATIO_COLON = ["adaptive", "自适应", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"];
 const IMAGE_TOOLS = new Set(["generate_image", "create_image", "image_to_image", "edit_image"]);
-const VIDEO_TOOLS = new Set(["generate_video", "create_video", "image_to_video", "lipsync_video", "video_generation"]);
+const VIDEO_TOOLS = new Set(["generate_video", "create_video", "image_to_video", "video_generation"]);
 const SETTINGS_TOOLS = new Set(["batch_generate", "run_generation", "create_node"]);
 const MODE_BY_API = new Map(Object.entries(VMODES).map(([label, value]) => [value.api, label]));
 

@@ -1,4 +1,6 @@
-"""generate_video 的生成方式入参（mode）+ 数字人 / 视频延长进模型规格。
+"""generate_video 的生成方式入参（mode）+ 视频延长进模型规格。
+
+2026-12-23: 「数字人」视频方式 / pixverse-lipsync 入口已关闭，相关断言同步为「不再存在」。
 
 覆盖：
   1. mode 归一：接口值 / 中文名都认，脏值拒绝；
@@ -45,7 +47,9 @@ class VideoModeNormalizeTests(unittest.TestCase):
             self.assertEqual(main._agent_video_mode(value.upper()), value)
         self.assertEqual(main._agent_video_mode("文生视频"), "text_to_video")
         self.assertEqual(main._agent_video_mode("首尾帧"), "start_end_to_video")
-        self.assertEqual(main._agent_video_mode("数字人"), "digital_human")
+        self.assertEqual(main._agent_video_mode("数字人"), "")
+        self.assertEqual(main._agent_video_mode("digital_human"), "")
+        self.assertNotIn("digital_human", main.VIDEO_MODE_VALUES)
         self.assertEqual(main._agent_video_mode(""), "")
         self.assertEqual(main._agent_video_mode("随便写"), "")
 
@@ -99,9 +103,10 @@ class GenerateVideoModeValidateTests(unittest.TestCase):
         norm = self.validate({"reference_urls": ["/assets/a.png"], "duration": 5})
         self.assertEqual(norm["mode"], "")
 
-    def test_digital_human_is_rejected_for_video_models_without_it(self):
+    def test_digital_human_is_no_longer_a_known_mode(self):
         with self.assertRaises(main.AgentToolError) as caught:
             self.validate({"mode": "digital_human", "reference_video": ["/assets/a.mp4"]})
+        self.assertIn("不认识的生成方式", caught.exception.message)
         self.assertIn("digital_human", caught.exception.message)
 
 
@@ -113,14 +118,13 @@ class VideoModeAssemblyTests(unittest.TestCase):
             self.addCleanup(item.stop)
         return asyncio.run(main._canvas_video_run_unlimited(payload))
 
-    def test_digital_human_requires_the_pixverse_channel(self):
-        payload = main.CanvasVideoRequest(prompt="口播", provider_id="apimart", model="seedance-2-0",
-                                          mode="digital_human", videos=[{"url": "/assets/a.mp4"}])
+    def test_pixverse_lipsync_entry_returns_readable_closed_message(self):
+        payload = main.CanvasVideoRequest(prompt="口播", provider_id="pixverse", model="pixverse-lipsync",
+                                          videos=[{"url": "/assets/a.mp4"}])
         with self.assertRaises(main.HTTPException) as caught:
-            self.run_video(payload)
+            asyncio.run(main.generate_pixverse_lipsync(payload, PIXVERSE))
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertIn("pixverse-lipsync", str(caught.exception.detail))
-        self.assertNotIn("PixVerse", str(caught.exception.detail))
+        self.assertIn("不提供让人物开口说话", str(caught.exception.detail))
 
     def test_start_end_needs_two_images(self):
         payload = main.CanvasVideoRequest(prompt="首尾帧", provider_id="apimart", model="seedance-2-0",
@@ -139,20 +143,18 @@ class VideoModeAssemblyTests(unittest.TestCase):
 
 
 class DigitalHumanAndExtendCapsTests(unittest.TestCase):
-    def test_pixverse_lipsync_declares_digital_human(self):
-        caps = main.model_caps_for(PIXVERSE, "pixverse-lipsync", "video")
-        self.assertEqual(caps["modes"], ["digital_human"])
-        self.assertEqual(caps["n_max"], 1)
-        # 模型名带 lipsync 时即使挂在别的平台也认（组装分支按 model 名路由）
-        self.assertEqual(main.model_caps_for(APIMART, "pixverse-lipsync", "video")["modes"], ["digital_human"])
+    def test_pixverse_lipsync_no_longer_declares_digital_human(self):
+        # 「数字人」视频方式已下线：lipsync 模型不再声明 digital_human 能力
+        self.assertIsNone(main.model_caps_for(PIXVERSE, "pixverse-lipsync", "video"))
+        self.assertIsNone(main.model_caps_for(APIMART, "pixverse-lipsync", "video"))
 
-    def test_pixverse_shows_up_in_model_caps_endpoint(self):
+    def test_pixverse_lipsync_no_longer_in_model_caps_endpoint(self):
         with unittest.mock.patch.object(main, "load_api_providers", return_value=[PIXVERSE, APIMART]):
             main.invalidate_model_caps_cache()
             payload = main._model_caps_payload(admin=True)
         main.invalidate_model_caps_cache()
         by_key = {(item["provider"], item["model"], item["kind"]): item for item in payload["items"]}
-        self.assertEqual(by_key[("pixverse", "pixverse-lipsync", "video")]["modes"], ["digital_human"])
+        self.assertNotIn(("pixverse", "pixverse-lipsync", "video"), by_key)
 
     def test_video_extend_models(self):
         edit_caps = main.model_caps_for(APIMART, "wan2-7-videoedit", "video")

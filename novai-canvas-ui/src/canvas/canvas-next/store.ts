@@ -291,11 +291,13 @@ export class CanvasStore {
   reclampParams(): boolean {
     if (this.disposed || !this.state.models.length) return false;
     let changed = false;
+    let legacyDigital = 0;
     const nodes = this.state.doc.nodes.map((n) => {
       if (!isGenKind(n.kind)) return n;
       const g = genOf(n);
       const m = this.modelOf(n);
       if (!m) return n;
+      if (n.kind === "video" && String((g.params as { mode?: string }).mode || "") === "数字人") legacyDigital += 1;
       const next = clampParams(n.kind, g.params, m);
       if (JSON.stringify(next) === JSON.stringify(g.params)) return n;
       changed = true;
@@ -304,6 +306,8 @@ export class CanvasStore {
     if (!changed) return false;
     this.set({ doc: { ...this.state.doc, nodes } });
     this.scheduleSave();
+    // 旧画布里的「数字人」视频方式已下线：clampParams 把它回落到「首帧」，这里给一次提示。
+    if (legacyDigital > 0) this.toast(`旧版「数字人」视频方式已下线：${legacyDigital} 个节点已回落到「首帧」`);
     return true;
   }
 

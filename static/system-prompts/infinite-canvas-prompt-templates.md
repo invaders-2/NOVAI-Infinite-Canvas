@@ -413,22 +413,20 @@ wrong font style, inconsistent stroke weight, deformed letterform proportions, d
 
 ---
 
-## 预设16：模特生成与换脸
+## 预设16：模特生成（原「换脸」已下线）
 
 ### 适用场景
-A) 根据风格生成电商服装模特；B) 将目标图模特脸部替换为参考肖像。用于服装展示、模特换装。
+根据风格生成电商服装模特，用于服装展示。
 
 ### 正向提示词
 ```
 任务A——模特生成：基于参考风格生成专业电商服装模特。匹配指定属性：性别、年龄段、种族、体型、肤色、发型发色、五官特征、表情神态、姿态风格。自然棚拍或生活化光源，适合服装电商展示。全身或指定景别。构图干净，适合产品展示。高分辨率，真实感皮肤带自然毛孔和细微瑕疵，服装面料自然垂坠，肢体比例符合解剖学。
 
-任务B——换脸：将目标图中模特的面部替换为上传参考肖像的面部，其余一切不变。目标图光线、肤色、头部角度、身体姿态、服装、背景全部保持原样。替换后的面部必须：精确匹配目标图光源方向与色温、在颌线和发际线处无缝融合肤色零可见边界、保持目标图原有头部角度和表情、精确贴合面部骨骼结构阴影过渡自然、保留自然皮肤纹理和毛孔、与发型耳朵自然衔接。无可见边界、无色差、无光源错位、无重影、无双重曝光。最终效果应为单张原始拍摄照片。
 ```
 
 ```
 Task A — Model Generation: Generate a professional e-commerce fashion model based on the reference style. Match specified attributes: gender, age range, ethnicity, body type, skin tone, hairstyle and color, facial features, expression, and pose style from reference. Natural studio or lifestyle lighting appropriate for fashion e-commerce. Full body or specified framing. Clean composition suitable for product showcasing. High resolution, photorealistic skin with natural pores and subtle imperfections, realistic fabric draping, anatomically correct proportions.
 
-Task B — Face Swap: Replace the model's face in the target image with the face from the provided reference portrait, preserving everything else unchanged. Target image lighting, skin tone, head angle, body pose, clothing, background must remain identical. The swapped face must: exactly match target lighting direction and color temperature, seamlessly blend skin tone at jawline and hairline with zero visible seams, maintain target's original head angle and expression, accurately follow facial structure with natural shadow transitions, preserve natural skin texture and pores, integrate naturally with hairstyle and ears. No visible boundary, no color shift, no lighting mismatch, no ghosting, no double exposure. Result must look like single original photograph.
 ```
 
 ### 负向提示词
@@ -469,7 +467,7 @@ numbers, text, letters, labels, frame numbers, corner marks, annotations, captio
 | v1.0 | 2026-05-22 | 初始版本，8个预设 |
 | v2.0 | 2026-05-28 | 统一背景为浅暖灰#F0EDE8，新增表情六宫格预设，优化边缘处理，所有预设增加边缘柔和过渡描述 |
 | v2.1 | 2026-05-30 | 新增视角类360全景图预设 |
-| v1.0.55 | 2026-07-12 | 新增「电商」分类（预设11-16）：鞋子静物场景替换、模特上脚图替换、脚模替换、电商海报设计、字体设计、模特生成与换脸，全部中英双语 |
+| v1.0.55 | 2026-07-12 | 新增「电商」分类（预设11-16）：鞋子静物场景替换、模特上脚图替换、脚模替换、电商海报设计、字体设计、模特生成，全部中英双语 |
 
 ---
 

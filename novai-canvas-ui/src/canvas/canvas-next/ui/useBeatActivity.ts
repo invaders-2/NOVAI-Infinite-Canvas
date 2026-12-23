@@ -34,7 +34,7 @@ const INDETERMINATE_PROGRESS = 0.5;
 /** 生成类工具 id：口径与 agent/planParams.ts 的 IMAGE_TOOLS / VIDEO_TOOLS 一致，另加批量 / 导出 */
 const GEN_TOOLS = new Set([
   "generate_image", "create_image", "image_to_image", "edit_image",
-  "generate_video", "create_video", "image_to_video", "lipsync_video", "video_generation",
+  "generate_video", "create_video", "image_to_video", "video_generation",
   "batch_generate", "run_generation", "export_timeline",
 ]);
 /** 后端也可能直接给中文展示名（ToolStep.label = payload.toolId || payload.name），所以再看关键词 */

@@ -12,15 +12,15 @@ const { pathToFileURL } = require('url');
 (async () => {
     const mod = await import(pathToFileURL(path.join(__dirname, '..', 'web', 'src', 'lib', 'terms.js')).href);
 
-    assert.strictEqual(mod.TERM_VERSION, '2026-12-09', 'TERM_VERSION 必须是本次发布的版本号');
+    assert.strictEqual(mod.TERM_VERSION, '2026-12-23', 'TERM_VERSION 必须是本次发布的版本号');
     assert.deepStrictEqual(mod.TERM_POLICIES, ['terms', 'privacy', 'refund', 'acceptable']);
     assert.deepStrictEqual(mod.consentBody(), {
         version: mod.TERM_VERSION, policies: mod.TERM_POLICIES.slice(),
     });
 
     for (const key of mod.TERM_POLICIES) {
-        assert.ok(mod.TERMS[key].meta.includes('版本 2026-12-09'), key + ' 缺版本号');
-        assert.ok(mod.TERMS[key].meta.includes('生效日期 2026-12-09'), key + ' 缺生效日期');
+        assert.ok(mod.TERMS[key].meta.includes('版本 2026-12-23'), key + ' 缺版本号');
+        assert.ok(mod.TERMS[key].meta.includes('生效日期 2026-12-23'), key + ' 缺生效日期');
     }
 
     const split = mod.TERMS.terms.sections.find(section => section[0] === 'AI 处理与图层拆分');
@@ -34,6 +34,18 @@ const { pathToFileURL } = require('url');
     for (const word of ['72 小时', '3 天', '不经过 NOVAI 服务器', 'Google', '生成服务']) {
         assert.ok(privacyText.includes(word), '隐私政策缺关键词：' + word);
     }
+
+    const refundText = mod.TERMS.refund.sections.map(section => section.join('')).join('\n');
+    assert.ok(refundText.includes('积分售出后不支持退款'), '退款政策要写清积分售出不退款');
+    assert.ok(refundText.includes('重复扣款'), '退款政策要写重复扣款可退');
+    assert.ok(refundText.includes('付款成功但积分未到账'), '退款政策要写付款后积分未到账可退');
+    assert.ok(!refundText.includes('未消耗的积分在你提出申请'), '旧「未消耗可退」条款必须删掉');
+    assert.ok(refundText.includes('60 天'), '保留 Creem 60 天内自行决定退款');
+    assert.ok(refundText.includes('购买时公布的政策'), '保留旧购买按旧政策');
+    const acceptableText = mod.TERMS.acceptable.sections.map(section => section.join('')).join('\n');
+    assert.ok(acceptableText.includes('NOVAI 不提供换脸功能'), '可接受使用政策要写换脸禁止');
+    assert.ok(acceptableText.includes('音频驱动人物口播'), '可接受使用政策要写口播视频禁止');
+    assert.ok(acceptableText.includes('未经本人同意使用真人形象'), '可接受使用政策要写真人形象同意');
 
     console.log('terms consent ok');
 })().catch(error => {

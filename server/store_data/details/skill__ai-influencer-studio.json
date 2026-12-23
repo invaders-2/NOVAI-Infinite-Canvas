@@ -95,25 +95,6 @@
       {
         "item": {
           "kind": "skill",
-          "name": "digital-human-social-talking-head"
-        },
-        "category": "shoot",
-        "cover": {
-          "kind": "video",
-          "src": "",
-          "poster": "/static/store/covers/e1e3b56c817740fc.webp"
-        },
-        "tags": [
-          "口播",
-          "对口型"
-        ],
-        "status": "live",
-        "title": "社媒口播",
-        "description": "给品牌配一位会抓眼球的全天候主播：节奏利落、表达自然，专为短视频引流打造。"
-      },
-      {
-        "item": {
-          "kind": "skill",
           "name": "social-tiktok-content"
         },
         "category": "shoot",

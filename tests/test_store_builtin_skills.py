@@ -122,8 +122,9 @@ class CatalogBuiltinSkillTests(unittest.TestCase):
 
     def test_builtin_skills_are_in_visible_counts(self):
         visible = [item for item in self.data["items"] if item["store_visible"]]
+        # 2026-12-23：7 个 digital-human-* Skill 被隐藏（其中 1 个原在可见 root）→ 可见 19
         self.assertEqual(self.data["visible_counts"],
-                         {"all": 20 + builtin_count(), "skill": 20 + builtin_count(), "app": 0})
+                         {"all": 19 + builtin_count(), "skill": 19 + builtin_count(), "app": 0})
         self.assertEqual(self.data["visible_counts"]["all"], len(visible))
         self.assertTrue(any(item.get("builtin") for item in visible))
 
