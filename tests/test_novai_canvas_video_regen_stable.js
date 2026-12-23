@@ -469,5 +469,19 @@ function ok(cond, label) { assert.ok(cond, label); passed += 1; }
         passed += 1;
     }
 
+    /* ==== reusedSeedOf：同 at（或均无 at）的匹配版本取最后一条（最近），不同 at 仍取最大 at ==== */
+    {
+        const videoSeed = load('novai-canvas-ui/src/canvas/canvas-next/videoSeed.ts');
+        const genKey = JSON.stringify({ recipe: 'same' });
+        const ver = (seed, at) => ({ url: '/x' + seed + '.mp4', meta: { seed, genKey, paramKey: 'old-param', ...(at !== undefined ? { at } : {}) } });
+        const sameAt = videoSeed.reusedSeedOf([ver(11, 100), ver(22, 100), ver(33, 100)], null, genKey, 'new-param');
+        assert.strictEqual(sameAt, 33, '同 at 的三条匹配版本应取最后一条（最近的）种子 33，不能取最早 11');
+        const noAt = videoSeed.reusedSeedOf([ver(44), ver(55), ver(66)], null, genKey, 'new-param');
+        assert.strictEqual(noAt, 66, '均无 at 时也应取最后一条匹配版本的种子 66');
+        const differingAt = videoSeed.reusedSeedOf([ver(77, 5), ver(88, 9), ver(99, 7)], null, genKey, 'new-param');
+        assert.strictEqual(differingAt, 88, 'at 不同时仍取 at 最大的一条（88）');
+        passed += 1;
+    }
+
     console.log('[PASS] 视频重新生成稳定：自动种子 / 保留方式 / 原节点最新内容 / /api/canvas-video body (' + passed + ' 组断言全过)');
 })().catch((error) => { console.error(error); process.exit(1); });

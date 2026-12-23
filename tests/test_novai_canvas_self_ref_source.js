@@ -61,7 +61,7 @@ assert.ok(/const selfSeed = flags\?\.selfSrcSeed !== undefined \? flags\.selfSrc
 assert.ok(/let selfSrc: string \| null = null;/.test(engine), 'buildRequest 要按「这次实际发出去的 self 源图」准备记录，没有就是 null');
 assert.ok(/selfSrc, \.\.\.\(vm \?/.test(engine), 'self 源图记录要随 GenRequest 带给写回');
 assert.ok(!/url: selfSourceOf\(node\) \}\)/.test(engine), '不能把可能为空的 selfSourceOf 直接拼进 inputs');
-assert.ok(/applyRunResult\(store, id, req\.kind, res\.outputs, \{ draft: isDraft, selfSrc: req\.selfSrc, prompt: req\.prompt \}\)/.test(engine), '写回要原样用请求里的 self 源图记录 + 出这一版时的提示词');
+assert.ok(/applyRunResult\(store, id, req\.kind, withVideoSeedMeta\(req, res\.outputs\), \{ draft: isDraft, selfSrc: req\.selfSrc, prompt: req\.prompt \}\)/.test(engine), '写回要原样用请求里的 self 源图记录 + 出这一版时的提示词（先 withVideoSeedMeta 补种子 meta，selfSrc / prompt 原样传入）');
 assert.ok(/selfSrc !== undefined \|\| prompt !== undefined \? \{ \.\.\.o, meta: \{ \.\.\.o\.meta, \.\.\.\(selfSrc !== undefined \? \{ selfSrc \} : \{\}\), \.\.\.\(prompt !== undefined \? \{ prompt \} : \{\}\) \}/.test(engine), '写回时把请求里的记录（含 null）和提示词挂到新版本 meta.selfSrc / meta.prompt');
 assert.ok(!/selfSourceOf\(before\)/.test(engine), '写回不能再事后从 before 推算');
 

@@ -61,7 +61,7 @@ export function reusedSeedOf(versions: GenOutput[], current: GenOutput | null | 
   if (hits.some((v) => v.meta?.paramKey === paramKey)) return null;
   if (current?.meta && typeof current.meta.seed === "number" && current.meta.genKey === genKey) return current.meta.seed;
   const recent = hits.map((v, i) => ({ v, i, at: Number(v.meta?.at) || 0 }))
-    .sort((a, b) => b.at - a.at || a.i - b.i)[0];
+    .sort((a, b) => b.at - a.at || b.i - a.i)[0];
   return recent && typeof recent.v.meta?.seed === "number" ? recent.v.meta.seed : null;
 }
 

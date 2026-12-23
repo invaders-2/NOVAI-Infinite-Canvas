@@ -6,7 +6,7 @@ import { emptyDoc, hasContent, readDoc, sanitizeDoc, type CanvasDoc, type Canvas
 import { queueLocalMirror } from "./canvas/canvas-next/localMirror";
 import { clampImageSize, clampMaiSize, indexModelCaps, mergeCapsReferenceCapability, modelCapsKey, modelCapsUi, type ModelCapsItem } from "./canvas/canvas-next/modelCaps";
 import { midjourneyPrompt } from "./canvas/canvas-next/midjourney";
-import { randomSeedInt } from "./canvas/canvas-next/videoSeed";
+import { fixedSeedOf, randomSeedInt } from "./canvas/canvas-next/videoSeed";
 import { readExtraModels } from "./canvas/canvas-next/modelExtras";
 import { compositeMaskedImage, MASK_SENTENCE, maskPatternDataUrl } from "./canvas/canvas-next/backend/maskComposite";
 
@@ -1288,7 +1288,7 @@ export function createNovaiBackend(): CanvasBackend {
         const videoModeApi = (req.model.modes || []).includes(videoModeName) ? VMODES[videoModeName]?.api || "" : "";
         // 固定种子（用户手填）原样发；用户留空时 engine 挑的自动种子在 req.autoSeed 里。
         // 不在 params 里写回，面板才不会把自动种子显示成手填的固定值。
-        const fixedSeed = req.model.seed && params.seed !== undefined && params.seed !== null && String(params.seed).trim() !== "" ? Math.floor(Number(params.seed)) : undefined;
+        const fixedSeed = req.model.seed ? fixedSeedOf(req) : undefined;
         const autoSeed = req.model.seed ? req.autoSeed : undefined;
         const body = mjVideo ? {
           prompt: req.resolvedPrompt,
