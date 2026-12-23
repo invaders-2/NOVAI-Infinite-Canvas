@@ -75,6 +75,19 @@ TEXT_STRUCTURE_MIN = 0.45
 TEXT_STROKE_RADIUS_MAX = 0.15
 TEXT_COLOR_LINEARITY_MIN = 0.97
 TEXT_COLOR_LINEARITY_SPAN = 0.03
+# 2026-12-23 彩色文字标定（真机样本 L2-L7）：纯彩字、双色字（主色 + 描边）的墨色落在少数几个主色上。
+# ramp 二选一：渐变（颜色线性）或「主色集中」——粗量化（每通道 8 级）后前 8 个主色覆盖 ≥80% 就算满足。
+# 实测：文字 L5 0.94 / L6 0.95 / L7 0.87；照片 L2 0.54 / L3 0.49。
+TEXT_COLOR_CONCENTRATION_MIN = 0.80
+TEXT_COLOR_QUANT_SHIFT = 5
+TEXT_COLOR_CONCENTRATION_TOP = 8
+# 饱和度只在「色相分散」时才算照片证据（纯色彩字色相只有一种，不能靠它判照片）。
+# 色相熵归一化（12 桶）：文字 ≤0.053，照片 ≥0.26；阈值取 0.20。
+PHOTO_HUE_ENTROPY_MIN = 0.20
+# 块状图形（照片 / 物件）的笔画半径阈值：文字 ≤0.012，照片 ≥0.035；0.02 落在两者之间。
+PHOTO_STROKE_RADIUS_MIN = 0.02
+# 最大连通块：文字碎片化（最大块 ≤0.35 墨水），照片/物件常是一整块（1.0）。
+PHOTO_LARGEST_COMPONENT_MIN = 0.9
 OCR_BOX_KEYS = ("boxes", "box", "rects")
 # 文字组判定：每块面积小、字高接近、整体占画布高度不高 → 是同一组文字，不按连通区域拆
 TEXT_GROUP_MAX_AREA = 0.12
@@ -1527,14 +1540,51 @@ def text_structure_score(rgba: Any) -> Tuple[float, Dict[str, Any]]:
         linearity = float(eigenvalues[0]) / spread if spread > 1e-4 else 1.0
     strokes = (1.0 - min(1.0, largest)) * max(0.0, min(1.0, 1.0 - radius / TEXT_STROKE_RADIUS_MAX))
     ramp = max(0.0, min(1.0, (linearity - TEXT_COLOR_LINEARITY_MIN) / TEXT_COLOR_LINEARITY_SPAN))
+    # 主色集中（纯色字 / 双色字）：粗量化后前几种主色覆盖 ≥80% 也算文字颜色证据
+    quant = (pixels[..., :3][ink].astype(np.int32) >> TEXT_COLOR_QUANT_SHIFT)
+    codes = (quant[:, 0] << 10) | (quant[:, 1] << 5) | quant[:, 2]
+    _, counts = np.unique(codes, return_counts=True)
+    top_n = min(TEXT_COLOR_CONCENTRATION_TOP, int(counts.size))
+    concentration = float(np.sort(counts)[-top_n:].sum()) / float(total) if top_n else 0.0
+    ramp = max(ramp, _ratio(concentration, TEXT_COLOR_CONCENTRATION_MIN))
     detail = {
         "largestComponent": round(largest, 3),
         "strokeRadius": round(radius, 3),
         "colorLinearity": round(linearity, 4),
+        "colorConcentration": round(concentration, 3),
         "strokes": round(strokes, 3),
         "ramp": round(ramp, 3),
     }
     return round(strokes * ramp, 3), detail
+
+
+def _hue_dispersion(rgb: np.ndarray, sat: np.ndarray) -> Tuple[float, int]:
+    """饱和像素的色相分布：返回 (归一化色相熵, 占比 ≥5% 的色相桶数)。
+
+    纯色字 / 双色字（主色 + 描边）只有一个或少数主色相，明暗深浅变了色相也不变；
+    彩色照片多种色相。只有色相分散时，饱和度（satFraction / satEntropy）才算照片证据。
+    实测：文字层色相熵 ≤0.053、1 个桶；彩色照片 ≥0.26、2–5 个桶。
+    """
+    mask = sat > 0.12
+    if int(mask.sum()) < 8:
+        return 0.0, 0
+    px = rgb[mask]
+    maxc = px.max(axis=1); minc = px.min(axis=1); delta = maxc - minc
+    hue = np.zeros(maxc.shape[0], dtype=np.float32)
+    nz = delta > 1e-6
+    r, g, b = px[:, 0], px[:, 1], px[:, 2]
+    idx = nz & (maxc == r); hue[idx] = ((g[idx] - b[idx]) / delta[idx]) % 6.0
+    idx = nz & (maxc == g); hue[idx] = (b[idx] - r[idx]) / delta[idx] + 2.0
+    idx = nz & (maxc == b); hue[idx] = (r[idx] - g[idx]) / delta[idx] + 4.0
+    hue = hue * 60.0
+    hist, _ = np.histogram(hue, bins=12, range=(0.0, 360.0))
+    total = int(hist.sum())
+    if total <= 0:
+        return 0.0, 0
+    weights = hist.astype(np.float64) / float(total)
+    positive = weights[weights > 0]
+    entropy = float(-(positive * np.log2(positive)).sum()) / math.log2(12)
+    return entropy, int((weights >= 0.05).sum())
 
 
 def photo_likeness(rgba: Any) -> Tuple[float, Dict[str, Any]]:
@@ -1570,21 +1620,38 @@ def photo_likeness(rgba: Any) -> Tuple[float, Dict[str, Any]]:
     color_entropy = float(-(weights * np.log2(weights)).sum())
     colors = int(counts.size)
     edge_mean, edge_fraction = _edge_stats(pixels[..., :3].astype(np.float32).mean(axis=-1), opaque)
+    # 饱和度只在色相分散（多种色相）时才算照片证据：纯色彩字色相只有一种，不能只凭饱和度判成照片
+    hue_entropy, hue_bins = _hue_dispersion(rgb, sat)
+    hue_spread = _ratio(hue_entropy, PHOTO_HUE_ENTROPY_MIN) if hue_bins >= 2 else 0.0
     colorful = (_ratio(sat_fraction, PHOTO_SAT_FRACTION_MIN)
                 * _ratio(sat_entropy, PHOTO_SAT_ENTROPY_MIN)
-                * _ratio(color_entropy, PHOTO_COLOR_ENTROPY_MIN))
+                * _ratio(color_entropy, PHOTO_COLOR_ENTROPY_MIN)
+                * hue_spread)
     painted = (_ratio(colors, PHOTO_COLOR_COUNT_MIN)
                * _ratio(color_entropy, PHOTO_COLOR_ENTROPY_MIN)
                * _ratio(value_entropy, PHOTO_VAL_ENTROPY_MIN)
                * _ratio(edge_mean, PHOTO_EDGE_MIN))
+    # 形状明细只作标定依据（_apply_ocr 在「饱和度高但文字结构不足」时否决）：
+    # 最大连通块占墨水的比例、笔画半径（文字是碎字形 + 细笔画，蝴蝶结整块 1.0 / 半径 0.019）。
+    labels, count = ndimage.label(opaque, structure=np.ones((3, 3), dtype=bool))
+    if count:
+        sizes = ndimage.sum(opaque, labels, range(1, count + 1))
+        largest = float(np.max(sizes)) / float(ink)
+    else:
+        largest = 1.0
+    stroke_radius = float(ndimage.distance_transform_edt(opaque)[opaque].mean()) / float(max(1, min(pixels.shape[0], pixels.shape[1])))
     detail = {
         "satFraction": round(sat_fraction, 3),
         "satEntropy": round(sat_entropy, 3),
+        "hueEntropy": round(hue_entropy, 3),
+        "hueBins": hue_bins,
         "valueEntropy": round(value_entropy, 3),
         "colorEntropy": round(color_entropy, 2),
         "colors": colors,
         "edgeMean": round(edge_mean, 1),
         "edgeFraction": round(edge_fraction, 3),
+        "strokeRadius": round(stroke_radius, 3),
+        "largestComponent": round(largest, 3),
     }
     return round(max(colorful, painted), 3), detail
 
@@ -1691,40 +1758,55 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
     if not info:
         return
     texts = 0
+    rejected = 0
     for index, layer in enumerate(candidates):
         item = info.get(index) or {}
-        if _flag(item.get("graphic")):
-            # 除了文字还带图形/图案（带图形的 logo）：保持图片层，不提供文字编辑
-            continue
         content = clean_ocr_text(item.get("text"))
         if not content or texts >= MAX_TEXTS:
             continue
         boxes = _ocr_boxes(item, layer)
         coverage = text_coverage(layer, boxes)
-        if boxes and coverage <= 0.0:
-            # 框一个墨水都没盖住 = 模型框错位（实测有此情况），不能拿它否决真文字层
-            logger.info("层 %s 的文字框没盖住任何墨水（%d 个框），跳过覆盖率门槛、交给照片兜底",
-                        layer.id or layer.name or "?", len(boxes))
-        elif coverage < TEXT_MIN_COVERAGE:
-            # 人物/物件上印了几个字也会被认出来：文字框盖不住这一层的墨水就不是文字层
-            logger.info("层 %s 保持图片层：文字覆盖 %.0f%% < %.0f%%（%d 个框，%d 个字）",
-                        layer.id or layer.name or "?", coverage * 100.0, TEXT_MIN_COVERAGE * 100.0,
-                        len(boxes), len(content))
-            continue
         rgba = np.asarray(layer.image.convert("RGBA"))
         score, detail = photo_likeness(rgba)
-        if score >= PHOTO_LIKENESS_MAX:
+        structure, structural = text_structure_score(rgba)
+        saturated = float(detail.get("satFraction") or 0.0) >= PHOTO_SAT_FRACTION_MIN
+        reason = ""
+        if _flag(item.get("graphic")):
+            # 除了文字还带图形/图案（带图形的 logo）：保持图片层，不提供文字编辑
+            reason = "graphic"
+        elif boxes and coverage <= 0.0:
+            # 框一个墨水都没盖住 = 模型框错位（实测有此情况），不能拿它否决真文字层
+            logger.warning("层 %s 的文字框没盖住任何墨水（%d 个框），跳过覆盖率门槛、交给照片兜底",
+                           layer.id or layer.name or "?", len(boxes))
+        elif coverage < TEXT_MIN_COVERAGE:
+            # 人物/物件上印了几个字也会被认出来：文字框盖不住这一层的墨水就不是文字层
+            logger.warning("层 %s 保持图片层：文字覆盖 %.0f%% < %.0f%%（%d 个框，%d 个字）",
+                           layer.id or layer.name or "?", coverage * 100.0, TEXT_MIN_COVERAGE * 100.0,
+                           len(boxes), len(content))
+            reason = "coverage"
+        elif structure < TEXT_STRUCTURE_MIN and (score >= PHOTO_LIKENESS_MAX or saturated):
             # graphic 标志靠不住：整层颜色/纹理都像照片就不当文字（模型也可能误标）。
-            # 但渐变标题的彩色渐变也会把 photo_likeness 顶到 0.9+，不能一刀切：
-            # 字形碎片 + 细笔画 + 颜色渐变线三项同时成立，才按文字层放行。
-            structure, structural = text_structure_score(rgba)
-            if structure < TEXT_STRUCTURE_MIN:
-                logger.info("层 %s 保持图片层：像照片 %.2f ≥ %.2f、文字结构 %.2f < %.2f（%s / %s）",
-                            layer.id or layer.name or "?", score, PHOTO_LIKENESS_MAX,
-                            structure, TEXT_STRUCTURE_MIN, detail, structural)
-                continue
-            logger.info("层 %s 像照片 %.2f 但具备文字结构 %.2f ≥ %.2f，按文字层（%s）",
-                        layer.id or layer.name or "?", score, structure, TEXT_STRUCTURE_MIN, structural)
+            # 但渐变标题 / 纯色彩字不能一刀切：文字结构证据够强（渐变线 或 主色集中）才按文字层放行。
+            # 饱和度高（色相分散时算进 photo；单色时被色相门槛去掉）也必须过文字结构这道关：
+            # 蝴蝶结（饱和 .99、结构 0）靠这一条保持图片，合成纯色块 sat=0 不受影响。
+            logger.warning("层 %s 保持图片层：像照片 %.2f ≥ %.2f 或饱和占比 %.2f、文字结构 %.2f < %.2f（%s / %s）",
+                           layer.id or layer.name or "?", score, PHOTO_LIKENESS_MAX, detail.get("satFraction", 0.0),
+                           structure, TEXT_STRUCTURE_MIN, detail, structural)
+            reason = "photo"
+        if reason:
+            # 认出了字但被门槛刷掉：留下依据，前端图片层据此给「转成文字」入口（就算不显示也要能找回原文）
+            layer.meta["ocrText"] = content[:200]
+            layer.meta["textGate"] = {
+                "coverage": round(float(coverage), 3),
+                "photo": round(float(score), 3),
+                "structure": round(float(structure), 3),
+                "reason": reason,
+            }
+            rejected += 1
+            continue
+        if score >= PHOTO_LIKENESS_MAX or saturated:
+            logger.warning("层 %s 像照片 %.2f 但具备文字结构 %.2f ≥ %.2f，按文字层（%s）",
+                           layer.id or layer.name or "?", score, structure, TEXT_STRUCTURE_MIN, structural)
         layer.kind = "text"
         layer.role = semantics.ROLE_TEXT
         layer.text = content[:200]
@@ -1737,7 +1819,8 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
         except (TypeError, ValueError):
             layer.confidence = 0.85
         texts += 1
-
+    if rejected:
+        ctx.warnings.append("有 %d 层认出了文字，但按图片层保留（可在层上点『转成文字』）" % rejected)
 
 def _order_and_limit(ctx: Context, layers: List[Layer]) -> List[Layer]:
     """叠放顺序：默认按上游顺序（背景 z=0，之后 z=1,2,3…），只有 original 模式才按角色重排。"""

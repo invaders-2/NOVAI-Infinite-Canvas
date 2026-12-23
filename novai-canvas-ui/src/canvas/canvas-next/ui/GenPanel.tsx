@@ -38,7 +38,7 @@ import { AiContentGeneratorIcon } from "./HugeAnimatedIcons";
 import { ThumbImg } from "./thumb";
 import { InputChipFace, InputPeek } from "./InputPeek";
 import { displaySrc } from "../stack";
-import { splitPlaceholderOf } from "../layerGroup";
+import { layerMetaOf, splitPlaceholderOf } from "../layerGroup";
 import { OptCards, normRatio, ratioShape } from "./OptCards";
 import { OptimizeButton } from "./OptimizeButton";
 import { cloudGenerationBlockReason, getCloudAccount, refreshCloudAccount, useCloudAccount } from "../cloudState";
@@ -49,7 +49,7 @@ import { useEditorState } from "./editors/registry";
 import { startAutoSplit } from "./editors/autoSplit";
 import { openSplitFirstRun } from "./SplitFirstRun";
 import { shouldShowSplitFirstRun, splitFirstRunSeen } from "../splitFirstRun";
-import { assetPathOf, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud";
+import { assetPathOf, convertLayerImageToText, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud";
 import { draftToFinal, draftToFinalTask, smartClip, trimToNode } from "../videoTools";
 import { videoAiMenu } from "./VideoTools";
 import { sourceVideoOf } from "./TableViews";
@@ -452,6 +452,18 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   /** 停止键：超出 10 秒 / 已提交上游时置灰（data-stop-locked），仍可点——点了用 toast 说明为什么不退款 */
   const stopTip = stop.allowed ? "停止生成" : stop.reason;
   const stopBtn = <FloatMenuButton key="stop" icon="x" label="停止" title={stopTip} data={{ "data-tb": "stop", "data-tip": stopTip, ...(stop.allowed ? {} : { "data-stop-locked": "1", "aria-disabled": "true" }) }} onClick={() => stopNode(store, node.id)} />;
+  // 拆分出来的图片层：有 ocrText 可直接转文字；没有的也放按钮，点了先单独识别一次（识别失败会 toast）
+  const layerTextMeta = node.kind === "image" ? layerMetaOf(node) : null;
+  const layerTextMixed = !!layerTextMeta && layerTextMeta.type === "image"
+    && typeof layerTextMeta.textGate?.coverage === "number" && (layerTextMeta.textGate!.coverage as number) < 0.999;
+  const layerTextTip = layerTextMeta && layerTextMeta.type === "image"
+    ? (layerTextMeta.ocrText
+      ? (layerTextMixed ? "转成文字：会去掉这一层的底色块" : "转成文字：把这一层变成可双击改字的文字层")
+      : "转成文字：对这一层单独识别一次文字（计费照旧）")
+    : "";
+  const layerTextBtn = layerTextMeta && layerTextMeta.type === "image"
+    ? <FloatMenuButton key="layertotext" icon="text" label="转成文字" title={layerTextTip} data={{ "data-tb": "layertotext", "data-tip": layerTextTip }} onClick={() => void convertLayerImageToText(store, node.id)} />
+    : null;
   // 生成中：视频节点参数条全禁用，工具条里只有「截帧」还能用（对齐 TapNow）；其它类型保持只有「停止」
   if (running) items = node.kind === "video"
     ? [B("frame", "frame", "截帧（快捷键 1）", "截帧"), <span key="e" className="est" data-running="1" {...(finalRunning ? { "data-final": "1" } : {})}>{finalRunning ? "成片生成中" : "生成中"}</span>, stopBtn]
@@ -465,6 +477,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
     <FloatMenuButton key="layersplit" icon="layers" label={splitPriceLabel(splitQuote)} title={splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote)}
       disabled={!splitOK} data={{ "data-tb": "layersplit", "data-tip": splitOK ? splitTitle(splitQuote, "拆分图层") : splitReason(splitQuote), "data-price": splitPriceLabel(splitQuote) }}
       onClick={() => { if (!splitOK) return; void splitWithFirstRun(store, node.id, () => startAutoSplit(store, node.id)); }} />,
+    ...(layerTextBtn ? [layerTextBtn] : []),
     B("more", "more", "更多"), B("parse", "wand", "解析：反推画面的提示词，自动生成一个文本节点", "解析", () => void parseMedia(ctl, node)), <span key="s" className="vsep" />, tagBtn(), B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store)), ...(rerunBtn ? [rerunBtn] : []), B("full", "expand", "全屏查看", "", () => window.dispatchEvent(new CustomEvent("cn:lightbox", { detail: node.id })))];
   else if (node.kind === "text") items = [bgBtn(), tagBtn(), <span key="s" className="vsep" />, B("copy", "copy", "复制全部", "", async () => { try { await navigator.clipboard.writeText(textOf(node)); store.toast("已复制全部内容"); } catch { store.toast("剪贴板不可用"); } }), B("lib", "libadd", "保存到素材库", "", (el) => { const r = el.getBoundingClientRect(); void saveNodeToLibrary(ctl, node, { x: r.left, y: r.bottom + 6 }); }), B("full", "expand", "全屏编辑", "", () => window.dispatchEvent(new CustomEvent("cn:textdoc", { detail: node.id })))];
   else if (node.kind === "video" && out) items = [

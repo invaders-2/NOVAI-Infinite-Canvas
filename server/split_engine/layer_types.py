@@ -30,6 +30,8 @@ class Layer:
     asset_url: str = ""
     # 像素来源：upstream = 上游拆出来的 RGBA（默认）；original = 用原图重合成
     pixel_source: str = "upstream"
+    # 判定依据 / 识别原文等透传字段（如 ocrText、textGate）：按原样进层的 meta JSON 与 meta.json
+    meta: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def area(self) -> int:

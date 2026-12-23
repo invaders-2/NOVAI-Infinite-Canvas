@@ -20,6 +20,11 @@ export type LayerStyle = Record<string, unknown>;
 /** 这一层的像素从哪来：upstream = 直接是上游 PNG（默认，老数据缺字段也按它）；original = 用原图像素 + 该层 alpha 重新合成 */
 export type LayerPixelSource = "upstream" | "original";
 
+/** 文字门槛刷掉时后端留下的判定依据（image 层才可能有） */
+export type LayerTextGate = {
+  coverage?: number; photo?: number; structure?: number; reason?: string;
+};
+
 export function pixelSourceOf(raw: { pixelSource?: unknown } | null | undefined): LayerPixelSource {
   return raw?.pixelSource === "original" ? "original" : "upstream";
 }
@@ -53,6 +58,10 @@ export type LayerMeta = {
   textOverlap?: number;
   /** 该层像素来源（上游 PNG / 用原图像素重新合成）；缺省 = upstream */
   pixelSource?: LayerPixelSource;
+  /** 被文字门槛刷掉时 OCR 认出的原文（截断 200 字）：图片层据此显示「转成文字」 */
+  ocrText?: string;
+  /** 被文字门槛刷掉的判定依据：覆盖率 / 照片 / 结构 / 原因 */
+  textGate?: LayerTextGate;
 };
 
 /** 部分失败：云端拆分哪几步没拆出来（文字层没识别到就是 text 失败） */
@@ -86,6 +95,8 @@ export type SplitLayer = {
   pixelSource?: LayerPixelSource;
   /** 用户在编辑器里改过字（含文字属性）：画布/再次打开时按文本渲染，不再用字形 PNG */
   textEdited?: boolean;
+  /** 后端 layer.meta：被文字门槛刷掉时 OCR 认出的原文与判定依据（转成文字要用） */
+  meta?: { ocrText?: string; textGate?: LayerTextGate };
 };
 export type SplitResult = {
   width?: number; height?: number; layers?: SplitLayer[]; warnings?: string[];
@@ -141,6 +152,8 @@ export function layerMetaOf(n: CanvasNode | null | undefined): LayerMeta | null 
     ...(typeof raw.alphaUrl === "string" ? { alphaUrl: raw.alphaUrl } : {}),
     ...(raw.textOverlap != null && Number.isFinite(Number(raw.textOverlap))
       ? { textOverlap: Math.max(0, Math.round(num(raw.textOverlap))) } : {}),
+    ...(typeof raw.ocrText === "string" && raw.ocrText ? { ocrText: raw.ocrText } : {}),
+    ...(isObj(raw.textGate) ? { textGate: raw.textGate as LayerTextGate } : {}),
     pixelSource: pixelSourceOf(raw),
   };
 }
@@ -395,6 +408,8 @@ function draftOf(store: CanvasStore, gid: string, sourceId: string, layer: Split
     ...(layer.visible === false ? { hidden: true } : {}),
     ...(layer.textOverlap != null && Number.isFinite(Number(layer.textOverlap))
       ? { textOverlap: Math.max(0, Math.round(num(layer.textOverlap))) } : {}),
+    ...(typeof layer.meta?.ocrText === "string" && layer.meta.ocrText ? { ocrText: layer.meta.ocrText } : {}),
+    ...(isObj(layer.meta?.textGate) ? { textGate: layer.meta.textGate as LayerTextGate } : {}),
     pixelSource: pixelSourceOf(layer),
   };
   return { meta, ...(type === "text" ? { text } : {}) };
@@ -555,7 +570,9 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
         const current = outOf(node)?.text || "";
         const edited = current !== text || layer.textEdited === true || !!layerMetaOf(prev)?.textEdited;
         if (current !== text) node = withGen(node, { hist: [{ text }], hi: 0, manual: true });
-        node = withLayerMeta({ ...node, text }, { ...draft.meta, text, textEdited: edited, png: draft.meta.png || layerMetaOf(prev)?.png });
+        node = withLayerMeta({ ...node, text }, { ...draft.meta, text, textEdited: edited, png: draft.meta.png || layerMetaOf(prev)?.png,
+          ...(draft.meta.ocrText == null && layerMetaOf(prev)?.ocrText ? { ocrText: layerMetaOf(prev)!.ocrText } : {}),
+          ...(draft.meta.textGate == null && layerMetaOf(prev)?.textGate ? { textGate: layerMetaOf(prev)!.textGate } : {}) });
       } else {
         const url = draft.meta.png || draft.meta.thumb || layerMetaOf(prev)?.png || "";
         const out = outOf(node);
@@ -563,7 +580,9 @@ export function syncLayerGroupFromEditor(store: CanvasStore, gid: string, result
         // 编辑器（可能是缓存里的旧页面）没回传 textOverlap / pixelSource 时保留之前的读数，别把「压着字」「用原图像素」的信息写丢
         const keptOverlap = draft.meta.textOverlap == null && layerMetaOf(prev)?.textOverlap != null ? { textOverlap: layerMetaOf(prev)!.textOverlap } : {};
         const keptSource = layer.pixelSource == null && layerMetaOf(prev)?.pixelSource ? { pixelSource: layerMetaOf(prev)!.pixelSource } : {};
-        node = withLayerMeta(node, { ...draft.meta, png: url, alphaUrl: layerMetaOf(prev)?.alphaUrl || url, ...keptOverlap, ...keptSource });
+        const keptOcr = draft.meta.ocrText == null && layerMetaOf(prev)?.ocrText ? { ocrText: layerMetaOf(prev)!.ocrText } : {};
+        const keptGate = draft.meta.textGate == null && layerMetaOf(prev)?.textGate ? { textGate: layerMetaOf(prev)!.textGate } : {};
+        node = withLayerMeta(node, { ...draft.meta, png: url, alphaUrl: layerMetaOf(prev)?.alphaUrl || url, ...keptOverlap, ...keptSource, ...keptOcr, ...keptGate });
       }
       nextNodes.push(node); keepIds.add(node.id);
       return;

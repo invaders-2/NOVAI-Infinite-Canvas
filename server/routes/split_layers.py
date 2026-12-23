@@ -99,6 +99,13 @@ class LayerPixelsRequest(BaseModel):
     text: Optional[bool] = None
 
 
+class LayerOcrRequest(BaseModel):
+    image: Optional[str] = None
+    assetRef: Optional[str] = None   # noqa: N815 - 前端契约
+    layer: Optional[EraseRegion] = None
+    mode: Optional[str] = None
+
+
 class OwnKeyRequest(BaseModel):
     baseUrl: Optional[str] = None     # noqa: N815 - 前端契约
     apiKey: Optional[str] = None      # noqa: N815
@@ -287,6 +294,9 @@ def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
             layer["text"] = draft.text or ""
             layer["style"] = draft.style or {}
             layer["confidence"] = draft.confidence if draft.confidence is not None else 0.8
+        layer_meta = getattr(draft, "meta", None) or {}
+        if isinstance(layer_meta, dict) and layer_meta:
+            layer["meta"] = layer_meta
         layers.append(layer)
 
         meta_layer = {
@@ -302,6 +312,8 @@ def _save_layers(modules: Dict[str, Any], job_dir: Path, job_id: str, result,
             "pixelSource": pixel_source,
             "visible": True,
         }
+        if "meta" in layer:
+            meta_layer["meta"] = layer["meta"]
         if overlap > 0:
             meta_layer["textOverlap"] = overlap
         if draft.kind == "text":
@@ -433,6 +445,8 @@ def _body_from_meta(meta: Dict[str, Any], job_id: str, request_base: str) -> Dic
             layer["confidence"] = item.get("confidence")
         if item.get("assetUrl"):
             layer["assetUrl"] = item["assetUrl"]
+        if isinstance(item.get("meta"), dict) and item["meta"]:
+            layer["meta"] = item["meta"]
         layers.append(layer)
     source = dict(meta.get("source") or {})
     return {
@@ -1184,6 +1198,90 @@ async def split_layer_pixels(payload: LayerPixelsRequest, request: Request):
     except Exception as exc:  # noqa: BLE001
         logger.exception("单层改用原图像素失败")
         return _error("LAYER_PIXELS_FAILED", "改用原图像素失败：%s" % exc, 500)
+    return JSONResponse(status_code=200, content=body)
+
+
+# ───────────────────────── 单层文字识别（图片层「转成文字」） ─────────────────────────
+def _do_layer_ocr(modules: Dict[str, Any], payload: LayerOcrRequest, request_base: str) -> Dict[str, Any]:
+    """只识别这一层：复用 pipeline_cloud._apply_ocr 的同一套门槛 / 提示（ocr_layers 通道，计费照旧）。"""
+    from server.split_engine import pipeline_cloud
+    from server.split_engine.layer_types import Layer
+
+    split_error = modules["errors"].SplitError
+    if payload.layer is None:
+        raise split_error("INVALID_ARGS", "缺少 layer（要识别的那一层）", 400)
+    if not any(str(value or "").strip() for value in (payload.image, payload.assetRef)):
+        raise split_error("INVALID_ARGS", "缺少 image / assetRef（至少给一个）", 400)
+    loaded = modules["image_io"].load_source(
+        image=payload.image,
+        asset_ref=payload.assetRef,
+        request_host=urlsplit(request_base).hostname or "",
+    )
+    width, height = int(loaded.width), int(loaded.height)
+    layer_image, layer_bbox = _decode_region(modules, payload.layer, "layer", width, height)
+    layer = Layer(name="", kind="image", role="subject", bbox=layer_bbox, image=layer_image)
+    config = modules["config"]
+    cloud = modules["cloud"]
+    mode = "credits" if cloud.credits_ready() else "own_key"
+    ctx = pipeline_cloud.Context(
+        loaded=loaded, plan=pipeline_cloud.plan_canvas(width, height, "1K"),
+        work_rgb=loaded.original_rgb(), width=width, height=height,
+        mode=mode, gateway=(mode == "credits"),
+        vision_model=config.cloud_vision_model(), want_text=True,
+    )
+    bundle_id = ""
+    try:
+        if mode == "credits":
+            # 积分模式的识别只认拆解单的 bundle 头（无 bundle 的 chat 会被网关拒 401「登录已过期」）：
+            # 开一个 text 步的拆解单、用完就 finish，未用的步骤由网关释放 —— 计费与拆分时的文字识别同一条路。
+            try:
+                begin = cloud.begin_split(
+                    width=width, height=height, text=True, fill="cloud", fill_ratio=0.0,
+                    prompt="", model=config.split_image_model(),
+                    resolution=config.resolution_for(width, height),
+                    layers_cap=config.layers_cap(), engine="cloud-layers",
+                )
+            except cloud.SplitCloudError as exc:
+                raise split_error(
+                    "SPLIT_CLOUD_UNAVAILABLE", exc.message or "云端拆分服务暂时不可用，请稍后重试",
+                    402 if exc.status == 402 else 502,
+                ) from exc
+            if begin:
+                bundle_id = str(begin.get("bundle_id") or "")
+                ctx.bundle_id = bundle_id
+                ctx.vision_model = str(begin.get("vision_model") or "") or config.cloud_vision_model()
+            else:
+                ctx.vision_model = config.cloud_vision_model()
+        else:
+            ctx.vision_model = config.vision_config().get("model") or config.cloud_vision_model()
+        failed: List[str] = []
+        pipeline_cloud._apply_ocr(ctx, [layer], failed)
+    finally:
+        if bundle_id:
+            cloud.finish_split(bundle_id)
+    if layer.kind == "text":
+        return {"ok": True, "ocrText": layer.text or "", "textLayer": True,
+                "style": layer.style or {}, "warnings": list(ctx.warnings)}
+    return {"ok": True, "ocrText": str(layer.meta.get("ocrText") or ""), "textLayer": False,
+            "textGate": layer.meta.get("textGate"), "warnings": list(ctx.warnings)}
+
+
+@router.post("/split/layer-ocr")
+async def split_layer_ocr(payload: LayerOcrRequest, request: Request):
+    """单层文字识别：图片层「转成文字」没有 ocrText 时走这条；同一套 ocr_layers 通道（计费照旧）。"""
+    try:
+        modules = _modules()
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("拆分引擎加载失败")
+        return _error("ENGINE_FAILED", "拆分引擎依赖缺失：%s" % exc, 500)
+    split_error = modules["errors"].SplitError
+    try:
+        body = await run_in_threadpool(_do_layer_ocr, modules, payload, _base_url(request))
+    except split_error as exc:
+        return _error(exc.code, exc.message, exc.status)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("单层文字识别失败")
+        return _error("LAYER_OCR_FAILED", "这一层没认出文字：%s" % exc, 500)
     return JSONResponse(status_code=200, content=body)
 
 

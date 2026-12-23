@@ -322,3 +322,94 @@ def test_solid_ink_title_still_text(monkeypatch):
     assert structure > 0 and structural["colorLinearity"] == 1.0, structural
     _run_ocr(monkeypatch, [layer], {"index": 1, "text": "纯色标题", "boxes": boxes})
     assert layer.kind == "text" and layer.text == "纯色标题"
+
+
+# ── 2026-12-23 彩色文字真机样本（job 20261223-133116，缩到最长边 480 的测试副本） ──
+FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures" / "split_text_layer_gate"
+
+
+def _sample_layer(name):
+    image = Image.open(FIXTURE_DIR / (name + ".png")).convert("RGBA")
+    return _layer(image, (0, 0, image.width, image.height), role="subject")
+
+
+def test_colored_text_sample_layers_gate(monkeypatch, caplog):
+    """真机彩色字：L5/L6/L7 判文字（原来被饱和度刷成图片），L2/L3/L4 照片仍判图片。
+
+    样本缩到最长边 480；数值标定用原尺寸层的表见回报。
+    """
+    names = ["L2", "L3", "L4", "L5", "L6", "L7"]
+    layers = [_sample_layer(name) for name in names]
+    ctx = _context(480, 480)
+    assert pipeline_cloud._ocr_candidates(layers, *CANVAS) == layers, "六层都要进 OCR 候选"
+
+    long_text = "彩色标题" * 100
+    def fake_ocr(candidates, **kwargs):
+        return {i: {"index": i + 1, "text": long_text, "boxes": [[0.0, 0.0, 1.0, 1.0]]} for i in range(len(candidates))}
+    monkeypatch.setattr(pipeline_cloud, "ocr_layers", fake_ocr)
+    failed = []
+    with caplog.at_level(logging.WARNING, logger="novai.split"):
+        pipeline_cloud._apply_ocr(ctx, layers, failed)
+
+    for name, layer in zip(names, layers):
+        if name in ("L5", "L6", "L7"):
+            assert layer.kind == "text", name + " 是彩色文字，必须判文字层（不是图片）"
+            assert layer.text == long_text[:200]
+            assert not layer.meta.get("textGate"), name + " 判成文字的不写 textGate"
+        else:
+            assert layer.kind == "image", name + " 是照片，必须仍判图片层"
+            assert layer.meta["ocrText"] == long_text[:200], name + " 要留 ocrText（截断 200 字）"
+            gate = layer.meta["textGate"]
+            assert set(gate) == {"coverage", "photo", "structure", "reason"}, gate
+            assert gate["reason"] == "photo", (name, gate)
+            assert gate["coverage"] >= pipeline_cloud.TEXT_MIN_COVERAGE, gate
+            assert gate["photo"] >= 0 and gate["structure"] < pipeline_cloud.TEXT_STRUCTURE_MIN, gate
+
+    assert "有 3 层认出了文字，但按图片层保留（可在层上点『转成文字』）" in ctx.warnings, ctx.warnings
+    assert failed == []
+    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert any("保持图片层" in record.getMessage() for record in warnings), "门槛日志要是 WARNING（安装版看得见）"
+
+
+def test_colored_text_structure_uses_color_concentration(monkeypatch):
+    """text_structure_score 的 ramp 二选一：渐变线 或 主色集中（前 8 个粗量化主色覆盖 ≥80%）。"""
+    for name in ("L5", "L6", "L7"):
+        rgba = np.asarray(_sample_layer(name).image)
+        structure, detail = pipeline_cloud.text_structure_score(rgba)
+        assert detail["colorConcentration"] >= pipeline_cloud.TEXT_COLOR_CONCENTRATION_MIN, (name, detail)
+        assert detail["ramp"] == 1.0, (name, detail)
+        assert structure >= pipeline_cloud.TEXT_STRUCTURE_MIN, (name, structure, detail)
+        if name in ("L5", "L6"):
+            assert detail["colorLinearity"] < pipeline_cloud.TEXT_COLOR_LINEARITY_MIN, name + " 不是渐变字，靠主色集中"
+    photo = np.asarray(_sample_layer("L2").image)
+    _, photo_detail = pipeline_cloud.text_structure_score(photo)
+    assert photo_detail["colorConcentration"] < pipeline_cloud.TEXT_COLOR_CONCENTRATION_MIN, photo_detail
+
+
+def test_hue_dispersion_gates_saturation_evidence():
+    """饱和度只在色相分散时算照片证据：彩色字（单色相）不再被 satFraction 单独刷成照片。"""
+    for name in ("L5", "L6", "L7"):
+        score, detail = pipeline_cloud.photo_likeness(np.asarray(_sample_layer(name).image))
+        assert detail["satFraction"] >= pipeline_cloud.PHOTO_SAT_FRACTION_MIN, (name, detail)
+        assert detail["hueBins"] <= 1 and detail["hueEntropy"] < pipeline_cloud.PHOTO_HUE_ENTROPY_MIN, (name, detail)
+    for name in ("L2", "L3"):
+        _, detail = pipeline_cloud.photo_likeness(np.asarray(_sample_layer(name).image))
+        assert detail["hueBins"] >= 2 and detail["hueEntropy"] >= pipeline_cloud.PHOTO_HUE_ENTROPY_MIN, (name, detail)
+
+
+def test_core_veto_records_text_gate_for_graphic_and_coverage(monkeypatch):
+    """被 graphic / 覆盖率刷掉的层也要留 ocrText + textGate（前端要能点「转成文字」）。"""
+    image = _stroke_rows(400, 120, [(10, 10, 389, 38), (10, 50, 299, 78), (10, 90, 199, 116)])
+    graphic_layer = _layer(image.copy(), (60, 40, 400, 120), role="prop")
+    cover_layer = _layer(image.copy(), (60, 40, 400, 120), role="prop")
+    ctx = _context()
+    def fake_ocr(candidates, **kwargs):
+        return {0: {"index": 1, "text": "图形文字", "graphic": True, "boxes": [[0.0, 0.0, 1.0, 1.0]]},
+                1: {"index": 2, "text": "只盖一点", "boxes": [[0.0, 0.0, 0.05, 0.1]]}}
+    monkeypatch.setattr(pipeline_cloud, "ocr_layers", fake_ocr)
+    failed = []
+    pipeline_cloud._apply_ocr(ctx, [graphic_layer, cover_layer], failed)
+    assert graphic_layer.kind == "image" and graphic_layer.meta["textGate"]["reason"] == "graphic"
+    assert cover_layer.kind == "image" and cover_layer.meta["textGate"]["reason"] == "coverage"
+    assert graphic_layer.meta["ocrText"] == "图形文字" and cover_layer.meta["ocrText"] == "只盖一点"
+    assert any("有 2 层认出了文字" in warning for warning in ctx.warnings), ctx.warnings

@@ -14,7 +14,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { getCloudAccount } from "./cloudState";
 import type { CanvasNode } from "../react-canvas/reactCanvasStore";
 import { isAssetRef } from "../canvasAssetRefs";
-import { genOf, outOf, withGen } from "./model";
+import { defaultParams, genOf, outOf, withGen } from "./model";
 import type { CanvasStore } from "./store";
 import {
   applyLayerAlphaToResult, applyLayerReshapeResult, createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf,
@@ -582,6 +582,98 @@ export async function applyOriginalPixels(store: CanvasStore, gid: string, layer
   store.toast(`已把「${lm.name}」按原图像素重新合成（不收费）`);
   return true;
 }
+
+/* ---------- 图片层「转成文字」 ---------- */
+export const LAYER_OCR_PATH = "/api/canvas/split/layer-ocr";
+export type LayerTextGateInfo = { coverage?: number; photo?: number; structure?: number; reason?: string };
+export type LayerOcrResult = {
+  ok: boolean; ocrText?: string; textGate?: LayerTextGateInfo | null;
+  style?: Record<string, unknown> | null; textLayer?: boolean; warnings?: string[];
+  error?: string;
+};
+
+async function postLayerOcr(body: unknown): Promise<LayerOcrResult> {
+  try {
+    const res = await fetch(LAYER_OCR_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const payload = (await res.json().catch(() => null)) as LayerOcrResult | null;
+    if (!res.ok || !payload || payload.ok === false) {
+      return { ok: false, error: serverErrorOf(payload) || `识别失败（HTTP ${res.status}）` };
+    }
+    return { ...payload, ok: true, ocrText: String(payload.ocrText || "") };
+  } catch (err) {
+    return { ok: false, error: splitReasonText(err) };
+  }
+}
+
+/** 只有一个图片层、没有 ocrText 时：用同一套识别通道对这一层单独识别一次（计费照旧） */
+export async function recognizeLayerText(store: CanvasStore, nodeId: string): Promise<LayerOcrResult> {
+  const node = store.node(nodeId); const lm = layerMetaOf(node);
+  if (!node || !lm) return { ok: false, error: "这一层已经不在了" };
+  const group = store.node(lm.groupId); const meta = layerGroupOf(group);
+  const src = await sourceBodyOf(store, meta?.sourceNodeId || "", "custom", { selection: lm.bbox, text: false });
+  if (!src) return { ok: false, error: "源图已经不在了" };
+  const layerPng = await pngDataUrlOf(store, outOf(node)?.url || lm.png || "");
+  if (!layerPng) return { ok: false, error: "这一层的图读不出来" };
+  return postLayerOcr({
+    ...(src.assetRef ? { assetRef: src.assetRef } : { image: src.image }),
+    layer: { image: layerPng, bbox: lm.bbox },
+  });
+}
+
+/**
+ * 图片层「转成文字」：把这一层改成文字层（type=text，text=ocrText），行为同现有文字层
+ * —— 默认还显示 PNG，双击改字后 textEdited=true 按文字渲染。
+ * 没有 ocrText 时先单独识别一次；识别不出来 toast「这一层没认出文字」。
+ * 混了底色块的层（OCR 覆盖率 < 100%）先确认「会去掉这一层的底色块」。
+ * 整个转换先 snapshot 进撤销栈，可以一步撤销。
+ */
+export async function convertLayerImageToText(store: CanvasStore, nodeId: string): Promise<boolean> {
+  const node = store.node(nodeId); const lm = layerMetaOf(node);
+  if (!node || !lm || lm.type !== "image") return false;
+  let text = String(lm.ocrText || "").trim();
+  let gate: LayerTextGateInfo | undefined = lm.textGate;
+  let style: Record<string, unknown> | undefined = lm.style;
+  if (!text) {
+    const r = await recognizeLayerText(store, nodeId);
+    if (!r.ok || !String(r.ocrText || "").trim()) {
+      store.toast("这一层没认出文字");
+      return false;
+    }
+    text = String(r.ocrText || "").trim();
+    gate = (r.textGate || gate) as LayerTextGateInfo | undefined;
+    if (r.style && typeof r.style === "object") style = r.style as Record<string, unknown>;
+  }
+  // 混合层（文字 + 底色块）：覆盖率 < 1 说明文字框外还有墨水。确认后才执行——底色块不会一起保留。
+  const coverage = typeof gate?.coverage === "number" ? gate.coverage : 1;
+  if (coverage < 0.999) {
+    const go = await store.confirmAction("转成文字会去掉这一层的底色块（文字以外的底色不会保留），继续吗？");
+    if (!go) return false;
+  }
+  const live = store.node(nodeId); const cur = layerMetaOf(live);
+  if (!live || !cur || cur.type !== "image") return false;
+  const tm = store.defaultModel("text");
+  const textParams = { ...defaultParams("text", tm), ...(tm ? { model: tm.id } : {}) };
+  store.snapshot();
+  const g = genOf(live);
+  let next = withGen({ ...live, kind: "text" }, {
+    title: cur.name || g.title, prompt: "", manual: true,
+    hist: [{ text }], hi: 0, order: [], params: textParams as never,
+  });
+  next = { ...next, text };
+  next = withLayerMeta(next, {
+    ...cur, type: "text", text, textEdited: false, ocrText: text,
+    ...(gate ? { textGate: gate } : {}),
+    ...(style ? { style } : {}),
+  });
+  store.updateNode(nodeId, () => next, { history: false });
+  store.toast(`已把「${cur.name || "这一层"}」转成文字：双击可改字`);
+  return true;
+}
+
 
 /* ---------- 部分失败提示文案 ---------- */
 const STEP_LABEL: Record<string, string> = {
