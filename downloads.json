@@ -1,26 +1,26 @@
 {
   "mac": {
-    "version": "2.0.32",
-    "size": 227902685,
-    "sha256": "2099eb895f4484fd8287363dc32fb1adaecb9d57980040f1070af079270d3b12",
+    "version": "2.0.38",
+    "size": 288529361,
+    "sha256": "a15dce7fc2eccc7187f45f9d3827d035971e3b4f721425e3a314ab1b34b202cd",
     "mirror": false
   },
   "win": {
-    "version": "2.0.32",
-    "size": 305268940,
-    "sha256": "c35f637e171ce4764bae9d12231b35240b7d2e0da90cef3fcbba8fe3f70b0d01",
-    "mirror": true
+    "version": "2.0.38",
+    "size": 364240146,
+    "sha256": "b4ed580faa3d16385dc411580b03e38f853169530f699941cc5819b5568abf41",
+    "mirror": false
   },
   "linux": {
-    "version": "2.0.32",
-    "size": 269410288,
-    "sha256": "17d48964879531ea57e23c9e2dd9c972605a7b12a7be457a7c111ea3063ba411",
-    "mirror": true
+    "version": "2.0.38",
+    "size": 327950169,
+    "sha256": "f321369acb19fd488f739aee78334ec7f229b871ceda35f439a10307fada6115",
+    "mirror": false
   },
   "deb": {
-    "version": "2.0.32",
-    "size": 202237760,
-    "sha256": "c7ccf604516bad692eb1d7463fb1d458d9521dd710d69007c761951b6b819455",
-    "mirror": true
+    "version": "2.0.38",
+    "size": 261293752,
+    "sha256": "de3ffa71dbc7cd74faf1d2f69a44ddd1816392ae014b6875a2201023039fd749",
+    "mirror": false
   }
 }

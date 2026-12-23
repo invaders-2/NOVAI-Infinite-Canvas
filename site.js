@@ -239,9 +239,7 @@ function renderDownloads(catalog) {
       continue;
     }
     const [format,filename] = formats[key];
-    const mirror = item.mirror === true;
-    const base = mirror ? 'https://modelscope.cn/models/bllack/Shotpad-releases/resolve/master/electron-release/'
-      : 'https://github.com/invaders-2/Shotpad-Infinite-Canvas/releases/download/v' + item.version + '/';
+    const base = 'https://api.shotpad.cn/updates/';
     const href = base + filename(item.version);
     if (one('a',row)?.href === href) continue;
     const link = document.createElement('a');
@@ -251,15 +249,14 @@ function renderDownloads(catalog) {
     link.innerHTML = '下载 ' + format + icon('download');
     link.setAttribute('aria-label','下载 ' + one('h3',row.parentElement).textContent + ' ' + format + ' ' + item.version);
     const info = document.createElement('small');
-    info.textContent = 'v' + item.version + ' · ' + Math.round(item.size / 1048576) + ' MiB · ' +
-      (mirror ? 'ModelScope' : 'GitHub');
+    info.textContent = 'v' + item.version + ' · ' + Math.round(item.size / 1048576) + ' MiB · 官方直链';
     if (key === 'deb') {
       link.append(info);
       row.replaceChildren(link);
     } else row.replaceChildren(link,info);
   }
   const count = all('[data-package] a').length;
-  releaseStatus.textContent = count ? '正式版 · 如果下载缓慢，可前往「全部版本」。' : '暂时无法获取安装包，请查看「全部版本」。';
+  releaseStatus.textContent = count ? '正式版 v2.0.38 · 官方节点高速直连下载。' : '暂时无法获取安装包，请查看「安装指南」。';
 }
 async function refreshDownloads() {
   const controller = new AbortController();
