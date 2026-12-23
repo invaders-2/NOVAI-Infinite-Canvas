@@ -124,7 +124,7 @@ function assertBuildInfo(expected) {
 
 // pyinstaller 模式产物自检：二进制必须在、不能有 main.py / 任何 .py。
 function assertBinaryStaging(info) {
-    const expected = process.platform === 'win32' ? 'Shotpad.exe' : 'Shotpad';
+    const expected = process.platform === 'win32' ? 'NOVAI.exe' : 'NOVAI';
     const binary = path.join(outDir, expected);
     if (!fs.existsSync(binary)) {
         console.error('[prepare-backend] 产物里没有后端二进制：' + binary);

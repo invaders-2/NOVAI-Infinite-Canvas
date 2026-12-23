@@ -169,7 +169,7 @@ function collectFrameworks(dir, out) {
 function signBackendTree(resources, identity, entitlements, signed) {
     const backend = path.join(resources, 'backend');
     if (!fs.existsSync(backend)) return;
-    const binaryName = 'Shotpad';
+    const binaryName = 'NOVAI';
     const mainBinary = path.join(backend, binaryName);
     const files = collectMachOFilesOutsideFrameworks(backend, []).sort((a, b) => depthOf(b) - depthOf(a));
     for (const file of files) {

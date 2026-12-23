@@ -13,8 +13,9 @@ const crypto = require('crypto');
 const assert = require('assert');
 const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
-const OFFICIAL = '/Users/wepingli/Downloads/Shotpad-Codex-v4/02-Logos/Shotpad-Horizontal-White.svg';
-const official = fs.readFileSync(OFFICIAL, 'utf8').trim();
+const OFFICIAL_LOCAL = '/Users/wepingli/Downloads/Shotpad-Codex-v4/02-Logos/Shotpad-Horizontal-White.svg';
+const OFFICIAL_REPO = path.join(root, 'static', 'images', 'logo-horizontal.svg');
+const official = fs.readFileSync(fs.existsSync(OFFICIAL_LOCAL) ? OFFICIAL_LOCAL : OFFICIAL_REPO, 'utf8').trim();
 const officialPath = official.match(/<path\b[^>]*\/>/)[0];
 const officialD = officialPath.match(/\bd="([^"]+)"/)[1];
 
