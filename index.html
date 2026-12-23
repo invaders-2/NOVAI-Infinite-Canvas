@@ -1,887 +1,217 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NOVAI — 给创作者的 AI 画布</title>
-<link rel="canonical" href="https://novai.site/">
-<meta property="og:type" content="website">
-<meta property="og:url" content="https://novai.site/">
-<meta property="og:title" content="NOVAI — 给创作者的 AI 画布">
-<meta property="og:description" content="连线 AI 节点，构建自动化创作流水线。图像、视频、语言模型 —— 一个无限画布自由调用。">
-<meta name="twitter:card" content="summary_large_image">
-<style>
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html { font-size: 16px; -webkit-font-smoothing: antialiased; }
-body {
-  font-family: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', ui-sans-serif, sans-serif;
-  background: #000;
-  color: rgba(255,255,255,0.85);
-  line-height: 1.5;
-}
-::selection { background: rgba(255,255,255,0.2); }
-
-/* Nav */
-nav {
-  position: fixed; top: 0; left: 0; right: 0; z-index: 100;
-  height: 73px;
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 0 24px;
-  background: rgba(0,0,0,0.55);
-  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-  border-bottom: 1px solid rgba(255,255,255,0.06);
-}
-nav .logo { display: flex; align-items: center; gap: 8px; }
-nav .logo svg { width: 20px; height: 20px; flex-shrink: 0; }
-nav .logo-text { font-size: 16px; font-weight: 700; color: #dcdcdc; }
-.nav-links { display: flex; align-items: center; gap: 24px; }
-.nav-links a { font-size: 16px; font-weight: 400; color: #fff; text-decoration: none; }
-.nav-links a:hover { opacity: 0.7; }
-.btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  height: 40px; padding: 0 12px;
-  border-radius: 8px;
-  font-size: 16px; font-weight: 600;
-  text-decoration: none; border: none; cursor: pointer;
-  transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.btn:active { transform: scale(0.96); }
-.btn-white {
-  background: rgba(255,255,255,0.15);
-  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-  color: #fff !important;
-  border: 1px solid rgba(255,255,255,0.25);
-  font-weight: 500;
-}
-.btn-white:hover { background: rgba(255,255,255,0.25); border-color: rgba(255,255,255,0.4); transform: scale(1.02); opacity: 1; }
-.btn-outline { background: transparent; color: #a1afc5; font-weight: 400; font-size: 14px; padding: 4px 8px; border: 1px solid #2c3037; }
-.btn-outline:hover { border-color: #555; }
-.btn-subtle {
-  background: rgba(255,255,255,0.08);
-  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-  color: #fff; font-weight: 500;
-  border: 1px solid rgba(255,255,255,0.1);
-}
-.btn-subtle:hover { background: rgba(255,255,255,0.15); border-color: rgba(255,255,255,0.25); transform: scale(1.02); opacity: 1; }
-
-/* Hero */
-.hero {
-  position: relative;
-  display: flex; flex-direction: column; align-items: center;
-  text-align: center;
-  min-height: 640px;
-  padding: 116px 24px 72px;
-  overflow: hidden;
-}
-.hero-glow {
-  position: absolute; left: 50%; top: -340px;
-  width: 1100px; height: 780px;
-  transform: translateX(-50%);
-  background: radial-gradient(50% 50% at 50% 50%, rgba(140,160,200,0.16) 0%, rgba(0,0,0,0) 72%);
-  pointer-events: none;
-}
-.hero-shot {
-  position: relative; z-index: 1;
-  width: min(1080px, 100%);
-  margin: 44px auto 0;
-  border-radius: 16px;
-  border: 1px solid rgba(255,255,255,0.14);
-  background: #0a0b0d;
-  overflow: hidden;
-  box-shadow: 0 30px 90px rgba(0,0,0,0.75);
-}
-.hero-media { display: block; width: 100%; height: auto; }
-.hero-content { position: relative; z-index: 2; padding: 0 24px; max-width: min(574px, 100%); animation: fadeUp 0.8s cubic-bezier(0.4,0,0.2,1); }
-@keyframes fadeUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-.hero h1 { font-size: 55px; font-weight: 400; letter-spacing: -1.65px; line-height: 1.05; color: #fff; margin-bottom: 16px; }
-.hero p { font-size: 17px; font-weight: 400; line-height: 1.55; color: #cdd1d6; max-width: 520px; margin: 0 auto 24px; }
-.hero .btns { display: flex; gap: 10px; justify-content: center; }
-
-/* Section headers */
-.section-header { text-align: center; padding: 48px 24px 48px; }
-.section-header h2 { font-size: 48px; font-weight: 400; letter-spacing: -1.2px; line-height: 1.1; color: #fff; }
-.section-header p { font-size: 17px; font-weight: 400; color: #cdd1d6; margin-top: 12px; }
-.section-label { font-size: 12px; font-weight: 400; letter-spacing: 0.72px; color: #818a9d; text-transform: uppercase; margin-bottom: 12px; }
-
-/* Client logos row — scrolling marquee */
-.client-row {
-  display: flex; overflow: hidden;
-  padding: 40px 0 48px;
-  width: 100%;
-  mask-image: linear-gradient(to right, transparent 0, #000 60px, #000 calc(100% - 60px), transparent 100%);
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 60px, #000 calc(100% - 60px), transparent 100%);
-}
-.client-track {
-  display: flex; align-items: center;
-  animation: marquee 30s linear infinite;
-  flex-shrink: 0;
-}
-.client-item {
-  display: flex; align-items: center; gap: 10px;
-  flex-shrink: 0; margin-right: 64px;
-}
-.client-item img { height: 24px; width: auto; filter: brightness(0) invert(1); }
-.client-item span {
-  font-size: 15px; font-weight: 500; letter-spacing: -0.2px;
-  color: rgba(255,255,255,.55);
-  white-space: nowrap;
-}
-@keyframes marquee {
-  0%   { transform: translateX(0); }
-  100% { transform: translateX(-50%); }
-}
-
-
-
-/* One API cards */
-.api-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; max-width: 1200px; margin: 0 auto; padding: 0 24px; }
-.api-card {
-  background: #131416;
-  border-radius: 20px;
-  border: 1px solid rgba(255,255,255,0.05);
-  padding: 24px;
-  transition: border-color 0.3s;
-}
-.api-card:hover { border-color: rgba(255,255,255,0.12); }
-.api-card img {
-  display: block;
-  width: 100%; aspect-ratio: 16 / 10; object-fit: cover;
-  border-radius: 12px; margin-bottom: 16px;
-  border: 1px solid rgba(255,255,255,0.08);
-}
-.api-card h3 { font-size: 16px; font-weight: 400; color: #fff; margin-bottom: 6px; }
-.api-card p { font-size: 14px; font-weight: 400; color: #818a9d; line-height: 1.6; }
-
-/* Model router */
-.router-wrap { max-width: 1200px; margin: 0 auto; padding: 0 24px; }
-.router-cta { text-align: center; margin-top: 24px; }
-
-/* 路由示意图：纯 CSS 自绘（方块 + 细线），不引用图片 */
-.router-stage {
-  border-radius: 20px;
-  border: 1px solid rgba(255,255,255,0.07);
-  background:
-    radial-gradient(90% 130% at 50% 0%, rgba(255,255,255,0.045) 0%, rgba(255,255,255,0) 62%),
-    #0b0c0e;
-  padding: 40px 32px;
-}
-.route-map {
-  --route-wire: 56px;
-  display: grid;
-  grid-template-columns: minmax(0, 200px) var(--route-wire) minmax(0, 190px) var(--route-wire) minmax(0, 200px);
-  justify-content: center;
-  align-items: center;
-}
-.route-col { display: flex; flex-direction: column; gap: 10px; }
-.route-node {
-  position: relative;
-  display: flex; align-items: center; justify-content: center;
-  height: 36px; padding: 0 10px;
-  border: 1px solid #2c3037; border-radius: 8px;
-  background: rgba(255,255,255,0.015);
-  font-size: 13px; color: #b7bfcc; letter-spacing: 0.2px;
-  white-space: nowrap;
-}
-.route-tasks .route-node::after,
-.route-models .route-node::after {
-  content: ""; position: absolute; top: 50%;
-  width: calc(var(--route-wire) / 2); height: 1px;
-  background: #2c3037;
-}
-.route-tasks .route-node::after { left: 100%; }
-.route-models .route-node::after { right: 100%; }
-.route-wire { align-self: stretch; position: relative; }
-.route-wire::before {
-  content: ""; position: absolute; left: 50%; top: 0; bottom: 0;
-  width: 1px; background: #2c3037;
-}
-.route-wire::after {
-  content: ""; position: absolute; top: 50%; height: 1px;
-  background: #2c3037;
-}
-.route-wire-l::after { left: 50%; right: 0; }
-.route-wire-r::after { left: 0; right: 50%; }
-.route-core {
-  display: flex; flex-direction: column; align-items: center; justify-content: center;
-  gap: 3px; padding: 14px 12px; text-align: center;
-  border-radius: 12px;
-  border: 1px solid rgba(255,255,255,0.16);
-  background: rgba(255,255,255,0.05);
-  box-shadow: 0 0 0 6px rgba(255,255,255,0.018);
-}
-.route-core-title { font-size: 14px; font-weight: 500; color: #fff; line-height: 1.25; }
-.route-core-sub { font-size: 11px; color: #818a9d; letter-spacing: 0.4px; }
-.route-caption { margin-top: 22px; text-align: center; font-size: 12px; color: #6b7383; }
-
-
-
-/* Models section — asymmetric header */
-.models-header {
-  max-width: 1200px; margin: 0 auto; padding: 48px 24px 48px;
-  display: flex; align-items: flex-start; justify-content: space-between;
-  flex-wrap: wrap; gap: 24px;
-}
-.models-header-left { flex-shrink: 0; }
-.models-header-left .section-label { font-size: 12px; font-weight: 400; letter-spacing: 0.72px; color: #818a9d; text-transform: uppercase; margin-bottom: 12px; }
-.models-header-left h2 { font-size: 48px; font-weight: 400; letter-spacing: -1.2px; line-height: 1.1; color: #fff; }
-.models-header-right { max-width: 460px; }
-.models-header-right p { font-size: 20px; font-weight: 400; line-height: 1.4; color: #cdd1d6; margin-bottom: 16px; }
-.models-header-btns { display: flex; gap: 8px; flex-wrap: wrap; }
-.btn-models-primary {
-  display: inline-flex; align-items: center; justify-content: center;
-  height: 42px; padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 16px; font-weight: 500; line-height: 24px;
-  text-decoration: none; cursor: pointer;
-  background: #fff; color: #08090b; border: 1px solid #fff;
-  transition: all 0.2s;
-}
-.btn-models-primary:hover { background: #e5e5e5; }
-.btn-models-secondary {
-  display: inline-flex; align-items: center; justify-content: center;
-  height: 42px; padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 16px; font-weight: 500; line-height: 24px;
-  text-decoration: none; cursor: pointer;
-  background: transparent; color: #fff; border: 1px solid #2c3037;
-  transition: all 0.2s;
-}
-.btn-models-secondary:hover { border-color: #555; }
-
-/* Model cards grid */
-.model-cards {
-  display: flex; gap: 24px;
-  max-width: 1200px; margin: 0 auto; padding: 0 24px 4px;
-  overflow-x: auto;
-  scroll-snap-type: x mandatory;
-  -webkit-overflow-scrolling: touch;
-}
-.model-cards::-webkit-scrollbar { display: none; }
-.model-cards { -ms-overflow-style: none; scrollbar-width: none; }
-.model-card {
-  flex: 0 0 340px;
-  scroll-snap-align: start;
-  display: flex; flex-direction: column;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  overflow: visible;
-}
-.model-card .mc-media {
-  position: relative;
-  width: 100%; aspect-ratio: 1;
-  background: radial-gradient(120% 100% at 50% 0%, #262a31 0%, #17191d 62%, #101215 100%);
-  border-radius: 8px;
-  overflow: hidden;
-}
-.model-card .mc-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.model-card .mc-media .mc-icon {
-  position: absolute; inset: 0;
-  display: flex; align-items: center; justify-content: center;
-  color: rgba(255,255,255,0.9);
-}
-.model-card .mc-media .mc-icon img,
-.model-card .mc-media .mc-icon svg {
-  width: 84px; height: 84px;
-  object-fit: contain;
-  filter: brightness(0) invert(1);
-  opacity: 0.88;
-}
-.model-card .mc-media .mc-icon svg { filter: none; }
-.model-card .mc-media .mc-overlay {
-  position: absolute; bottom: 20px; left: 20px; right: 20px;
-  display: flex; flex-direction: column; gap: 4px;
-  pointer-events: none;
-}
-.model-card .mc-media .mc-name { font-size: 22px; font-weight: 400; letter-spacing: -0.22px; line-height: 1.1; color: #fff; }
-.model-card .mc-media .mc-tagline { font-size: 14px; font-weight: 400; line-height: 1.3; color: rgba(255,255,255,0.85); }
-.model-card .mc-specs { margin-top: 0; }
-.mc-spec-row {
-  display: flex; justify-content: space-between; align-items: center;
-  padding: 10px 0; gap: 16px;
-  border-bottom: 1px solid #3d424b;
-}
-.mc-spec-row:last-child { border-bottom: none; }
-.mc-spec-label { font-size: 12px; font-weight: 500; line-height: 1.3; color: #818a9d; white-space: nowrap; }
-.mc-spec-value { font-size: 13px; font-weight: 400; line-height: 1.3; color: #fff; text-align: right; }
-.model-card .mc-link {
-  display: inline-flex; align-items: center; gap: 6px;
-  margin-top: 12px;
-  font-size: 16px; font-weight: 400; line-height: 1.2; color: #fff; text-decoration: none;
-}
-.model-card .mc-link:hover { opacity: 0.7; }
-
-/* Enterprise */
-.ent-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; max-width: 1200px; margin: 0 auto; padding: 0 24px; }
-.ent-item {
-  background: #131416;
-  border-radius: 20px;
-  border: 1px solid rgba(255,255,255,0.05);
-  padding: 24px;
-}
-.ent-item h3 { font-size: 16px; font-weight: 400; color: #fff; margin-bottom: 4px; }
-.ent-item p { font-size: 14px; font-weight: 400; color: #818a9d; }
-
-/* CTA */
-.cta-section { text-align: center; padding: 120px 24px 80px; }
-.cta-section h2 { font-size: 38px; font-weight: 400; letter-spacing: -0.95px; line-height: 1.1; color: #fff; margin-bottom: 12px; }
-.cta-section p { font-size: 20px; font-weight: 400; color: #cdd1d6; margin-bottom: 32px; }
-.cta-section .btns { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; }
-.cta-section .dl-ver { margin-left: 6px; font-size: 12px; font-weight: 400; opacity: 0.72; }
-.cta-section .cta-hint { font-size: 14px; font-weight: 400; color: #818a9d; margin: 20px 0 0; }
-.cta-section .cta-hint a { color: #cdd1d6; text-decoration: none; }
-.cta-section .cta-hint a:hover { color: #fff; }
-
-/* Footer */
-footer { border-top: none; padding: 20px 24px; }
-footer .finner { max-width: 1200px; margin: 0 auto; display: flex; justify-content: space-between; align-items: center; }
-footer, footer a { font-size: 14px; font-weight: 400; color: #818a9d; text-decoration: none; }
-footer a:hover { color: #cdd1d6; }
-footer .flinks { display: flex; gap: 16px; }
-
-/* Footer v2：运营者信息 + 版权链接两行 */
-footer { margin-top: 8px; }
-footer .finner { flex-direction: column; align-items: flex-start; gap: 6px; }
-footer .fmeta { font-size: 13px; line-height: 1.9; }
-footer .fmeta p { margin: 0; }
-footer .fmeta a { font-size: 13px; }
-footer .frow { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
-footer .fdot { color: #5a6070; }
-@media (max-width: 640px) {
-  footer { padding-left: 16px; padding-right: 16px; }
-  footer .frow { row-gap: 6px; }
-  nav { padding: 0 12px; }
-  .nav-links { gap: 12px; }
-}
-
-@media (max-width: 360px) {
-  .nav-links a.btn-subtle { display: none; }
-}
-
-@media (max-width: 768px) {
-  .hero { padding: 96px 16px 48px; }
-  .hero h1 { font-size: 36px; letter-spacing: -0.8px; }
-  .hero-shot { margin-top: 30px; border-radius: 12px; }
-  .section-header h2 { font-size: 32px; letter-spacing: -0.8px; }
-  .api-cards, .ent-grid { grid-template-columns: 1fr; }
-  .router-stage { padding: 28px 14px; }
-  .route-map { --route-wire: 18px; grid-template-columns: minmax(0, 78px) var(--route-wire) minmax(0, 96px) var(--route-wire) minmax(0, 78px); }
-  .route-node { height: 32px; padding: 0 3px; font-size: 10px; }
-  .route-core { padding: 10px 4px; }
-  .route-core-title { font-size: 10px; }
-  .route-core-sub { font-size: 9px; letter-spacing: 0; }
-  .route-caption { margin-top: 16px; font-size: 11px; }
-  .models-header { flex-direction: column; }
-  .models-header-left h2 { font-size: 32px; letter-spacing: -0.8px; }
-}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#020202">
+  <meta name="description" content="探索 NOVAI 桌面端智能画布。观看真实界面操作，了解图片版本、调色和原图对比。下载 macOS、Windows 或 Linux 桌面客户端。">
+  <title>NOVAI · AI 影像创作工作台</title>
+  <link rel="icon" href="./images/logo.svg">
+  <link rel="stylesheet" href="./site.css">
+  <script defer src="./site.js"></script>
 </head>
-<body>
+<body id="top">
+<svg id="icon-set" aria-hidden="true" style="position:absolute;width:0;height:0"><symbol viewBox="0 0 24 24" id="nv-list"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-play"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-history"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-image"><rect rx="2" ry="2" x="3" y="3" width="18" height="18"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-type"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-expand"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-pause"><rect rx="1" x="14" y="4" width="4" height="16"/><rect rx="1" x="6" y="4" width="4" height="16"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-workflow"><rect rx="2" x="3" y="3" width="8" height="8"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect rx="2" x="13" y="13" width="8" height="8"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-film"><rect rx="2" x="3" y="3" width="18" height="18"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-arrowup"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-download"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-close"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+<symbol viewBox="0 0 24 24" id="nv-eye"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol></svg>
+<header>
+  <div class="wrap bar">
+    <a href="#top" class="brand"><img src="./images/logo.svg" alt="">NOVAI</a>
+    <nav id="nav" aria-label="官网导航">
+      <a href="#studio">画布演示</a><a href="#projects">动画展映</a><a href="#faq">常见问题</a><a href="/pricing">价格</a><a href="/community">社区</a>
+      <button data-contact>联系与投诉</button>
+    </nav>
+    <a class="glass" href="#download"><i data-icon="download"></i>下载 NOVAI</a>
+    <button id="menu" aria-controls="nav" aria-expanded="false" aria-label="菜单"><i data-icon="list"></i></button>
+  </div>
+</header>
 
-<!-- Hero -->
-<section class="hero">
-  <!-- Nav inside hero -->
-  <nav>
-    <span class="logo">
-      <svg viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg"><path fill="#fff" d="M869.44,200.5L494.98,39.39c-98.45-42.36-208.12,29.86-208.12,137.03v14.48l82.33,35.42v-56.49c0-52.07,53.28-87.15,101.11-66.57l356.27,153.28c16.53,7.11,16.53,30.54,0,37.67l-48.96,21.05c-84.31,36.27-179.84,36.27-264.15,0l-267.88-115.26c-99.7-42.89-210.74,30.23-210.74,138.74v323.08c0,68.38,40.7,130.21,103.52,157.23l384.4,165.37c99.82,42.94,211.01-30.26,211.01-138.93v-2.62l-82.33-35.42v33.92c0,58.62-59.98,98.12-113.84,74.95l-345.18-148.51c-14.35-6.18-14.35-26.53,0-32.7l76.43-32.95c64.04-27.6,136.62-27.63,200.69-.07l278.94,120.01c113.84,48.98,240.66-34.51,240.66-158.45v-281.37c0-79.07-47.06-150.55-119.71-181.8ZM906.83,663.69c0,71.74-73.39,120.06-139.28,91.72l-33.77-14.53-82.33-35.42-155.17-66.76c-77.12-33.18-127.09-109.07-127.09-193.03v-91.04l-82.33-35.42v175.86c0,75.82-45.13,144.37-114.77,174.34l-24.08,10.36c-14.59,6.28-30.84-4.42-30.84-20.3v-326.53c0-53.75,54.99-89.95,104.37-68.7l298.17,128.27c79.94,34.39,131.73,113.06,131.73,200.08v85.91l82.33,35.42v-168.65c0-82.93,49.36-157.9,125.54-190.66l13.46-5.8c16.11-6.94,34.06,4.89,34.06,22.41v292.46Z"/></svg>
-      <span class="logo-text">NOVAI</span>
-    </span>
-    <div class="nav-links">
-      <a href="community.html">社区</a>
-      <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener" class="btn btn-subtle">GitHub</a>
-      <a href="#download" class="btn btn-white">Download</a>
+<main>
+  <section class="hero" aria-labelledby="intro">
+    <video class="scene" poster="./aurora-0.jpg" src="./aurora.mp4" muted loop playsinline preload="metadata" aria-hidden="true"></video>
+    <div class="wrap lead">
+      <div class="eyebrow"><span class="beam"></span>NOVAI　/　桌面影像创作</div>
+      <h1 id="intro">一张画布，<br>一组镜头。</h1>
+      <p>把参考图、镜头笔记和视频连在一起。<br>从第一版构图到最后一次调色，随时回看。</p>
+      <div class="actions">
+        <a class="primary" href="#download"><i data-icon="download"></i>下载客户端</a>
+        <button class="glass" data-recording><i data-icon="play"></i>观看画布实录</button>
+      </div>
     </div>
-  </nav>
+    <div class="wrap filmstrip">
+      <div class="credit">
+        <button id="motion" aria-label="暂停背景动画"><i data-icon="pause"></i></button>
+        <div><strong id="film-title">极夜来信</strong><span>原创渲染动画 · 非 AI 模型生成</span></div>
+      </div>
+      <div class="frames" role="group" aria-label="切换背景动画"></div>
+    </div>
+  </section>
 
-  <div class="hero-glow" aria-hidden="true"></div>
-  <div class="hero-content">
-    <h1>给创作者的 AI 画布</h1>
-    <p>连线 AI 节点，构建自动化创作流水线。图像、视频、语言模型 —— 一个无限画布自由调用。</p>
-    <div class="btns">
-      <a href="#download" class="btn btn-white">开始使用</a>
-      <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener" class="btn btn-subtle">GitHub 查看</a>
+  <section class="wrap section" id="studio" aria-labelledby="studio-heading">
+    <div class="eyebrow">01　/　桌面客户端实录</div>
+    <h2 id="studio-heading">细看每一次调整</h2>
+    <div class="workbench">
+      <div class="steps" role="group" aria-label="选择界面演示">
+        <button aria-controls="canvas" aria-pressed="true"><i data-icon="workflow"></i>画布连线</button>
+        <button aria-controls="versions" aria-pressed="false"><i data-icon="history"></i>历史版本</button>
+        <button aria-controls="color" aria-pressed="false"><i data-icon="sun"></i>图片调色</button>
+        <button aria-controls="compare" aria-pressed="false"><i data-icon="eye"></i>对比原图</button>
+      </div>
+      <div class="console">
+        <section id="canvas" class="panel">
+          <button class="capture canvas" data-recording aria-label="放大观看画布实录">
+            <video muted playsinline loop preload="none" poster="./arctic.webp" src="./canvas.mp4"></video>
+            <span class="expand"><i data-icon="expand"></i></span>
+          </button>
+          <div class="caption"><p>《极夜来信》示例项目。先导入素材，再把参考图、笔记和视频连起来。</p><button class="more" data-recording>放大播放</button></div>
+        </section>
+        <section id="versions" class="panel" hidden>
+          <button class="capture" data-screen aria-label="放大查看所选图片版本">
+            <img class="active" src="./before.webp" alt="极夜来信第一版，星空下的湖面" loading="lazy">
+            <img src="./large.webp" alt="极夜来信第二版，极光映入湖面" loading="lazy">
+            <span class="expand"><i data-icon="expand"></i></span>
+          </button>
+          <div class="caption"><p>双击图片，回看同一节点的不同版本。</p>
+            <div class="choices" role="group" aria-label="选择图片版本">
+              <button aria-pressed="true">版本 1</button><button aria-pressed="false">版本 2</button>
+            </div>
+          </div>
+        </section>
+        <section id="color" class="panel" hidden>
+          <button class="capture" data-screen aria-label="放大查看调色界面">
+            <img class="active" src="./color.webp" alt="蚀光的原图与调色面板" loading="lazy">
+            <img src="./warm.webp" alt="蚀光应用暖阳日系预设" loading="lazy">
+            <img src="./cold.webp" alt="蚀光应用冷调电影预设" loading="lazy">
+            <span class="expand"><i data-icon="expand"></i></span>
+          </button>
+          <div class="caption"><p>切换预设，观察海面和云层的色调变化。</p>
+            <div class="choices" role="group" aria-label="选择调色预设">
+              <button aria-pressed="true">原图</button><button aria-pressed="false">暖阳日系</button><button aria-pressed="false">冷调电影</button>
+            </div>
+          </div>
+        </section>
+        <section id="compare" class="panel" hidden>
+          <div class="comparison">
+            <video muted playsinline preload="metadata" poster="./compare.webp" src="./compare.mp4" aria-hidden="true"></video>
+            <input type="range" min="8" max="92" value="50" aria-label="原图所占比例">
+          </div>
+          <div class="caption"><p>左右拖动分隔线，对比天色和湖面倒影。</p><button class="more" data-screen>查看完整界面</button></div>
+        </section>
+      </div>
     </div>
-  </div>
-  <figure class="hero-shot">
-    <svg class="hero-media" viewBox="0 0 1000 430" fill="none" preserveAspectRatio="xMidYMid meet"><defs><pattern id="hd" width="26" height="26" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.2" fill="currentColor" opacity=".18"/></pattern></defs><rect width="1000" height="430" fill="url(#hd)"/><path d="M212 118 C 300 118, 300 210, 386 210" stroke="currentColor" stroke-opacity=".3" stroke-width="1.4"/><path d="M212 302 C 300 302, 300 210, 386 210" stroke="currentColor" stroke-opacity=".3" stroke-width="1.4"/><path d="M614 210 C 690 210, 690 132, 762 132" stroke="currentColor" stroke-opacity=".3" stroke-width="1.4"/><path d="M614 210 C 690 210, 690 288, 762 288" stroke="currentColor" stroke-opacity=".3" stroke-width="1.4"/><rect x="86" y="88" width="126" height="60" rx="12" fill="none" stroke="currentColor" stroke-opacity=".35"/><text x="149" y="124" text-anchor="middle" fill="currentColor" fill-opacity=".7" font-size="14">文生图</text><rect x="86" y="272" width="126" height="60" rx="12" fill="none" stroke="currentColor" stroke-opacity=".35"/><text x="149" y="308" text-anchor="middle" fill="currentColor" fill-opacity=".7" font-size="14">参考素材</text><rect x="386" y="176" width="228" height="68" rx="14" fill="none" stroke="#2997ff"/><circle cx="412" cy="210" r="4.5" fill="#2997ff"/><text x="512" y="216" text-anchor="middle" fill="currentColor" font-size="15">NOVAI 智能路由</text><rect x="762" y="102" width="152" height="60" rx="12" fill="none" stroke="currentColor" stroke-opacity=".35"/><text x="838" y="138" text-anchor="middle" fill="currentColor" fill-opacity=".7" font-size="14">成片</text><rect x="762" y="258" width="152" height="60" rx="12" fill="none" stroke="currentColor" stroke-opacity=".35"/><text x="838" y="294" text-anchor="middle" fill="currentColor" fill-opacity=".7" font-size="14">分镜</text></svg>
-  </figure>
-</section>
+    <p class="source">深色界面实录与截图 · 示例素材由本地渲染后导入 · 网页仅供浏览</p>
+  </section>
 
-<!-- Partner logos -->
-<div class="client-row">
-  <div class="client-track">
-    <div class="client-item"><img src="assets/ext/openai.svg" alt=""><span>OpenAI</span></div>
-    <div class="client-item"><img src="assets/ext/anthropic.svg" alt=""><span>Anthropic</span></div>
-    <div class="client-item"><img src="assets/ext/google.svg" alt=""><span>Google</span></div>
-    <div class="client-item"><img src="assets/ext/deepseek.svg" alt=""><span>DeepSeek</span></div>
-    <div class="client-item"><img src="assets/ext/mistral.svg" alt=""><span>Mistral</span></div>
-    <div class="client-item"><img src="assets/ext/meta.svg" alt=""><span>Meta</span></div>
-    <div class="client-item"><img src="assets/ext/xai.svg" alt=""><span>xAI</span></div>
-    <div class="client-item"><img src="assets/ext/alibaba.svg" alt=""><span>Alibaba</span></div>
-    <div class="client-item"><img src="assets/ext/stability.svg" alt=""><span>Stability</span></div>
-    <div class="client-item"><img src="assets/ext/cohere.svg" alt=""><span>Cohere</span></div>
-    <div class="client-item"><img src="assets/ext/openai.svg" alt=""><span>OpenAI</span></div>
-    <div class="client-item"><img src="assets/ext/anthropic.svg" alt=""><span>Anthropic</span></div>
-    <div class="client-item"><img src="assets/ext/google.svg" alt=""><span>Google</span></div>
-    <div class="client-item"><img src="assets/ext/deepseek.svg" alt=""><span>DeepSeek</span></div>
-    <div class="client-item"><img src="assets/ext/mistral.svg" alt=""><span>Mistral</span></div>
-    <div class="client-item"><img src="assets/ext/meta.svg" alt=""><span>Meta</span></div>
-    <div class="client-item"><img src="assets/ext/xai.svg" alt=""><span>xAI</span></div>
-    <div class="client-item"><img src="assets/ext/alibaba.svg" alt=""><span>Alibaba</span></div>
-    <div class="client-item"><img src="assets/ext/stability.svg" alt=""><span>Stability</span></div>
-    <div class="client-item"><img src="assets/ext/cohere.svg" alt=""><span>Cohere</span></div>
-  </div>
-</div>
-
-<!-- One API -->
-<div class="section-header">
-  <p class="section-label">Platform</p>
-  <h2>NOVAI · 创作一切</h2>
-  <p>可视化节点串联任意 AI 能力，从创意到产出一步到位。</p>
-</div>
-<div class="api-cards">
-  <div class="api-card">
-    <svg viewBox="0 0 260 152" fill="none"><circle cx="130" cy="76" r="46" stroke="currentColor" stroke-opacity=".3" stroke-width="1.2"/><circle cx="130" cy="76" r="4" fill="#2997ff"/><circle cx="130" cy="30" r="5" fill="currentColor" fill-opacity=".35"/><circle cx="176" cy="102" r="5" fill="currentColor" fill-opacity=".35"/><circle cx="84" cy="102" r="5" fill="currentColor" fill-opacity=".35"/><line x1="130" y1="52" x2="130" y2="34" stroke="currentColor" stroke-opacity=".3"/><line x1="156" y1="90" x2="172" y2="99" stroke="currentColor" stroke-opacity=".3"/><line x1="104" y1="90" x2="88" y2="99" stroke="currentColor" stroke-opacity=".3"/></svg>
-    <h3>统一接入</h3>
-    <p>8 种 AI 协议统一接入，ModelScope 免费内置。</p>
-  </div>
-  <div class="api-card">
-    <svg viewBox="0 0 260 152" fill="none"><rect x="28" y="28" width="62" height="38" rx="9" stroke="currentColor" stroke-opacity=".35"/><rect x="28" y="88" width="62" height="38" rx="9" stroke="currentColor" stroke-opacity=".35"/><rect x="170" y="58" width="62" height="38" rx="9" stroke="#2997ff"/><path d="M90 47h34a14 14 0 0 1 14 14v8" stroke="currentColor" stroke-opacity=".3"/><path d="M90 107h34a14 14 0 0 0 14-14v-8" stroke="currentColor" stroke-opacity=".3"/><circle cx="138" cy="77" r="3.5" fill="#2997ff"/></svg>
-    <h3>节点编排</h3>
-    <p>拖拽节点自由连线，构建你的专属 AI 流水线。</p>
-  </div>
-  <div class="api-card">
-    <svg viewBox="0 0 260 152" fill="none"><circle cx="44" cy="76" r="14" stroke="currentColor" stroke-opacity=".35"/><circle cx="130" cy="76" r="14" stroke="currentColor" stroke-opacity=".35"/><circle cx="216" cy="76" r="14" stroke="#2997ff"/><path d="M58 76h58M144 76h58" stroke="currentColor" stroke-opacity=".3"/><path d="M104 71l9 5-9 5z" fill="currentColor" fill-opacity=".35"/><path d="M190 71l9 5-9 5z" fill="currentColor" fill-opacity=".35"/></svg>
-    <h3>流程自动化</h3>
-    <p>文生图 → 图生视频 → GPT 对话，一键全链路。</p>
-  </div>
-  <div class="api-card">
-    <svg viewBox="0 0 260 152" fill="none"><rect x="36" y="44" width="188" height="8" rx="4" stroke="currentColor" stroke-opacity=".35"/><rect x="36" y="100" width="188" height="8" rx="4" stroke="currentColor" stroke-opacity=".35"/><rect x="36" y="44" width="60" height="8" rx="4" fill="#2997ff" opacity=".6"/><rect x="36" y="100" width="134" height="8" rx="4" fill="#2997ff" opacity=".6"/><circle cx="96" cy="48" r="7" fill="#000" stroke="#2997ff" stroke-width="1.4"/><circle cx="170" cy="104" r="7" fill="#000" stroke="#2997ff" stroke-width="1.4"/></svg>
-    <h3>精细管控</h3>
-    <p>桌面端原生体验，无需 Python 环境，开箱即用。</p>
-  </div>
-</div>
-
-<!-- Model Routers -->
-<div class="section-header">
-  <p class="section-label">Workflow</p>
-  <h2>Node Routing · 智能优化</h2>
-  <p>智能路由自动选择最优模型，平衡速度、质量与成本。</p>
-</div>
-<div class="router-wrap">
-  <div class="router-stage">
-    <div class="route-map">
-      <div class="route-col route-tasks">
-        <div class="route-node">文生图</div>
-        <div class="route-node">图生视频</div>
-        <div class="route-node">对话 / 脚本</div>
-      </div>
-      <div class="route-wire route-wire-l"></div>
-      <div class="route-core">
-        <span class="route-core-title">NOVAI 智能路由</span>
-        <span class="route-core-sub">延迟 · 质量 · 成本</span>
-      </div>
-      <div class="route-wire route-wire-r"></div>
-      <div class="route-col route-models">
-        <div class="route-node">OpenAI</div>
-        <div class="route-node">Gemini</div>
-        <div class="route-node">火山引擎</div>
-      </div>
+  <section class="wrap section" id="projects">
+    <div class="eyebrow">02　/　动画展映</div>
+    <h2>三段光影实验</h2>
+    <p class="sub">以下动画均由本地程序渲染，用于展示导入素材，不能代表 AI 模型的生成效果。</p>
+    <div id="reels"></div>
+  </section>
+  <section class="wrap section" id="download" aria-labelledby="download-title">
+    <div class="eyebrow">03　/　客户端下载</div>
+    <h2 id="download-title">选择你的桌面系统</h2>
+    <p class="sub">客户端可免费下载。云端 AI 生成服务单独计费，使用前请查看<a href="https://novai.site/legal/refund">积分与退款政策</a>。</p>
+    <div class="platforms">
+      <article>
+        <div class="platform"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="4" width="26" height="19" rx="4"/><path d="M16 23v5m-6 0h12M8 18h16"/></svg><h3>macOS</h3></div>
+        <p>Apple 芯片 · ARM64</p>
+        <div data-package="mac"></div>
+      </article>
+      <article>
+        <div class="platform"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 6l24-3v26L4 26zM15 5v22M4 16h24"/></svg><h3>Windows</h3></div>
+        <p>Windows 10 / 11 · x64</p>
+        <div data-package="win"></div>
+      </article>
+      <article>
+        <div class="platform"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22" rx="4"/><path d="M9 12l4 4-4 4m8 0h6"/></svg><h3>Linux</h3></div>
+        <p>64 位 · x86-64</p>
+        <div data-package="linux"></div>
+        <div data-package="deb"></div>
+      </article>
     </div>
-    <p class="route-caption">按任务实时调度，无需手动切换模型</p>
-  </div>
-  <div class="router-cta">
-    <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener" class="btn btn-outline">View on GitHub &rarr;</a>
-  </div>
-</div>
-
-<!-- State-of-the-art Models -->
-<div class="models-header">
-  <div class="models-header-left">
-    <p class="section-label">AI 模型</p>
-    <h2>前沿 AI 模型</h2>
-  </div>
-  <div class="models-header-right">
-    <p>整合 OpenAI、Gemini、火山引擎等业界主流模型，统一 API 接入，一站调用。</p>
-    <div class="models-header-btns">
-      <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener" class="btn-models-primary">查看全部模型</a>
-      <a href="docs.html" class="btn-models-secondary">查看文档</a>
+    <div class="download-links">
+      <span id="release-status" role="status">正在查询正式版本…</span>
+      <a href="https://novai.site/docs">安装指南</a>
+      <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases" rel="noopener noreferrer" target="_blank">全部版本 ↗</a>
     </div>
-  </div>
-</div>
-<div class="model-cards">
-  <!-- Row 1 -->
-  <div class="model-card">
-    <div class="mc-media">
-      <span class="mc-icon" aria-hidden="true"><img src="assets/ext/stability.svg" alt=""></span>
-      <div class="mc-overlay">
-        <span class="mc-name">文生图</span>
-        <span class="mc-tagline">高保真文生图</span>
-      </div>
+  </section>
+  <section class="wrap section faq" id="faq">
+    <div>
+      <div class="eyebrow">04　/　使用说明</div>
+      <h2>常见问题</h2>
+      <button class="glass" data-contact>联系与投诉</button>
     </div>
-    <div class="mc-specs">
-      <div class="mc-spec-row"><span class="mc-spec-label">协议</span><span class="mc-spec-value">OpenAI · 火山引擎</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">模型</span><span class="mc-spec-value">SDXL · Flux · Seedream</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">分辨率</span><span class="mc-spec-value">1024 × 1024</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">费用</span><span class="mc-spec-value">免费</span></div>
+    <div>
+      <details open><summary>如何获取新版本？</summary><p>官网每小时检查正式发布的安装包，按平台更新下载链接。已安装的客户端会在启动后检查更新，按应用提示完成安装。</p></details>
+      <details><summary>能直接在网页上创作吗？</summary><p>这里提供录屏和界面演示。新建画布、上传素材和生成作品需要使用桌面客户端。</p></details>
+      <details><summary>画面是模型生成的吗？</summary><p>《极夜来信》《蚀光》《绯红》是本地渲染的原创动画。界面来自实际运行的画布前端，示例项目使用预先导入的素材，没有演示模型生成过程。</p></details>
+      <details><summary>可以使用哪些模型，如何计费？</summary><p>客户端按账号权限和当时上架的模型提供服务。生成任务按模型与规格消耗预付积分。购买前请核对价格、会员期限与可用模型。各类预计产出按全部积分分别换算，不能相加。</p></details>
+      <details><summary>积分扣费有疑问怎么办？</summary><p>生成任务先预扣积分，再按实际用量结算。任务退回的积分会记入账户余额。若要核对扣费或申请购买退款，请通过「联系与投诉」提供订单号或任务时间，说明遇到的问题。请勿发送完整兑换码或支付凭据。</p></details>
     </div>
+  </section>
+</main>
+<footer class="wrap">
+  <div class="footer-row">
+    <a href="#top" class="brand"><img src="./images/logo.svg" alt="">NOVAI</a>
+    <a href="#top">回到顶部 <i data-icon="arrowup"></i></a>
   </div>
-  <div class="model-card">
-    <div class="mc-media">
-      <span class="mc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><rect x="2.6" y="5.2" width="18.8" height="13.6" rx="2.6"/><path d="M10.4 9.6l4.8 2.4-4.8 2.4z" fill="currentColor" stroke="none"/></svg></span>
-      <div class="mc-overlay">
-        <span class="mc-name">图生视频</span>
-        <span class="mc-tagline">图生视频生成</span>
-      </div>
-    </div>
-    <div class="mc-specs">
-      <div class="mc-spec-row"><span class="mc-spec-label">协议</span><span class="mc-spec-value">RunningHub · 即梦</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">模型</span><span class="mc-spec-value">可灵 · Seedance · Wan</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">时长</span><span class="mc-spec-value">5s – 10s</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">费用</span><span class="mc-spec-value">按量付费</span></div>
-    </div>
-  </div>
-  <div class="model-card">
-    <div class="mc-media">
-      <span class="mc-icon" aria-hidden="true"><img src="assets/ext/openai.svg" alt=""></span>
-      <div class="mc-overlay">
-        <span class="mc-name">GPT 对话</span>
-        <span class="mc-tagline">多模态对话与推理</span>
-      </div>
-    </div>
-    <div class="mc-specs">
-      <div class="mc-spec-row"><span class="mc-spec-label">协议</span><span class="mc-spec-value">OpenAI · Gemini</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">模型</span><span class="mc-spec-value">GPT-4o · Gemini 2.5 Pro</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">上下文</span><span class="mc-spec-value">128K tokens</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">多模态</span><span class="mc-spec-value">图像 · 语音 · 视频</span></div>
-    </div>
-  </div>
-  <div class="model-card">
-    <div class="mc-media">
-      <span class="mc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><circle cx="5.4" cy="6.4" r="2.2"/><circle cx="5.4" cy="17.6" r="2.2"/><circle cx="18.6" cy="12" r="2.2"/><path d="M7.6 6.4h4.4a3.4 3.4 0 0 1 3.4 3.4v.7M7.6 17.6h4.4a3.4 3.4 0 0 0 3.4-3.4v-.7"/></svg></span>
-      <div class="mc-overlay">
-        <span class="mc-name">自动化工作流</span>
-        <span class="mc-tagline">可视化节点编排</span>
-      </div>
-    </div>
-    <div class="mc-specs">
-      <div class="mc-spec-row"><span class="mc-spec-label">节点</span><span class="mc-spec-value">200+</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">连线模式</span><span class="mc-spec-value">拖拽式可视化</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">自定义</span><span class="mc-spec-value">Python 脚本节点</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">分享</span><span class="mc-spec-value">一键导出工作流</span></div>
-    </div>
-  </div>
-  <!-- Row 2 -->
-  <div class="model-card">
-    <div class="mc-media">
-      <span class="mc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><rect x="3.2" y="3.6" width="17.6" height="16.8" rx="2.6"/><path d="M12 7.4v6.8m0 0L9.2 11.4M12 14.2l2.8-2.8"/></svg></span>
-      <div class="mc-overlay">
-        <span class="mc-name">ComfyUI 集成</span>
-        <span class="mc-tagline">导入 ComfyUI 工作流</span>
-      </div>
-    </div>
-    <div class="mc-specs">
-      <div class="mc-spec-row"><span class="mc-spec-label">协议</span><span class="mc-spec-value">ComfyUI</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">工作流</span><span class="mc-spec-value">JSON 导入导出</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">运行环境</span><span class="mc-spec-value">本地 · 无需服务器</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">费用</span><span class="mc-spec-value">免费</span></div>
-    </div>
-  </div>
-  <div class="model-card">
-    <div class="mc-media">
-      <span class="mc-icon" aria-hidden="true"><img src="assets/ext/alibaba.svg" alt=""></span>
-      <div class="mc-overlay">
-        <span class="mc-name">ModelScope</span>
-        <span class="mc-tagline">社区模型，零成本</span>
-      </div>
-    </div>
-    <div class="mc-specs">
-      <div class="mc-spec-row"><span class="mc-spec-label">协议</span><span class="mc-spec-value">ModelScope</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">模型</span><span class="mc-spec-value">全部社区模型</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">GPU</span><span class="mc-spec-value">免费云端算力</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">费用</span><span class="mc-spec-value">免费</span></div>
-    </div>
-  </div>
-  <div class="model-card">
-    <div class="mc-media">
-      <span class="mc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg"><path d="M13.4 2.6L5.6 13.6h5.1l-1 7.8 7.7-11h-5.1l1.1-7.8z"/></svg></span>
-      <div class="mc-overlay">
-        <span class="mc-name">火山引擎</span>
-        <span class="mc-tagline">豆包 AI，高吞吐</span>
-      </div>
-    </div>
-    <div class="mc-specs">
-      <div class="mc-spec-row"><span class="mc-spec-label">协议</span><span class="mc-spec-value">火山引擎</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">模型</span><span class="mc-spec-value">全部豆包系列</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">速度</span><span class="mc-spec-value">极速推理</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">费用</span><span class="mc-spec-value">按量付费</span></div>
-    </div>
-  </div>
-  <div class="model-card">
-    <div class="mc-media">
-      <span class="mc-icon" aria-hidden="true"><img src="assets/ext/google.svg" alt=""></span>
-      <div class="mc-overlay">
-        <span class="mc-name">Gemini</span>
-        <span class="mc-tagline">Google 前沿模型</span>
-      </div>
-    </div>
-    <div class="mc-specs">
-      <div class="mc-spec-row"><span class="mc-spec-label">协议</span><span class="mc-spec-value">Gemini</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">模型</span><span class="mc-spec-value">2.5 Pro · Imagen 3</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">多模态</span><span class="mc-spec-value">文本 · 图像 · 音频</span></div>
-      <div class="mc-spec-row"><span class="mc-spec-label">费用</span><span class="mc-spec-value">免费额度</span></div>
-    </div>
-  </div>
-</div>
-
-<!-- Enterprise -->
-<div class="section-header">
-  <h2>Built for Creators</h2>
-  <p>开箱即用的桌面端体验，无需 Python 环境。</p>
-</div>
-<div class="ent-grid" style="margin-bottom:80px">
-  <div class="ent-item">
-    <h3>开源免费</h3>
-    <p>代码完全开源，数据不外传。</p>
-  </div>
-  <div class="ent-item">
-    <h3>离线可用</h3>
-    <p>支持本地模型运行，无需网络。</p>
-  </div>
-  <div class="ent-item">
-    <h3>跨平台</h3>
-    <p>macOS / Windows 原生支持。</p>
-  </div>
-  <div class="ent-item">
-    <h3>插件生态</h3>
-    <p>Photoshop 面板 + Chrome 扩展。</p>
-  </div>
-  <div class="ent-item">
-    <h3>200+ 节点</h3>
-    <p>超大画布流畅运行无压力。</p>
-  </div>
-  <div class="ent-item">
-    <h3>社区驱动</h3>
-    <p>GitHub 社区持续贡献新节点。</p>
-  </div>
-  <div class="ent-item">
-    <h3>实时协作</h3>
-    <p>分享工作流，一键复刻创作链路。</p>
-  </div>
-  <div class="ent-item">
-    <h3>持续更新</h3>
-    <p>每周迭代，快速跟进最新模型。</p>
-  </div>
-</div>
-
-<!-- CTA -->
-<div class="cta-section" id="download">
-  <h2>AI into Your Workflow</h2>
-  <p>免费下载，无需注册。代码开源，数据不外传。</p>
-  <p class="cta-hint" style="margin-top:8px;margin-bottom:16px">本地客户端功能全部免费；云端 AI 生成为可选增值服务，按积分计费，规则见 <a href="legal/refund.html">积分与退款政策</a>。</p>
-  <div class="btns">
-    <a href="https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/NOVAI-2.0.31-arm64.dmg" class="btn btn-white" data-platform="macos" data-mirror="modelscope">macOS 下载<span class="dl-ver" data-ver="macos" hidden></span></a>
-    <a href="https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/NOVAI-Electron-Setup-2.0.31.exe" class="btn btn-subtle" data-platform="windows" data-mirror="modelscope">Windows 下载<span class="dl-ver" data-ver="windows" hidden></span></a>
-    <a href="https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/NOVAI-2.0.31.AppImage" class="btn btn-subtle" data-platform="linux" data-mirror="modelscope">Linux 下载<span class="dl-ver" data-ver="linux" hidden></span></a>
-  </div>
-  <p class="cta-hint">macOS 安装包为 Apple Silicon（arm64）· 默认走国内加速线路 · 海外或其他渠道：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> · <a href="https://gitee.com/invaders/novai/releases" target="_blank" rel="noopener">Gitee</a> · <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a></p>
-</div>
-
-<footer>
-  <div class="finner">
-    <div class="fmeta">
-      <p>NOVAI 为开源项目，由个人开发者（Bllack）独立运营并维护。</p>
-      <p>本站为项目官方网站，托管于腾讯云新加坡节点（境外），未接入中国大陆 IP，不属于 ICP 备案范围。</p>
-      <p>联系与反馈：<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/issues" target="_blank" rel="noopener">GitHub Issues</a> · 邮箱 <a href="mailto:support@novai.club">support@novai.club</a></p>
-    </div>
-    <div class="frow">
-      <span>&copy; 2026 NOVAI</span>
-      <span class="fdot">·</span>
-      <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas" target="_blank" rel="noopener">GitHub</a>
-      <a href="https://gitee.com/invaders/novai" target="_blank" rel="noopener">Gitee</a>
-      <a href="https://modelscope.cn/models/bllack/NOVAI-releases" target="_blank" rel="noopener">ModelScope</a>
-      <a href="docs.html">帮助文档</a>
-      <span class="fdot">·</span>
-      <a href="legal/terms.html">用户协议</a>
-      <a href="legal/privacy.html">隐私政策</a>
-      <a href="legal/refund.html">积分与退款政策</a>
-    </div>
+  <div class="legal">
+    <div>© 2026 NOVAI · 个人运营</div>
+    <a href="https://novai.site/legal/terms">用户协议</a>
+    <a href="https://novai.site/legal/privacy">客户端隐私政策</a>
+    <a href="https://novai.site/legal/refund">积分与退款</a>
+    <a href="/pricing">价格</a>
+    <a href="/legal/acceptable-use">可接受使用政策</a>
+    <button data-doc="privacy">网站隐私说明</button>
+    <button data-doc="terms">网站使用条款</button>
+    <button data-contact>联系与投诉</button>
+    <a class="email" href="mailto:support@novai.site">support@novai.site</a>
   </div>
 </footer>
-
-<script>
-
-
-// 模型卡片水平滚动：鼠标滚轮 deltaY -> scrollLeft
-const modelCards = document.querySelector('.model-cards');
-if (modelCards) {
-  modelCards.addEventListener('wheel', (e) => {
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-    const canScroll = e.deltaY > 0
-      ? modelCards.scrollLeft + modelCards.clientWidth < modelCards.scrollWidth - 1
-      : modelCards.scrollLeft > 0;
-    if (!canScroll) return;
-    modelCards.scrollLeft += e.deltaY;
-    e.preventDefault();
-  }, { passive: false });
-}
-
-(function () {
-  "use strict";
-
-  var RELEASE_URL = "release.json";
-  var downloadSection = document.getElementById("download");
-  var started = false;
-
-  function assetFor(assets, patterns, blocked) {
-    for (var p = 0; p < patterns.length; p += 1) {
-      for (var i = 0; i < assets.length; i += 1) {
-        var name = String(assets[i] && assets[i].name || "");
-        if (!patterns[p].test(name)) continue;
-        if (blocked.some(function (re) { return re.test(name); })) continue;
-        return assets[i];
-      }
-    }
-    return null;
-  }
-
-  function resolve(releases) {
-    var result = { macos: null, windows: null, linux: null };
-    var macPatterns = [/^NOVAI-.*-(?:arm64|universal)\.dmg$/i, /\.dmg$/i, /^NOVAI-.*-mac\.zip$/i];
-    var winPatterns = [/^NOVAI-Electron-Setup-.*\.exe$/i, /\.exe$/i];
-    var linuxPatterns = [/\.AppImage$/i, /\.deb$/i];
-    var blocked = [/\.blockmap$/i, /\.yml$/i, /\.json$/i, /\.txt$/i];
-
-    releases.forEach(function (release) {
-      if (!release || release.draft || release.prerelease) return;
-      var assets = Array.isArray(release.assets) ? release.assets : [];
-      if (!assets.length) return;
-      if (!result.macos) {
-        var mac = assetFor(assets, macPatterns, blocked);
-        if (mac) result.macos = { asset: mac, version: release.tag_name };
-      }
-      if (!result.windows) {
-        var win = assetFor(assets, winPatterns, blocked);
-        if (win) result.windows = { asset: win, version: release.tag_name };
-      }
-      if (!result.linux) {
-        var linux = assetFor(assets, linuxPatterns, blocked);
-        if (linux) result.linux = { asset: linux, version: release.tag_name };
-      }
-    });
-    return result;
-  }
-
-  var PLATFORM_NAMES = { macos: "macOS", windows: "Windows", linux: "Linux" };
-
-  // 国内直链走 ModelScope（GitHub Releases 在境内经常几十 KB/s 甚至超时）
-  var MIRROR_BASE = "https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release/";
-  var MIRROR_FILES = {
-    macos: function (ver) { return "NOVAI-" + ver + "-arm64.dmg"; },
-    windows: function (ver) { return "NOVAI-Electron-Setup-" + ver + ".exe"; },
-    linux: function (ver) { return "NOVAI-" + ver + ".AppImage"; }
-  };
-  function mirrorUrl(platform, tag) {
-    var ver = String(tag || "").replace(/^v/i, "");
-    var build = MIRROR_FILES[platform];
-    if (!ver || !build) return "";
-    return MIRROR_BASE + build(ver);
-  }
-
-  function versionLabel(tag) {
-    return "v" + String(tag || "").replace(/^v/i, "");
-  }
-
-  function apply(result) {
-    Object.keys(result).forEach(function (platform) {
-      var item = result[platform];
-      var card = document.querySelector('[data-platform="' + platform + '"]');
-      if (!card || !item || !item.asset || !item.asset.browser_download_url) return;
-      var badge = card.querySelector('[data-ver="' + platform + '"]');
-      var mirrored = card.dataset.mirror === "modelscope" ? mirrorUrl(platform, item.version) : "";
-      card.href = mirrored || item.asset.browser_download_url;
-      card.setAttribute("aria-label", "下载 " + PLATFORM_NAMES[platform] + " 版 " + versionLabel(item.version));
-      if (badge) {
-        badge.textContent = versionLabel(item.version);
-        badge.hidden = false;
-      }
-    });
-  }
-
-  function loadReleaseData() {
-    return new Promise(function (resolveData) {
-      if (!window.Worker || !window.Blob || !window.URL) { resolveData(null); return; }
-      var url;
-      try { url = new URL(RELEASE_URL, document.baseURI).href; } catch (error) { resolveData(null); return; }
-
-      var workerSource = [
-        "self.onmessage = function (event) {",
-        "  fetch(event.data, { cache: \"no-store\", credentials: \"same-origin\" })",
-        "    .then(function (response) {",
-        "      if (!response.ok) throw new Error(\"HTTP \" + response.status);",
-        "      return response.json();",
-        "    })",
-        "    .then(function (data) { self.postMessage({ ok: true, data: data }); })",
-        "    .catch(function (error) { self.postMessage({ ok: false, error: String(error && error.message || error) }); });",
-        "};"
-      ].join("\n");
-
-      var objectUrl = null;
-      var worker = null;
-      var settled = false;
-      var timer = null;
-
-      function finish(value) {
-        if (settled) return;
-        settled = true;
-        if (timer) window.clearTimeout(timer);
-        if (worker) { try { worker.terminate(); } catch (error) {} }
-        if (objectUrl) { try { URL.revokeObjectURL(objectUrl); } catch (error) {} }
-        resolveData(value);
-      }
-
-      try {
-        objectUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
-        worker = new Worker(objectUrl);
-      } catch (error) {
-        finish(null);
-        return;
-      }
-
-      timer = window.setTimeout(function () { finish(null); }, 3000);
-      worker.onmessage = function (event) {
-        var payload = event.data || {};
-        finish(payload.ok && Array.isArray(payload.data) ? payload.data : null);
-      };
-      worker.onerror = function () { finish(null); };
-      try { worker.postMessage(url); } catch (error) { finish(null); }
-    });
-  }
-
-  function load() {
-    if (started) return;
-    started = true;
-    loadReleaseData().then(function (data) {
-      if (!Array.isArray(data) || !data.length) return;
-      apply(resolve(data));
-    }).catch(function () {});
-  }
-
-  if (downloadSection) {
-    if ("IntersectionObserver" in window) {
-      var observer = new IntersectionObserver(function (entries) {
-        if (entries.some(function (entry) { return entry.isIntersecting; })) {
-          observer.disconnect();
-          load();
-        }
-      }, { rootMargin: "320px 0px" });
-      observer.observe(downloadSection);
-    } else {
-      load();
-    }
-  }
-})();
-</script>
-
+<dialog id="viewer" aria-label="作品与界面"><button class="close" aria-label="关闭"><i data-icon="close"></i></button><div class="content"></div></dialog>
+<dialog id="contact" aria-labelledby="ct">
+  <button class="close" aria-label="关闭"><i data-icon="close"></i></button>
+  <h2 id="ct">联系与投诉</h2>
+  <p>NOVAI 由个人运营。使用问题、侵权投诉或隐私请求均可发至</p>
+  <a class="email" href="mailto:support@novai.site">support@novai.site</a>
+  <p>请附相关页面链接或作品名称，并简述问题。请勿发送密码、验证码、完整证件或支付凭据。</p>
+  <button class="glass" data-copy>复制邮箱</button>
+  <p class="copy-result" role="status"></p>
+</dialog>
+<dialog id="privacy" class="notice" aria-labelledby="privacy-title">
+  <button class="close" aria-label="关闭"><i data-icon="close"></i></button>
+  <h2 id="privacy-title">网站隐私说明</h2>
+  <p>本说明适用于 NOVAI 官网的浏览、样片播放及安装包下载。</p>
+  <h3>浏览与下载</h3>
+  <p>官网源站位于新加坡，通过 Cloudflare 提供访问服务。访问时，网络服务商和源站会处理 IP 地址、请求路径及浏览器信息。服务器可能记录访问时间、响应状态等信息，用于提供文件、排查故障和保障访问安全。点击下载后，浏览器会连接 GitHub 或 ModelScope 获取文件，相关请求按下载服务商的隐私政策处理。</p>
+  <h3>页面交互</h3>
+  <p>浏览官网无需注册或登录。样片播放、版本切换和调色对比在浏览器内完成，无需上传素材。官网页面不投放第三方广告。</p>
+  <h3>联系与隐私请求</h3>
+  <p>NOVAI 由个人运营。如需查询、更正或删除与您有关的信息，请发邮件至 <a class="email" href="mailto:support@novai.site">support@novai.site</a>。请说明涉及的页面、时间和请求内容，方便核实处理。来信地址与正文用于处理和回复请求。</p>
+  <h3>客户端服务</h3>
+  <p>账号、创作素材和生成任务的处理方式请查阅客户端的《隐私政策》。</p>
+</dialog>
+<dialog id="terms" class="notice" aria-labelledby="terms-title">
+  <button class="close" aria-label="关闭"><i data-icon="close"></i></button>
+  <h2 id="terms-title">网站使用条款</h2>
+  <h3>展示范围</h3>
+  <p>本网站提供 NOVAI 桌面客户端的介绍、操作演示和下载链接。官网不提供在线创作、账号注册或付费服务。客户端功能以实际发布版本和账号权限为准。</p>
+  <h3>样片与素材</h3>
+  <p>页面中的录屏使用示例项目。原创样片由本地渲染制作，不能据此推断特定模型的生成效果。浏览本网站不代表获得将素材用于商业宣传或再分发的授权。</p>
+  <h3>下载安装</h3>
+  <p>请按操作系统选择正式发布的安装包。客户端及其云端服务适用客户端内的《服务条款》和《隐私政策》。反馈侵权或下载问题，请使用本页底部的「联系与投诉」。</p>
+</dialog>
 </body>
 </html>
