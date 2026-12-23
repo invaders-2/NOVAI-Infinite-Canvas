@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片与视频，用节点串联工作流；画布助手一句话就能自己规划并动手。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.37" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.38" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://novai.site/docs">帮助文档</a> · <a href="#最近更新">更新日志</a></p>
 
@@ -320,6 +320,12 @@ python3 tools/bump_version.py 2.0.08 --write  # 真正落盘：VERSION / desktop
 ---
 
 ## 最近更新
+
+### v2.0.38 · 2026-12-23
+
+- **品牌升级 Shotpad**：全新桌面图标、官方横版矢量字标与深浅色 V6 无限画布加载动效，老用户数据、登录态与旧链接自动兼容。
+- **画布与剪辑体验**：剪辑时间线放大改为 1280×800 弹窗（与调色/改图/拆分一致，小窗口防重叠）；画布左上角 Logo 支持点击直接返回画布列表；修复返回画布列表闪旧画面的问题。
+- **拆分图层与视频重生成**：拆分图层可识别彩色文字，图片层支持一键「转成文字」；视频仅改比例/时长自动沿用上一版种子；节点工具栏悬停更丝滑，「再来一张/一条」增加两步确认防误触。
 
 ### v2.0.37 · 2026-12-21
 

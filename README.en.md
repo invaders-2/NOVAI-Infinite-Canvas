@@ -9,7 +9,7 @@
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent do the work.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.37" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.38" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://novai.site/docs">Docs</a> · <a href="#recent-updates">Changelog</a></p>
 
@@ -240,6 +240,12 @@ The Electron client updates in this order: GitHub Releases (primary) → ModelSc
 ---
 
 ## Recent Updates
+
+### v2.0.38 · December 23, 2026
+
+- **Shotpad brand upgrade** — new desktop icon, official vector wordmark, and light/dark V6 infinite-canvas loading animation; existing local data, login sessions, and legacy links stay compatible.
+- **Canvas & timeline polish** — expanded timeline editor now opens in the unified 1280×800 dialog with safe-area padding; clicking the top-left canvas logo returns directly to the canvas list without flashing the legacy view.
+- **Layer split & video regen** — colored text layers are recognized during split and image layers can be converted to editable text in one click; changing only aspect ratio or duration keeps the previous video seed; smoother toolbar hover and two-step confirmation for re-runs.
 
 ### v2.0.37 · December 21, 2026
 
