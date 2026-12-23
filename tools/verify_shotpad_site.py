@@ -37,7 +37,6 @@ ROOT = HERE.parent
 CORE_PAGES = [
     "index.html",
     "docs.html",
-    "community.html",
     "pricing.html",
     "legal/terms.html",
     "legal/privacy.html",
@@ -47,7 +46,6 @@ CORE_PAGES = [
 CLEAN_PAGES = [
     "index.html",
     "docs.html",
-    "community.html",
     "pricing.html",
     "legal/refund.html",
     "legal/privacy.html",
@@ -60,7 +58,6 @@ CORE_ROUTES = [
     "/legal/privacy",
     "/legal/refund",
     "/legal/acceptable-use",
-    "/community",
 ]
 
 # 法务允许：如果确实保留了指向旧开源仓库下载地址的 GitHub 外链，可单列白名单。
