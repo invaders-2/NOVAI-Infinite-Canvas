@@ -79,10 +79,10 @@ async def upload_media(client: httpx.AsyncClient, base_url: str, api_key: str, a
 
 
 async def create_custom_voice(client: httpx.AsyncClient, base_url: str, api_key: str,
-                              audio_media_id: int, name: str = "NOVAI Voice", auth_mode: str = "api-key") -> str:
+                              audio_media_id: int, name: str = "Shotpad Voice", auth_mode: str = "api-key") -> str:
     response = await client.post(base_url.rstrip("/") + "/openapi/v2/video/tts_speaker",
                                  headers=_headers(api_key, auth_mode, json_body=True),
-                                 json={"name": str(name or "NOVAI Voice")[:80], "audio_media_id": int(audio_media_id)})
+                                 json={"name": str(name or "Shotpad Voice")[:80], "audio_media_id": int(audio_media_id)})
     speaker_id = str(_resp(_payload(response)).get("speaker_id") or "").strip()
     if not speaker_id:
         raise PixverseError("生成服务未返回自定义声音 speaker_id")

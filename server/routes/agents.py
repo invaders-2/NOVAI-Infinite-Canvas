@@ -88,7 +88,7 @@ def _sse(event: str, data: Dict[str, Any]) -> str:
 
 
 def _capability_backend() -> str:
-    """NOVAI_CAPABILITY_BACKEND=openclaw|local，默认 openclaw；local 才走原 NOVAI 循环。"""
+    """NOVAI_CAPABILITY_BACKEND=openclaw|local，默认 openclaw；local 才走原 Shotpad 循环。"""
     return openclaw_capability.backend_name()
 
 
@@ -799,7 +799,7 @@ async def skills_import_zip(file: UploadFile = File(...), overwrite: str = Form(
     """上传 .zip 技能包安装（画布助手里「安装技能包」用）。
 
     包里每一份 SKILL.md（最多 3 层目录、最多 20 个）各装成一个技能；它旁边 references/ 下的 .md 内联成附录
-    （NOVAI 技能只有一段正文，和 RedSkill 安装同一套处理）。完整包文件另存到 skills_dir/<技能id>/，
+    （Shotpad 技能只有一段正文，和 RedSkill 安装同一套处理）。完整包文件另存到 skills_dir/<技能id>/，
     安装时不执行任何脚本；之后助手要跑包内脚本走 run_skill_script，每次都先出确认卡等用户点执行。
     解压安全校验（绝对路径 / .. / 符号链接 / 解压后超过 20MB）复用 redskill_install。
     已有同名技能且没带 overwrite 时不覆盖，放进 conflicts 让前端问用户。"""
@@ -964,7 +964,7 @@ async def agent_run_start(agent_id: str,
                                 detail="请至少上传一个输入文件（表格 / 图片 / 视频），"
                                        "或提供网址、报告链接、视频链接、能力参数")
     backend = _capability_backend()
-    # OpenClaw 后端不需要 NOVAI 侧的对话模型；local 后端才解析（挑不出会 400，不静默兜底）
+    # OpenClaw 后端不需要 Shotpad 侧的对话模型；local 后端才解析（挑不出会 400，不静默兜底）
     chat = _resolve_chat(payload) if backend == "local" else {"provider": "openclaw", "model": ""}
 
     contents = []

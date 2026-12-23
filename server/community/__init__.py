@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI 社区（局域网版）：发布包 / 版本化存储 / 节点传输。
+"""Shotpad 社区（局域网版）：发布包 / 版本化存储 / 节点传输。
 
 模块分工：
     store.py      数据落盘（items.json / me.json / profile.json / packages / cache），全部原子写

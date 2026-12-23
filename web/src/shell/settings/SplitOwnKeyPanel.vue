@@ -51,7 +51,7 @@ const keyHint = computed(() => {
     return `已保存 ${info.keyPreview || 'sk-…'}；换 Key（或改地址 / 模型）时重新输入一次完整 Key。`;
 });
 const statusDesc = computed(() => {
-    if (!info.configured) return '填好 Key 后，拆分图层用你自己的 Key 计费（生成服务或你的中转站），不再扣 NOVAI 积分。';
+    if (!info.configured) return '填好 Key 后，拆分图层用你自己的 Key 计费（生成服务或你的中转站），不再扣 Shotpad 积分。';
     const at = fmtTime(info.updatedAt);
     return [at ? `最近更新 ${at}` : '', info.reason].filter(Boolean).join(' · ');
 });
@@ -229,7 +229,7 @@ onBeforeUnmount(() => clearTimeout(clearTimer));
                     <span v-for="m in probe.models" :key="m" class="m" :class="{ hit: m === splitModelName }">{{ m }}</span>
                 </div>
             </div>
-            <p class="sok-foot">只用于拆分图层：原生分层 / 手动擦字 / 文字识别 / 单层重抠；不进生成链路，也不产生 NOVAI 积分扣费。</p>
+            <p class="sok-foot">只用于拆分图层：原生分层 / 手动擦字 / 文字识别 / 单层重抠；不进生成链路，也不产生 Shotpad 积分扣费。</p>
         </SetCard>
     </div>
 </template>

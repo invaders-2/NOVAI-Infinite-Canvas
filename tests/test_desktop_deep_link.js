@@ -39,11 +39,16 @@ ok(deepLink.parseDeepLink('novai://user/' + TOKEN) === null, '非 share 主机�
 ok(deepLink.parseDeepLink('https://example.com/share/' + TOKEN) === null, '其它协议拒绝');
 ok(deepLink.parseDeepLink('') === null && deepLink.parseDeepLink(null) === null && deepLink.parseDeepLink(42) === null, '空/非字符串不抛');
 ok(deepLink.parseDeepLink('novai://share/' + TOKEN + '/extra') !== null, '多余尾段按首段 token 处理（不崩）');
+ok(deepLink.parseDeepLink('shotpad://share/' + TOKEN).token === TOKEN, '新协议 shotpad://share 解析出 token');
+ok(deepLink.parseDeepLink('SHOTPAD://share/' + TOKEN.toUpperCase()).token === TOKEN, 'shotpad scheme 大小写归一');
+ok(deepLink.parseDeepLink('shotpad://collab/ABCDEF2345').code === 'ABCDEF2345', 'shotpad://collab 邀请码识别');
+ok(deepLink.parseDeepLink('shotpad://share/' + TOKEN.slice(0, 31)) === null, 'shotpad 非法 token 拒绝');
 
 console.log('[2] argv 里挑链接');
 ok(deepLink.findDeepLinkArg(['/Applications/NOVAI.app/Contents/MacOS/NOVAI', 'novai://share/' + TOKEN]) === 'novai://share/' + TOKEN, '从 second-instance argv 找到链接');
 ok(deepLink.findDeepLinkArg(['--flag', 'novai://share/bad', 'novai://share/' + TOKEN]) === 'novai://share/' + TOKEN, '跳过非法链接继续找');
 ok(deepLink.findDeepLinkArg(['--foo', 'bar']) === '', '没有链接返回空串');
+ok(deepLink.findDeepLinkArg(['x', 'shotpad://share/' + TOKEN]) === 'shotpad://share/' + TOKEN, 'argv 里识别 shotpad:// 链接');
 ok(deepLink.findDeepLinkArg(null) === '', 'argv 非数组不抛');
 
 console.log('[3] 主进程状态机（模拟 open-url / second-instance）');
@@ -77,7 +82,8 @@ for (const token of [
     "app.on('open-url'",
     "app.on('second-instance'",
     'findDeepLinkArg(process.argv)',
-    "setAsDefaultProtocolClient('novai')",
+    'deepLink.PROTOCOLS',
+    'setAsDefaultProtocolClient(scheme)',
     "ipcMain.handle('novai:deep-link-take'",
     'createDeepLinkController',
     'flushDeepLink(',
@@ -91,7 +97,8 @@ ok(preload.indexOf("ipcRenderer.on('novai:deep-link'") >= 0, 'preload 监听主�
 ok(preload.indexOf('onShareOpen') >= 0 && preload.indexOf('takePending') >= 0, 'onShareOpen + takePending 都有');
 ok(preload.indexOf("forwardSourceEvent('novai:deep-link'") >= 0, 'deep link 也广播给 iframe');
 const pkg = JSON.parse(readText('desktop/package.json'));
-ok(JSON.stringify(pkg.build.protocols || []).indexOf('"novai"') >= 0, 'electron-builder 声明 novai 协议');
+ok(JSON.stringify(pkg.build.protocols || []).indexOf('"novai"') >= 0, 'electron-builder 声明 novai 协议（老链接兼容）');
+ok(JSON.stringify(pkg.build.protocols || []).indexOf('"shotpad"') >= 0, 'electron-builder 声明 shotpad 协议');
 ok((pkg.build.files || []).indexOf('deep-link.js') >= 0, 'deep-link.js 打进 app');
 const web = readText('web/src/lib/deepLink.js');
 ok(web.indexOf('__NOVAI_OPEN_CLOUD_SHARE__') >= 0, 'web 端优先走分享客户端钩子');

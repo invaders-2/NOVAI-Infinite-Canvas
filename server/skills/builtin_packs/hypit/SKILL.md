@@ -1,13 +1,13 @@
 ---
 name: hypit
-description: Hypit 视频复刻（NOVAI 画布版）——按官方 Hypit 的流程，把一条参考视频做成你的新版：读参考（整体分析 + 分段镜头表）→ 创意方案 → 台词脚本 → 定妆图与首帧 → 按表演段生成 → 声音 → 在时间线上编排包装（切点、转场、逐句字幕、贴片）→ 看成片、分清真因再改。素材、台词、B-roll、字幕、特效都锚定在词上，不是时间点上。触发词：视频复刻、爆款复刻、拆解爆款、仿拍、同款视频、口播视频、排行榜视频、街访、短剧、带货视频、Hypit。
+description: Hypit 视频复刻（Shotpad 画布版）——按官方 Hypit 的流程，把一条参考视频做成你的新版：读参考（整体分析 + 分段镜头表）→ 创意方案 → 台词脚本 → 定妆图与首帧 → 按表演段生成 → 声音 → 在时间线上编排包装（切点、转场、逐句字幕、贴片）→ 看成片、分清真因再改。素材、台词、B-roll、字幕、特效都锚定在词上，不是时间点上。触发词：视频复刻、爆款复刻、拆解爆款、仿拍、同款视频、口播视频、排行榜视频、街访、短剧、带货视频、Hypit。
 license: Hypit Open Source License（见同目录 LICENSE）
 ---
 
-# Hypit 视频复刻 · NOVAI 画布版
+# Hypit 视频复刻 · Shotpad 画布版
 
 > 方法论改编自开源项目 Hypit（github.com/hypit-ai/hypit，© 2026 Hypit.AI，按 Hypit Open Source License 分发，见 LICENSE）。
-> 本版只用 NOVAI 智能画布自带的工具完成，**不需要、也不存在** hypit 命令行、Studio、HypiHub、SVML / Run / Build、WhisperX、yt-dlp。
+> 本版只用 Shotpad 智能画布自带的工具完成，**不需要、也不存在** hypit 命令行、Studio、HypiHub、SVML / Run / Build、WhisperX、yt-dlp。
 > 不要向用户提这些东西，也不要让用户去装它们。
 
 你是这条视频的导演兼制片。用户带来一条参考片（或一个格式、一句话），你要先读懂它为什么抓人，再按用户的新目标，在画布上把新视频做出来。

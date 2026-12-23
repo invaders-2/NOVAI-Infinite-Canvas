@@ -2,7 +2,7 @@
  * 剪辑时间线「导出成片到画布」的无界面版本：画布助手建好时间线后由 agent/autorun 调用，
  * 和时间线编辑器里的「导出到画布」同一套渲染：
  *   · 用到画中画 / 变换 / 关键帧 / 擦除推入放大转场 / 调色 / 自动压低 → 浏览器逐帧合成 MP4（后端 ffmpeg 做不了这些）
- *   · 否则 NOVAI 后端 ffmpeg；都不行就浏览器录制 WebM
+ *   · 否则 Shotpad 后端 ffmpeg；都不行就浏览器录制 WebM
  */
 import { novaiTimelineAvailable, renderTimelineNovai } from "../react-canvas/timelineExportBackend";
 import { addFiles } from "./actions";

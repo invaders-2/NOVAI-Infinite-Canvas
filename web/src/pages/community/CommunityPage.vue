@@ -50,11 +50,11 @@ const emptyTitle = computed(() => {
 });
 const emptyHint = computed(() => {
     if (filtering.value) return '换个关键词试试，或者自己发布一个作品';
-    if (cloudMode.value) return '发布作品，审核通过后所有 NOVAI 用户都能看到并克隆';
+    if (cloudMode.value) return '发布作品，审核通过后所有 Shotpad 用户都能看到并克隆';
     if (nodesOnlyEmpty.value) {
         return offlineNodes.value.length
-            ? '让对方在「系统设置 → 隐私与安全性 → 本地网络」里允许 NOVAI，确认两边都是最新版本，再点「重新发现」'
-            : '对方的 NOVAI 版本可能太旧，升级到同一版本后重新打开社区就能看到作品';
+            ? '让对方在「系统设置 → 隐私与安全性 → 本地网络」里允许 Shotpad，确认两边都是最新版本，再点「重新发现」'
+            : '对方的 Shotpad 版本可能太旧，升级到同一版本后重新打开社区就能看到作品';
     }
     if (creators.value > 1) return '同一网络里有人在线，作品发布后这里就能看到';
     return '把画布、技能或提示词发布出来，同一网络里的同事就能看到并克隆';
@@ -238,9 +238,9 @@ onBeforeUnmount(() => {
             <section v-if="!cloudMode" class="cm-login">
                 <span class="tx">
                     <span class="ic"><NvIcon name="cloud" /></span>
-                    <span class="cp"><b>登录 NOVAI 账号，加入全站社区</b><small>作品先审核再公开，所有 NOVAI 用户都能看到；不登录仍可用局域网社区。</small></span>
+                    <span class="cp"><b>登录 Shotpad 账号，加入全站社区</b><small>作品先审核再公开，所有 Shotpad 用户都能看到；不登录仍可用局域网社区。</small></span>
                 </span>
-                <button type="button" class="nv-btn sm primary" @click="openCloudLogin()">登录 NOVAI</button>
+                <button type="button" class="nv-btn sm primary" @click="openCloudLogin()">登录 Shotpad</button>
             </section>
 
             <!-- 本周精选轮播 -->
@@ -252,8 +252,8 @@ onBeforeUnmount(() => {
                         <span class="t">
                             <span class="k">{{ meta(it).label }}</span>
                             <b>{{ it.title }}</b>
-                            <small>{{ it.desc || '来自 ' + ((it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户')) }}</small>
-                            <span class="au"><span class="av">{{ aText(it) }}</span>{{ (it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}<span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((it.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((it.stats || {}).clones) }}</span></span></span>
+                            <small>{{ it.desc || '来自 ' + ((it.author || {}).nickname || (cloudMode ? 'Shotpad 用户' : '局域网用户')) }}</small>
+                            <span class="au"><span class="av">{{ aText(it) }}</span>{{ (it.author || {}).nickname || (cloudMode ? 'Shotpad 用户' : '局域网用户') }}<span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((it.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((it.stats || {}).clones) }}</span></span></span>
                         </span>
                         <button type="button" class="cfb" @click="cloneItem(it, $event)"><NvIcon name="copy" />克隆</button>
                     </div>
@@ -284,10 +284,10 @@ onBeforeUnmount(() => {
             </div>
             <div v-else-if="needLogin" class="cm-empty">
                 <b>登录状态已过期</b>
-                <span>重新登录 NOVAI 账号后就能继续浏览云端社区</span>
+                <span>重新登录 Shotpad 账号后就能继续浏览云端社区</span>
                 <button type="button" class="nv-btn primary sm" @click="openCloudLogin()">重新登录</button>
             </div>
-            <div v-else-if="failed" class="cm-empty"><b>{{ failed }}</b><span>请确认 NOVAI 服务正在运行</span><button type="button" class="nv-btn sm" @click="load">重试</button></div>
+            <div v-else-if="failed" class="cm-empty"><b>{{ failed }}</b><span>请确认 Shotpad 服务正在运行</span><button type="button" class="nv-btn sm" @click="load">重试</button></div>
             <div v-else-if="isEmpty" class="cm-empty">
                 <b>{{ emptyTitle }}</b>
                 <span>{{ emptyHint }}</span>
@@ -311,7 +311,7 @@ onBeforeUnmount(() => {
                             </span>
                             <b>{{ it.title }}</b>
                             <span class="meta">
-                                <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}</span>
+                                <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'Shotpad 用户' : '局域网用户') }}</span>
                                 <span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((it.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((it.stats || {}).clones) }}</span></span>
                             </span>
                         </button>
@@ -332,7 +332,7 @@ onBeforeUnmount(() => {
                                 <b>{{ it.title }}</b>
                                 <small>{{ it.desc || '点开看技能说明' }}</small>
                                 <span class="sku">
-                                    <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}</span>
+                                    <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'Shotpad 用户' : '局域网用户') }}</span>
                                     <span class="cl"><NvIcon name="copy" />克隆 <em class="mono">{{ fmtCount((it.stats || {}).clones) }}</em></span>
                                 </span>
                             </span>
@@ -354,7 +354,7 @@ onBeforeUnmount(() => {
                                 <b>{{ it.title }}</b>
                                 <p>{{ it.desc || '点开看完整提示词' }}</p>
                                 <span class="pf">
-                                    <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}</span>
+                                    <span class="au"><span class="av"><img v-if="aImg(it)" :src="aImg(it)" alt="" @error="avatarError(it)" /><template v-else>{{ aText(it) }}</template></span>{{ (it.author || {}).nickname || (cloudMode ? 'Shotpad 用户' : '局域网用户') }}</span>
                                     <span class="cl"><NvIcon name="copy" />克隆 <em class="mono">{{ fmtCount((it.stats || {}).clones) }}</em></span>
                                 </span>
                             </span>

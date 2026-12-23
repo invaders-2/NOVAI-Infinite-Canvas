@@ -63,14 +63,14 @@ check('图片：第一项是「图片」，png 排首位', () => {
 });
 
 check('压缩包：zip 文件名第一项是「压缩包」，扩展名含 zip', () => {
-    const filters = saveDialogFilters('NOVAI-20261208-150000.zip', 'application/zip');
+    const filters = saveDialogFilters('Shotpad-20261208-150000.zip', 'application/zip');
     assert.strictEqual(filters[0].name, '压缩包');
     assert.ok(filters[0].extensions.indexOf('zip') >= 0);
     assert.deepStrictEqual(filters[1], ALL_FILES);
 });
 
 check('文档：md 文件名第一项是「文档」，text/markdown 也认', () => {
-    const filters = saveDialogFilters('NOVAI-notes.md', 'text/markdown');
+    const filters = saveDialogFilters('Shotpad-notes.md', 'text/markdown');
     assert.strictEqual(filters[0].name, '文档');
     assert.ok(filters[0].extensions.indexOf('md') >= 0);
     assert.strictEqual(saveDialogFilters('a.txt', 'text/plain')[0].name, '文档');
@@ -164,8 +164,8 @@ check('超长中文名截断到 120 字符并保住扩展名', () => {
 });
 
 check('空名字回退默认名', () => {
-    assert.strictEqual(sanitizeDownloadFilename(''), 'NOVAI-download');
-    assert.strictEqual(sanitizeDownloadFilename('   '), 'NOVAI-download');
+    assert.strictEqual(sanitizeDownloadFilename(''), 'Shotpad-download');
+    assert.strictEqual(sanitizeDownloadFilename('   '), 'Shotpad-download');
     assert.strictEqual(sanitizeDownloadFilename(null, 'fallback.png'), 'fallback.png');
 });
 

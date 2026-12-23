@@ -564,7 +564,7 @@ function start(argv) {
         }
         try { app.setPath('sessionData', runtimeDataDir); } catch (_) {}
     }
-    try { app.setName('NOVAI 更新'); } catch (_) {}
+    try { app.setName('Shotpad 更新'); } catch (_) {}
     if (!app.requestSingleInstanceLock()) {
         try { console.log('[boot] 已有更新窗口在运行，本实例退出'); } catch (_) {}
         app.quit();

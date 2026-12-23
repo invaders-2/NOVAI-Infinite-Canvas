@@ -7,7 +7,7 @@
     -> {"code": 0, "success": true, "data": {"zip_url", "sha256", "identifier", "version", ...}}
 
 用户只要说一个技能名（redskill:<id> 或裸标识符）就能安装，不再让用户自己找 install.md。
-技能正文里常见「读取 references/xxx.md」，而 NOVAI 技能只有一段 markdown 正文，
+技能正文里常见「读取 references/xxx.md」，而 Shotpad 技能只有一段 markdown 正文，
 所以把 references/ 下的 .md 内联追加成附录。
 
 安全口径：

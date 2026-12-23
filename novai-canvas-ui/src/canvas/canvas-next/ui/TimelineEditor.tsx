@@ -28,7 +28,7 @@
  *     算完先落成「建议」轨上的卡片（在画面轨上方），点 ✓ 才真的改、点 ✕ 只丢掉这条建议；两种都能 ⌘Z 回退
  *   · 画布助手改片也一样（后端 edit_timeline）：助手只把「应用后的片段」写成 kind=agent 的建议（不动 node.clips），
  *     同一张卡上点 ✓ 才整份替换、点 ✕ 不动；卡片区间取这次 ops 涉及的最早 / 最晚时间
- *   · 导出：MP4（NOVAI 后端 ffmpeg 渲染，或桌面版媒体服务）/ WebM（浏览器录制），或直接作为新视频节点放回画布
+ *   · 导出：MP4（Shotpad 后端 ffmpeg 渲染，或桌面版媒体服务）/ WebM（浏览器录制），或直接作为新视频节点放回画布
  *   · 布局：顶栏（添加素材 / AI 剪辑 / 画幅清晰度 / 导出）→ 左预览 + 右属性面板（选中片段的重拍、声音、转场、画面、调色；
  *     没选中时是使用说明和快捷键）→ 工具条 → 轨道。视频自带的声音单独显示在「原声」轨（跟着画面片段走）
  * 数据存在 node.clips（旧版 TimelineClip + 可选字段），画幅在 node.ratio，清晰度 / 字幕样式 / 吸附 / 轨道显隐在 node.data，
@@ -70,7 +70,7 @@ const LAB = 116; // 轨道标签宽度（px）：轨型图标 + 显隐按钮 + �
 const MEDIA_LABEL: Record<ClipMedia, string> = { video: "视频", audio: "音频", image: "图片" };
 const SHORT: Record<string, number> = { "720p": 720, "1080p": 1080, "2K": 1440, "4K": 2160 };
 /** 与 main.py 的 _FFMPEG_MISSING_MESSAGE 同一句：/api/timeline/render 缺 ffmpeg 时回 503 + detail.code=FFMPEG_MISSING */
-const FFMPEG_MISSING_MESSAGE = "这台机器上没找到可用的 ffmpeg，暂时没法在本地合成 MP4。可以先用浏览器录制导出 WebM，或装好 ffmpeg 后重启 NOVAI。";
+const FFMPEG_MISSING_MESSAGE = "这台机器上没找到可用的 ffmpeg，暂时没法在本地合成 MP4。可以先用浏览器录制导出 WebM，或装好 ffmpeg 后重启 Shotpad。";
 /** 桥接层只把 message 带上来（拿不到 status），所以按 code 或原文案认「本机没 ffmpeg」 */
 const isFfmpegMissing = (err: unknown) => {
   const msg = err instanceof Error ? err.message : String(err || "");
@@ -922,7 +922,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
     { k: "overlay", icon: "layers", label: "画中画", d: "从播放头处叠在主画面上，可拖动缩放" },
     { k: "audio", icon: "audio", label: "音频", d: "配乐、配音放到音频轨" },
   ];
-  /** 选素材：列出画布上能用的节点（统一 NOVAI 菜单样式：图标块 + 标题 + 说明） */
+  /** 选素材：列出画布上能用的节点（统一 Shotpad 菜单样式：图标块 + 标题 + 说明） */
   const addMenu = (e: React.MouseEvent | { currentTarget: Element }, kind: ClipMedia | "overlay") => {
     const overlay = kind === "overlay";
     const list = sources.filter((s) => (overlay ? s.kind === "video" || s.kind === "image" : s.kind === kind));
@@ -1177,7 +1177,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
   const visualCount = visible.filter((c) => c.type !== "subtitle").length;
   const mp4Available = novaiTimelineAvailable() || backendExportAvailable();
 
-  /** NOVAI：后端渲染 MP4，返回成片地址 */
+  /** Shotpad：后端渲染 MP4，返回成片地址 */
   const renderMp4 = async (label: string, size = out) => {
     const plan = renderPlan(visible);
     setBusy(label + "…");
@@ -1273,7 +1273,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
     setBusy("打包剪辑工程…");
     try {
       const zipName = novaiName("zip"); const folder = zipName.replace(/\.zip$/, "");
-      const blob = await exportProjectZip(visible, { name: node.text || "NOVAI 剪辑", folder, ...out, fit, resolve: (u) => resolveMediaUrl(store.backend, u), onProgress: (f, step) => setBusy(`${step} ${Math.round(f * 100)}%`) });
+      const blob = await exportProjectZip(visible, { name: node.text || "Shotpad 剪辑", folder, ...out, fit, resolve: (u) => resolveMediaUrl(store.backend, u), onProgress: (f, step) => setBusy(`${step} ${Math.round(f * 100)}%`) });
       downloadTimelineBlob(blob, zipName);
       store.toast("剪辑工程已导出：解压后用 Premiere / 达芬奇 / Final Cut 打开，详见包里的「说明.txt」", 7000);
     } catch (err) { store.toast("导出工程失败：" + (err instanceof Error ? err.message : "未知错误"), 6000); }

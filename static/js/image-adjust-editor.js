@@ -1,5 +1,5 @@
 /* ════════════════════════════════════════════════════════════════
- * NOVAI 图片节点 · 专业调色面板（imageEditModal 的 adjust 模式）
+ * Shotpad 图片节点 · 专业调色面板（imageEditModal 的 adjust 模式）
  * 独立图像调整工具使用。
  * 渲染：image-adjust-engine.js（WebGL 自写着色器）。样式：css/image-adjust.css（iaj- 前缀）。
  * 对外接口与旧版一致：

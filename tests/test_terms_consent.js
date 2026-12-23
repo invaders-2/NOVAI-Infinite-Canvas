@@ -31,7 +31,7 @@ const { pathToFileURL } = require('url');
     }
 
     const privacyText = mod.TERMS.privacy.sections.map(section => section.join('')).join('\n');
-    for (const word of ['72 小时', '3 天', '不经过 NOVAI 服务器', 'Google', '生成服务']) {
+    for (const word of ['72 小时', '3 天', '不经过 Shotpad 服务器', 'Google', '生成服务']) {
         assert.ok(privacyText.includes(word), '隐私政策缺关键词：' + word);
     }
 
@@ -43,7 +43,14 @@ const { pathToFileURL } = require('url');
     assert.ok(refundText.includes('60 天'), '保留 Creem 60 天内自行决定退款');
     assert.ok(refundText.includes('购买时公布的政策'), '保留旧购买按旧政策');
     const acceptableText = mod.TERMS.acceptable.sections.map(section => section.join('')).join('\n');
-    assert.ok(acceptableText.includes('NOVAI 不提供换脸功能'), '可接受使用政策要写换脸禁止');
+    assert.ok(acceptableText.includes('Shotpad 不提供换脸功能'), '可接受使用政策要写换脸禁止');
+    assert.ok(acceptableText.includes('数字人口播'), '可接受使用政策要写数字人口播禁止');
+    assert.ok(mod.TERMS.refund.sections.map(s => s.join('')).join('\n').includes('Waffo'), '退款政策记录商户应为 Waffo');
+    assert.ok(refundText.includes('Waffo.com Limited'), '记录商户要写明 Waffo.com Limited');
+    const termsText = mod.TERMS.terms.sections.map(s => s.join('')).join('\n');
+    assert.ok(termsText.includes('https://shotpad.cn'), '条款要写明官网 shotpad.cn');
+    assert.ok(termsText.includes('support@shotpad.cn'), '条款要写明支持邮箱');
+    assert.ok(privacyText.includes('support@shotpad.cn'), '隐私政策要写明支持邮箱');
     assert.ok(acceptableText.includes('音频驱动人物口播'), '可接受使用政策要写口播视频禁止');
     assert.ok(acceptableText.includes('未经本人同意使用真人形象'), '可接受使用政策要写真人形象同意');
 

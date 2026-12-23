@@ -44,14 +44,14 @@ async function save(p) {
     try {
         const steps = await plan(p);
         const parts = (steps.entries || []).map(e => e.name + ' ' + e.files + ' 个文件').join('、');
-        const desc = (steps.action === 'adopt' ? '目标已是 NOVAI 数据目录，将直接切换过去。' : '会把 ' + (parts || '数据') + '复制到 ' + steps.target + '（共 ' + formatBytes((steps.total || {}).bytes) + '），旧目录保留。') + ' 需要重启 NOVAI 后生效。继续吗？';
+        const desc = (steps.action === 'adopt' ? '目标已是 Shotpad 数据目录，将直接切换过去。' : '会把 ' + (parts || '数据') + '复制到 ' + steps.target + '（共 ' + formatBytes((steps.total || {}).bytes) + '），旧目录保留。') + ' 需要重启 Shotpad 后生效。继续吗？';
         if (!(await ask({ title: '迁移存储位置', desc, ok: steps.action === 'adopt' ? '切换' : '开始迁移', cancel: '取消' }))) return;
-        path.value = '正在复制数据，请不要关闭 NOVAI…';
+        path.value = '正在复制数据，请不要关闭 Shotpad…';
         const res = await fetch('/api/config/storage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) });
         const d = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(d.detail || ('HTTP ' + res.status));
         await load();
-        notify('存储位置已更新', d.message || '重启 NOVAI 后生效');
+        notify('存储位置已更新', d.message || '重启 Shotpad 后生效');
     } catch (e) {
         await load();
         notify('迁移失败', (e && e.message) || '请重试');

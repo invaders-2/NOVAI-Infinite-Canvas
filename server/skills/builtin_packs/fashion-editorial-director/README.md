@@ -1,6 +1,6 @@
 # Fashion Editorial Director｜时尚大片创意策划 Skill
 
-**面向平台：** NOVAI  
+**面向平台：** Shotpad  
 **Skill ID：** `fashion-editorial-director`  
 **版本：** 1.0.0  
 **默认语言：** 简体中文  
@@ -22,14 +22,14 @@
 
 ## 2. 安装方式
 
-> 说明：NOVAI 的具体 Skill Loader / Registry 接口需要以你当前运行版本的实现为准。本包采用独立目录 + `novai.skill.json` 的自描述结构；它不是 NOVAI App 的 `manifest.json`，也不假设 App manifest 与 Skill manifest 通用。
+> 说明：Shotpad 的具体 Skill Loader / Registry 接口需要以你当前运行版本的实现为准。本包采用独立目录 + `novai.skill.json` 的自描述结构；它不是 Shotpad App 的 `manifest.json`，也不假设 App manifest 与 Skill manifest 通用。
 
-### 方式 A：通过 NOVAI 的 Skill 管理器导入
+### 方式 A：通过 Shotpad 的 Skill 管理器导入
 
-如果当前 NOVAI 版本提供“导入 Skill / 添加 Skill / 从目录加载”入口：
+如果当前 Shotpad 版本提供“导入 Skill / 添加 Skill / 从目录加载”入口：
 
 1. 解压本 ZIP。
-2. 选择文件夹 `Fashion-Editorial-Director-NOVAI-Skill`，或直接选择其中的 `novai.skill.json`（以导入器支持方式为准）。
+2. 选择文件夹 `Fashion-Editorial-Director-Shotpad-Skill`，或直接选择其中的 `novai.skill.json`（以导入器支持方式为准）。
 3. 确认 Skill ID 为 `fashion-editorial-director`。
 4. 将 `SKILL.md` 设置为入口指令文件。
 5. 检查 `references/`、`templates/` 是否作为随包资源一并加载。
@@ -37,26 +37,26 @@
 
 ### 方式 B：手动放入 Skills 目录
 
-如果 NOVAI 使用文件夹扫描式 Skill Registry，将整个目录复制到 NOVAI 配置的 Skills 根目录下。推荐目录名：
+如果 Shotpad 使用文件夹扫描式 Skill Registry，将整个目录复制到 Shotpad 配置的 Skills 根目录下。推荐目录名：
 
 `skills/fashion-editorial-director/`
 
-然后在 NOVAI 的 Skill Registry 中登记：
+然后在 Shotpad 的 Skill Registry 中登记：
 
 - `id`: `fashion-editorial-director`
 - `entry`: `SKILL.md`
 - `manifest`: `novai.skill.json`
 
-**不要**把本目录直接放入 `apps/`，也不要把 `novai.skill.json` 改名成 NOVAI App 的 `manifest.json`，除非你的加载器明确要求这种转换。
+**不要**把本目录直接放入 `apps/`，也不要把 `novai.skill.json` 改名成 Shotpad App 的 `manifest.json`，除非你的加载器明确要求这种转换。
 
 ### 方式 C：暂时没有 Skill Loader
 
-可以把 `SKILL.md` 内容作为 NOVAI Agent 的专用系统指令，将 `references/` 与 `templates/` 作为知识文件或项目文件挂载。等 NOVAI 的正式 Skill API / Loader 确定后，再将本包的 `novai.skill.json` 映射到真实注册结构。
+可以把 `SKILL.md` 内容作为 Shotpad Agent 的专用系统指令，将 `references/` 与 `templates/` 作为知识文件或项目文件挂载。等 Shotpad 的正式 Skill API / Loader 确定后，再将本包的 `novai.skill.json` 映射到真实注册结构。
 
 ## 3. 文件结构
 
 ```text
-Fashion-Editorial-Director-NOVAI-Skill/
+Fashion-Editorial-Director-Shotpad-Skill/
 ├── README.md
 ├── SKILL.md
 ├── novai.skill.json
@@ -80,7 +80,7 @@ Fashion-Editorial-Director-NOVAI-Skill/
     └── example-workflow.md
 ```
 
-## 4. 建议的 NOVAI 运行能力
+## 4. 建议的 Shotpad 运行能力
 
 | 能力 | 是否必需 | 用途 |
 |---|---:|---|
@@ -90,7 +90,7 @@ Fashion-Editorial-Director-NOVAI-Skill/
 | 图像生成工具 | 可选 | 用户明确要求生成图片时调用；没有该能力时只输出提示词 |
 | 文件导出 | 可选 | 导出 Markdown / JSON 创意方案 |
 
-如果 NOVAI 的工具名称不同，应在 Agent 工具映射层做适配，不要在 Skill 指令中假定某个未接入的工具一定存在。
+如果 Shotpad 的工具名称不同，应在 Agent 工具映射层做适配，不要在 Skill 指令中假定某个未接入的工具一定存在。
 
 ## 5. 快速测试
 
@@ -130,4 +130,4 @@ Fashion-Editorial-Director-NOVAI-Skill/
 
 ## 7. 兼容性声明
 
-本包已经包含完整 Skill 内容和自描述 manifest，可作为目录型 Skill 包使用。**由于没有接入你当前 NOVAI 运行实例或读取其 Skill Loader 源码，本包尚未验证该版本 NOVAI 的一键导入按钮、字段映射和工具调用接口。** 如果需要做到完全原生的一键安装，需要将 `novai.skill.json` 与当前 NOVAI Skill Registry / Loader 的真实 schema 对齐。
+本包已经包含完整 Skill 内容和自描述 manifest，可作为目录型 Skill 包使用。**由于没有接入你当前 Shotpad 运行实例或读取其 Skill Loader 源码，本包尚未验证该版本 Shotpad 的一键导入按钮、字段映射和工具调用接口。** 如果需要做到完全原生的一键安装，需要将 `novai.skill.json` 与当前 Shotpad Skill Registry / Loader 的真实 schema 对齐。

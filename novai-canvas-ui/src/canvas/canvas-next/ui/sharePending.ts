@@ -242,7 +242,7 @@ export function applyRevokeOutcome(items: PendingShareRevoke[], token: string, o
 
 export function revokeFailureText(status: number, detail?: string): string {
     const reason = text(detail);
-    if (status === 0) return "连不上 NOVAI 服务，无法确认撤销结果";
+    if (status === 0) return "连不上 Shotpad 服务，无法确认撤销结果";
     if (status === 401) return reason || "登录状态已过期，重新登录后再试";
     if (status === 403) return "当前账号不是这条分享的作者，无法撤销" + (reason ? "：" + reason : "");
     if (status === 404) return "服务端查不到这条分享，无法确认是否已撤销（可能已撤销，也可能当前账号无权访问）";

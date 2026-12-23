@@ -741,7 +741,7 @@ export async function retryLocalSave(store: CanvasStore, id: string): Promise<vo
   const node = store.node(id); const out = node ? outOf(node) : null;
   const taskId = String(out?.meta?.runId || "").trim();
   if (!out || !taskId) { store.toast("找不到这次生成的任务：重新生成一次就会保存到本地", 4200); return; }
-  if (!store.backend.resaveTask) { store.toast("当前 NOVAI 不支持重试本地保存", 4200); return; }
+  if (!store.backend.resaveTask) { store.toast("当前 Shotpad 不支持重试本地保存", 4200); return; }
   retryingLocalSave.add(id);
   store.toast("正在重试保存到本地…", 2200);
   try {

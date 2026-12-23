@@ -27,7 +27,7 @@ const AUTHOR = { canvas: 'canvas', skill: 'skill', prompt: 'prompt' };
 
 /* ───────── 身份 / 主页 ───────── */
 const lanMe = ref(null);
-const cloudProfile = ref(null);  // /api/cloud/profile（登录 NOVAI 云账号后才有）
+const cloudProfile = ref(null);  // /api/cloud/profile（登录 Shotpad 云账号后才有）
 const cloudUserId = ref('');      // 云端 user_id，分享弹层的 /u/{user_id} 用
 const mine = ref(null);          // /api/community/profile
 const author = ref(null);        // 只读：别人的主页
@@ -38,7 +38,7 @@ const editOpen = ref(false);
 const cloudActive = computed(() => !!(cloud.loggedIn && cloudProfile.value));
 const cloudNickname = computed(() => (cloudActive.value ? String(cloudProfile.value.nickname || '') : ''));
 const displayName = computed(() => {
-    if (readonly.value) return String((author.value && author.value.author && author.value.author.nickname) || (cloudMode.value ? 'NOVAI 用户' : '局域网用户'));
+    if (readonly.value) return String((author.value && author.value.author && author.value.author.nickname) || (cloudMode.value ? 'Shotpad 用户' : '局域网用户'));
     return String(cloudNickname.value || (lanMe.value && lanMe.value.nickname) || (mine.value && mine.value.author && mine.value.author.nickname) || '本机用户');
 });
 const accountPayload = computed(() => (readonly.value ? (author.value && author.value.author) || {} : (lanMe.value || {})));
@@ -257,10 +257,10 @@ function peerName(peer) {
 }
 // probe.error 细分（timeout / refused / http_<code> / no-address）：原因不同，给的动作也不同
 const PROBE_HINTS = {
-    refused: '对方端口没监听：让他确认 NOVAI 开着、防火墙放行 TCP',
+    refused: '对方端口没监听：让他确认 Shotpad 开着、防火墙放行 TCP',
     timeout: '对方没在 3 秒内回应：可能卡住或网络抖，点右上角重试',
     http_401: '对方局域网口令不一致，让他重新发一次直连好友码',
-    http_404: '对方 NOVAI 版本过旧（没有社区/分享接口），升级后再试',
+    http_404: '对方 Shotpad 版本过旧（没有社区/分享接口），升级后再试',
     'no-address': '没拿到对方地址，等他重新广播',
 };
 function peerHint(peer) {
@@ -269,7 +269,7 @@ function peerHint(peer) {
     if (PROBE_HINTS[error]) return PROBE_HINTS[error];
     // 拿不到细分：本机实例别甩锅防火墙，远端保留兜底那句
     if (isLocalPeer(peer)) return '本机另一个实例，这个端口没起来（换端口或等它启动）';
-    return '对方防火墙可能拦了 ' + (peer.port || selfPort.value) + ' 端口，让对方在 系统设置→隐私与安全性→本地网络 里允许 NOVAI';
+    return '对方防火墙可能拦了 ' + (peer.port || selfPort.value) + ' 端口，让对方在 系统设置→隐私与安全性→本地网络 里允许 Shotpad';
 }
 function peerDot(peer) {
     const state = probeState(peer);
@@ -832,11 +832,11 @@ onBeforeUnmount(() => {
             </h1>
             <p class="mp-sub">
                 <template v-if="readonly">局域网里的创作者</template>
-                <template v-else-if="cloudActive">NOVAI 云账号{{ cloud.email ? ' · ' + cloud.email : '' }}</template>
+                <template v-else-if="cloudActive">Shotpad 云账号{{ cloud.email ? ' · ' + cloud.email : '' }}</template>
                 <template v-else>好友码 <span class="mono">{{ friendCode || '—' }}</span> · 局域网身份</template>
             </p>
 
-            <!-- NOVAI 积分（海外版）：登录 / 余额 / 用量 / 模式切换，只在自己的主页显示 -->
+            <!-- Shotpad 积分（海外版）：登录 / 余额 / 用量 / 模式切换，只在自己的主页显示 -->
             <MeCredits v-if="!readonly" class="mp-credits" />
 
             <div class="mp-stats">
@@ -858,22 +858,22 @@ onBeforeUnmount(() => {
                                 </span>
                             </div>
                             <div v-if="!cloudMode" class="mp-flogin">
-                                <span>登录 NOVAI 账号，和全站用户加好友</span>
+                                <span>登录 Shotpad 账号，和全站用户加好友</span>
                                 <button type="button" class="mp-copy" @click="openCloudLogin()">登录</button>
                             </div>
                             <div v-if="addOpen" class="mp-add">
-                                <input v-model="addCode" class="nv-field mp-inp" :placeholder="cloudMode ? '粘贴好友码，例如 NOVAI-123456' : '粘贴好友码，例如 NOVAI-483920'" @keydown.enter="addFriend" />
+                                <input v-model="addCode" class="nv-field mp-inp" :placeholder="cloudMode ? '粘贴好友码，例如 Shotpad-123456' : '粘贴好友码，例如 Shotpad-483920'" @keydown.enter="addFriend" />
                                 <button type="button" class="nv-btn sm primary" :disabled="addBusy || !addCode.trim()" @click="addFriend">{{ addBusy ? '添加中…' : '添加' }}</button>
                             </div>
                             <div v-if="friendRequests.incoming.length || friendRequests.outgoing.length" class="mp-freq">
                                 <div class="mp-freqhd">好友申请</div>
                                 <div v-for="request in friendRequests.incoming" :key="'in-' + request.id" class="mp-freqrow">
-                                    <span class="fx"><b>{{ (request.from || {}).nickname || 'NOVAI 用户' }}</b><small>请求加你为好友</small></span>
+                                    <span class="fx"><b>{{ (request.from || {}).nickname || 'Shotpad 用户' }}</b><small>请求加你为好友</small></span>
                                     <button type="button" class="nv-btn sm primary" :disabled="requestBusy === String(request.id)" @click="acceptRequest(request)">同意</button>
                                     <button type="button" class="nv-btn sm" :disabled="requestBusy === String(request.id)" @click="rejectRequest(request)">拒绝</button>
                                 </div>
                                 <div v-for="request in friendRequests.outgoing" :key="'out-' + request.id" class="mp-freqrow out">
-                                    <span class="fx"><b>{{ (request.to || {}).nickname || 'NOVAI 用户' }}</b><small>{{ requestStatusText(request) }}</small></span>
+                                    <span class="fx"><b>{{ (request.to || {}).nickname || 'Shotpad 用户' }}</b><small>{{ requestStatusText(request) }}</small></span>
                                 </div>
                             </div>
                             <div v-if="!friends.length" class="mp-fempty">还没有好友，用好友码加一个</div>
@@ -1017,7 +1017,7 @@ onBeforeUnmount(() => {
                     </div>
                     <div v-else-if="!diag" class="mp-diagfail">
                         <b>诊断没跑起来</b>
-                        <span>{{ diagError || '请确认 NOVAI 服务正在运行' }}</span>
+                        <span>{{ diagError || '请确认 Shotpad 服务正在运行' }}</span>
                         <button type="button" class="nv-btn sm" @click="ensureDiagnostics(true)">重试</button>
                     </div>
                     <template v-else>

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI 云账号 / 积分（海外版阶段 2）。
+"""Shotpad 云账号 / 积分（海外版阶段 2）。
 
 网关与 APIMart 同协议（/v1/images/generations、/v1/tasks/{id}、/v1/uploads/* 等），
 所以客户端不新写调用链路：把网关当成内置平台 novai-cloud（protocol=apimart）接进现有 provider 体系，

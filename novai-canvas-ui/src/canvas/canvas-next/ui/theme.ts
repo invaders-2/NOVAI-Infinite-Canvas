@@ -1,7 +1,7 @@
 import type { CanvasStore } from "../store";
 
 /**
- * NOVAI 宿主（static/canvas.html）在启动时打上这个标记：画布是软件里的一个子页面，
+ * Shotpad 宿主（static/canvas.html）在启动时打上这个标记：画布是软件里的一个子页面，
  * 没有自己的深浅色偏好，始终跟随软件主题。
  */
 const HOST_FLAG = "__novaiCanvasHost";
@@ -45,7 +45,7 @@ export function applyShellTheme(theme: "dark" | "light") {
   html.dataset.shellTheme = theme;
 }
 
-/** 画布里的主题入口（设置菜单 / 右下角按钮 / ⇧⌘L）：NOVAI 宿主下要改的是软件主题，不是画布自己的偏好 */
+/** 画布里的主题入口（设置菜单 / 右下角按钮 / ⇧⌘L）：Shotpad 宿主下要改的是软件主题，不是画布自己的偏好 */
 export function requestShellTheme(theme: "dark" | "light") {
   try {
     localStorage.setItem("studio_theme", theme);
@@ -59,7 +59,7 @@ export function requestShellTheme(theme: "dark" | "light") {
 
 /** 深色 / 浅色 / 跟随系统：写到 [data-theme]，CSS 变量随之切换 */
 export function applyTheme(store: CanvasStore) {
-  // NOVAI 宿主里没有「画布自己的主题偏好」：localStorage 的 novai-canvas-theme 不参与解析
+  // Shotpad 宿主里没有「画布自己的主题偏好」：localStorage 的 novai-canvas-theme 不参与解析
   const pref = followsShellTheme() ? "system" : store.state.ui.themePref;
   const t = pref === "system" ? (shellDark() ? "dark" : "light") : pref;
   if (store.state.ui.theme !== t) store.setUI({ theme: t });
@@ -76,7 +76,7 @@ export function watchSystemTheme(store: CanvasStore) {
     mo.observe(el, { attributes: true, attributeFilter: ["class", "data-shell-theme"] });
     observers.push(mo);
   };
-  // NOVAI 宿主 / Vue 外壳：深浅色切在 <html> 上，只观察 .desktop 会漏掉运行中的切换
+  // Shotpad 宿主 / Vue 外壳：深浅色切在 <html> 上，只观察 .desktop 会漏掉运行中的切换
   watch(document.documentElement);
   // 独立桌面应用：外壳把 .dark 挂在根节点 .desktop 上，不会重传 props
   watch(document.querySelector(".desktop"));

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""NOVAI Mac 桌面版一键构建脚本
+"""Shotpad Mac 桌面版一键构建脚本
 
 在 macOS 上运行： python3 build-mac.py
 
 流程：
 1. 安装依赖（pyinstaller, pywebview, pyobjc）
-2. PyInstaller --windowed --onedir 生成 NOVAI.app
+2. PyInstaller --windowed --onedir 生成 Shotpad.app
 3. 复制外置业务文件（main.py, static/, tools/ 等）到 .app/Contents/MacOS/
 4. 修正 Info.plist（版本号、Bundle ID、最小系统版本）
 5. ad-hoc 签名（由里到外，不用 --deep；签完再校验 app seal / 每个 Mach-O / 随包 Codex 哈希；
@@ -29,8 +29,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DIST = os.path.join(ROOT, "dist-desktop")
-APP_NAME = "NOVAI"
-APP_DISPLAY = "NOVAI 智能画布"
+APP_NAME = "Shotpad"
+APP_DISPLAY = "Shotpad 智能画布"
 BUNDLE_ID = "com.novai.desktop"
 
 # 随包 Codex：目录名 / 清单名 / 二进制名 / 查找根目录都来自
@@ -75,7 +75,7 @@ def node_bin():
 
 
 def stage_codex(app_path):
-    """取本平台那一份引擎 → NOVAI.app/Contents/Resources/novai-agent/（与 Electron 包同名同布局）。"""
+    """取本平台那一份引擎 → Shotpad.app/Contents/Resources/novai-agent/（与 Electron 包同名同布局）。"""
     print("=== 准备随包 Codex ===")
     key = codex_platform()
     if not key:
@@ -112,13 +112,13 @@ def clean():
             shutil.rmtree(p, ignore_errors=True)
             print(f"  已删除 {d}")
     for f in os.listdir(ROOT):
-        if f.endswith(".spec") and f != "NOVAI.spec":
+        if f.endswith(".spec") and f != "Shotpad.spec":
             os.remove(os.path.join(ROOT, f))
             print(f"  已删除 {f}")
 
 
 def build_app():
-    """PyInstaller 打包 launcher.py -> NOVAI.app（onedir, windowed）"""
+    """PyInstaller 打包 launcher.py -> Shotpad.app（onedir, windowed）"""
     print("=== PyInstaller 打包 ===")
     launcher = os.path.join(ROOT, "launcher.py")
 
@@ -447,29 +447,29 @@ def verify_signed_app(app_path):
 
 
 GATEKEEPER_NOTE_NAME = "打不开怎么办.txt"
-GATEKEEPER_NOTE = """NOVAI 第一次打开被系统拦住了？按这三步来
+GATEKEEPER_NOTE = """Shotpad 第一次打开被系统拦住了？按这三步来
 ========================================
 
 macOS 15 起，苹果取消了「右键 → 打开」的绕过方式；
 「仍要打开」只放在「系统设置」里，所以第一次会被拦一下。
 
-1. 在「应用程序」里双击 NOVAI。
-   系统会弹「Apple 无法验证“NOVAI”」，点「完成」
+1. 在「应用程序」里双击 Shotpad。
+   系统会弹「Apple 无法验证“Shotpad”」，点「完成」
    （不要点「移到废纸篓」）。
 
 2. 打开「系统设置」→「隐私与安全性」，
    把页面拉到最底部，会看到：
-   「已阻止使用“NOVAI”，因为来自身份不明的开发者」。
+   「已阻止使用“Shotpad”，因为来自身份不明的开发者」。
 
 3. 点「仍要打开」，输入电脑密码，再点一次「打开」。
-   NOVAI 就会正常启动。
+   Shotpad 就会正常启动。
 
 换新的安装包后可能需要再点一次；这份说明可以随手删掉。
 """
 
 
 def write_gatekeeper_note(folder):
-    """随 dmg 放一张三步说明：双击 → 系统设置 → 仍要打开（文案只提 NOVAI）。"""
+    """随 dmg 放一张三步说明：双击 → 系统设置 → 仍要打开（文案只提 Shotpad）。"""
     path = os.path.join(folder, GATEKEEPER_NOTE_NAME)
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(GATEKEEPER_NOTE)
@@ -481,7 +481,7 @@ def build_dmg(app_path, version):
     """用 hdiutil 生成 .dmg 安装包"""
     print("=== 生成 DMG ===")
     os.makedirs(DIST, exist_ok=True)
-    dmg_path = os.path.join(DIST, f"NOVAI-Setup-{version}.dmg")
+    dmg_path = os.path.join(DIST, f"Shotpad-Setup-{version}.dmg")
 
     # 先删旧 dmg
     if os.path.exists(dmg_path):
@@ -513,7 +513,7 @@ def build_dmg(app_path, version):
         f.write("#!/bin/bash\n"
                 "xattr -dr com.apple.quarantine /Applications/NOVAI.app 2>/dev/null\n"
                 "xattr -dr com.apple.quarantine \"$HOME/Applications/NOVAI.app\" 2>/dev/null\n"
-                "echo \"已清除 NOVAI 的隔离属性，请重新打开。\"\n"
+                "echo \"已清除 Shotpad 的隔离属性，请重新打开。\"\n"
                 "read -n 1 -s -r -p \"按任意键关闭窗口...\"\n")
     os.chmod(fix_cmd, 0o755)
 
@@ -547,7 +547,7 @@ def main():
     version = read_version()
     os.chdir(ROOT)
 
-    print(f"=== NOVAI Mac 桌面版构建 ===")
+    print(f"=== Shotpad Mac 桌面版构建 ===")
     print(f"版本: {version}")
     print(f"目录: {ROOT}")
     print()
@@ -579,7 +579,7 @@ def main():
         print("=" * 50)
         print("✅ 构建完成！")
         print(f"   .app: {os.path.join(DIST, APP_NAME + '.app')}")
-        print(f"   .dmg: {os.path.join(DIST, f'NOVAI-Setup-{version}.dmg')}")
+        print(f"   .dmg: {os.path.join(DIST, f'Shotpad-Setup-{version}.dmg')}")
         print("=" * 50)
         print()
         print("提示：")
@@ -587,7 +587,7 @@ def main():
         print("    最底部点「仍要打开」并输密码（macOS 15 起没有右键打开的绕过）")
         print("  - dmg 里已附「打不开怎么办.txt」，就是上面三步")
         print("  - 如需签名: 换 Developer ID 身份重跑本脚本（由内到外签，不要用 codesign --deep）")
-        print("  - 如需公证: xcrun notarytool submit NOVAI.dmg --keychain-profile XXX --wait")
+        print("  - 如需公证: xcrun notarytool submit Shotpad.dmg --keychain-profile XXX --wait")
     except subprocess.CalledProcessError as e:
         print(f"\n❌ 构建失败: {e}")
         sys.exit(1)

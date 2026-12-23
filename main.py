@@ -277,8 +277,8 @@ def _resolve_media_binary(name: str, env_var: str) -> Optional[str]:
 
 
 # 缺 ffmpeg 时统一文案：前端按 FFMPEG_MISSING 弹「本机缺少 ffmpeg」层，文案与这里保持一致
-_FFMPEG_MISSING_MESSAGE = "这台机器上没找到可用的 ffmpeg，暂时没法在本地合成 MP4。可以先用浏览器录制导出 WebM，或装好 ffmpeg 后重启 NOVAI。"
-_FFMPEG_MISSING_SEGMENT_MESSAGE = "这台机器上没找到可用的 ffmpeg，暂时没法切分视频。装好 ffmpeg 后重启 NOVAI。"
+_FFMPEG_MISSING_MESSAGE = "这台机器上没找到可用的 ffmpeg，暂时没法在本地合成 MP4。可以先用浏览器录制导出 WebM，或装好 ffmpeg 后重启 Shotpad。"
+_FFMPEG_MISSING_SEGMENT_MESSAGE = "这台机器上没找到可用的 ffmpeg，暂时没法切分视频。装好 ffmpeg 后重启 Shotpad。"
 
 
 def ffmpeg_binary() -> Optional[str]:
@@ -590,11 +590,11 @@ async def startup_event():
         from server.agent_engine import config as _engine_config
         _purged = await asyncio.to_thread(_engine_config.purge_legacy_run_secrets, _DATA_ROOT)
         if _purged.get("logs_removed") or _purged.get("snapshots_removed"):
-            print("[Agent] 启动清理旧 NOVAI agent 令牌痕迹：日志库 %d 个、shell 快照 %d 个"
+            print("[Agent] 启动清理旧 Shotpad agent 令牌痕迹：日志库 %d 个、shell 快照 %d 个"
                   % (int(_purged.get("logs_removed") or 0),
                      int(_purged.get("snapshots_removed") or 0)), flush=True)
     except Exception as exc:
-        print(f"[Agent] 启动清理旧 NOVAI agent 令牌痕迹失败（不影响启动）：{exc}")
+        print(f"[Agent] 启动清理旧 Shotpad agent 令牌痕迹失败（不影响启动）：{exc}")
     # 分享链接改用分享令牌后，升级首次启动换一次局域网口令，让旧链接里带出去的整机口令作废
     try:
         if lan_auth_enabled() and migrate_share_scope_once():
@@ -876,7 +876,7 @@ def _install_dir_readonly(path_value: str) -> bool:
     return not _dir_writable(path_value)
 
 def _user_root_has_data(root: str) -> bool:
-    """用户目录里是否已经有 NOVAI 数据。信号宁宽勿窄：认成老用户最多继续用旧位置；
+    """用户目录里是否已经有 Shotpad 数据。信号宁宽勿窄：认成老用户最多继续用旧位置；
     认成新用户却把账号库/画布/素材切到安装目录，老用户看到的就是「数据全没了」。"""
     if not root or not os.path.isdir(root):
         return False
@@ -1306,7 +1306,7 @@ API_ENV_FILE = os.path.join(_DATA_ROOT, "API", ".env")
 DATA_DIR = os.path.join(_DATA_ROOT, "data")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 
-# NOVAI 云账号（海外版阶段 2）：令牌/模式落在 DATA_DIR（600、不进备份），本机代理接口见 server/cloud
+# Shotpad 云账号（海外版阶段 2）：令牌/模式落在 DATA_DIR（600、不进备份），本机代理接口见 server/cloud
 from server.cloud import account as cloud_account  # noqa: E402
 from server.cloud import client as cloud_client  # noqa: E402
 from server.net_errors import is_connect_phase_error  # noqa: E402
@@ -2457,7 +2457,7 @@ def _block_host_cloud_credentials() -> None:
 
 def provider_env_key_value(provider_id: str) -> str:
     provider_id = str(provider_id or "").strip().lower()
-    # 内置的 NOVAI 积分平台没有 API Key：Key 就是云账号令牌（只在本机 DATA_DIR 里）
+    # 内置的 Shotpad 积分平台没有 API Key：Key 就是云账号令牌（只在本机 DATA_DIR 里）
     if provider_id == cloud_account.CLOUD_PROVIDER_ID:
         # 宿主云令牌 = 宿主账号：局域网来访者拿它生成等于花宿主的积分
         _block_host_cloud_credentials()
@@ -3278,7 +3278,7 @@ async def _provider_not_allowed_handler(request, exc: ProviderNotAllowed):
     return JSONResponse(
         status_code=403,
         content={
-            "detail": "当前账号只允许使用 NOVAI 平台",
+            "detail": "当前账号只允许使用 Shotpad 平台",
             "code": "provider_not_allowed",
             "provider": exc.provider,
         },
@@ -3342,12 +3342,12 @@ def member_apimart_provider(providers=None) -> Dict[str, Any]:
     if not provider:
         raise HTTPException(
             status_code=503,
-            detail="未配置 NOVAI 平台：当前账号只能使用 NOVAI，请管理员在 API 设置里添加并启用 NOVAI 平台。",
+            detail="未配置 Shotpad 平台：当前账号只能使用 Shotpad，请管理员在 API 设置里添加并启用 Shotpad 平台。",
         )
     if provider.get("enabled") is False:
         raise HTTPException(
             status_code=503,
-            detail="NOVAI 平台已被禁用：当前账号只能使用 NOVAI，请管理员在 API 设置里启用后再试。",
+            detail="Shotpad 平台已被禁用：当前账号只能使用 Shotpad，请管理员在 API 设置里启用后再试。",
         )
     return provider
 
@@ -3474,7 +3474,7 @@ def _refresh_cloud_model_lists(token: str) -> None:
 
 
 def novai_cloud_model_lists() -> Dict[str, Any]:
-    """NOVAI 积分平台的模型清单：只取网关已上架的模型，300 秒缓存，后台刷新不阻塞请求。
+    """Shotpad 积分平台的模型清单：只取网关已上架的模型，300 秒缓存，后台刷新不阻塞请求。
 
     网关暂时取不到时退回原有口径（APIMart 清单 / 内置模型目录），不影响本地使用。
     """
@@ -3514,7 +3514,7 @@ def novai_cloud_model_lists() -> Dict[str, Any]:
     return out
 
 def novai_cloud_provider() -> Dict[str, Any]:
-    """内置平台「NOVAI 积分」：协议与 APIMart 完全相同，Key 是云账号令牌。
+    """内置平台「Shotpad 积分」：协议与 APIMart 完全相同，Key 是云账号令牌。
 
     base_url 取 NOVAI_CLOUD_BASE_URL（网关上线后再定），不写死域名。
     """
@@ -3816,7 +3816,7 @@ from server.credits.integration import (  # noqa: E402
 )
 _install_credits(app)
 
-# --- NOVAI 云账号 / 积分（海外版阶段 2）：本机代理接口 /api/cloud/*，令牌只在本机后端 ---
+# --- Shotpad 云账号 / 积分（海外版阶段 2）：本机代理接口 /api/cloud/*，令牌只在本机后端 ---
 from server.cloud import routes as _cloud_routes  # noqa: E402
 app.include_router(_cloud_routes.router)
 # 云端社区：/api/cloud/community/*（登录云账号后前端切到这里；未登录 401，前端回退局域网版）
@@ -3905,7 +3905,7 @@ async def assets_fallback_middleware(request, call_next):
                 return FileResponse(alt)
     return response
 
-# --- NOVAI 云账号：网关 401 / 402 的映射 -------------------------------------
+# --- Shotpad 云账号：网关 401 / 402 的映射 -------------------------------------
 # 生成链路里上游状态码是原样抛回来的（各分支只把 body 拼进 detail），这里统一收口：
 #   402 → 「积分不足」+ estimate / balance（前端据此亮出去充值入口）；
 #   401 → 先向网关确认会话真的过期，再删本机令牌并提示重新登录。
@@ -4840,7 +4840,7 @@ def schedule_self_restart(delay_seconds: int = 3) -> bool:
     try:
         if os.name == "nt":
             # 优先使用桌面版 exe 启动（PyInstaller 打包场景）
-            desktop_exe = os.path.join(BASE_DIR, "NOVAI.exe")
+            desktop_exe = os.path.join(BASE_DIR, "Shotpad.exe")
             has_desktop_exe = os.path.isfile(desktop_exe)
 
             launcher = os.path.join(BASE_DIR, "启动服务.bat")
@@ -4853,7 +4853,7 @@ def schedule_self_restart(delay_seconds: int = 3) -> bool:
 
             if has_desktop_exe:
                 launch_line = (
-                    f"echo [%date% %time%] starting NOVAI.exe >> \"%LOG_FILE%\"\r\n"
+                    f"echo [%date% %time%] starting Shotpad.exe >> \"%LOG_FILE%\"\r\n"
                     f"start \"\" /D \"%APP_DIR%\" \"%APP_DIR%\\NOVAI.exe\"\r\n"
                 )
             else:
@@ -4896,9 +4896,9 @@ def schedule_self_restart(delay_seconds: int = 3) -> bool:
                 close_fds=True,
             )
         else:
-            # 桌面版优先：PyInstaller 打包 launcher.py 生成的 NOVAI 二进制与 main.py 同目录
+            # 桌面版优先：PyInstaller 打包 launcher.py 生成的 Shotpad 二进制与 main.py 同目录
             # （onedir 布局下位于 .app/Contents/MacOS/NOVAI），否则回退到启动脚本
-            desktop_bin = os.path.join(BASE_DIR, "NOVAI")
+            desktop_bin = os.path.join(BASE_DIR, "Shotpad")
             launcher = os.path.join(BASE_DIR, "mac-启动服务.command")
             if not os.path.exists(launcher):
                 launcher = os.path.join(BASE_DIR, "start.sh")
@@ -4913,7 +4913,7 @@ def schedule_self_restart(delay_seconds: int = 3) -> bool:
                 f"kill -9 {pid} 2>/dev/null\n"
                 f"cd \"{BASE_DIR}\"\n"
                 f"if [ -x \"{desktop_bin}\" ]; then\n"
-                f"  echo \"[$(date '+%Y-%m-%d %H:%M:%S')] starting NOVAI binary\" >> \"{log_path}\"\n"
+                f"  echo \"[$(date '+%Y-%m-%d %H:%M:%S')] starting Shotpad binary\" >> \"{log_path}\"\n"
                 f"  nohup \"{desktop_bin}\" >/dev/null 2>&1 &\n"
                 f"elif [ -x \"{launcher}\" ]; then\n"
                 f"  echo \"[$(date '+%Y-%m-%d %H:%M:%S')] starting launcher {launcher}\" >> \"{log_path}\"\n"
@@ -5106,7 +5106,7 @@ def codex_component_backfill(sources: Optional[List[str]] = None,
             # DATA_DIR 是它下面的 data 子目录，装到那里引擎永远看不到。
             result = engine_component.ensure_component(_DATA_ROOT, url, log=note)
         except Exception as exc:  # noqa: BLE001 —— 补下载失败不影响更新结果
-            logging.exception("补下载 Codex 组件异常（%s）：%s", source, exc)
+            logging.exception("补下载新版助手组件异常（%s）：%s", source, exc)
             attempts.append({"source": source, "ok": False, "code": "exception",
                              "reason": engine_component.failure_reason("exception", str(exc)),
                              "detail": engine_component.public_detail(str(exc))})
@@ -5118,13 +5118,13 @@ def codex_component_backfill(sources: Optional[List[str]] = None,
                          "reason": "" if ok else engine_component.failure_reason(code, detail),
                          "detail": engine_component.public_detail(detail)})
         if ok:
-            note(f"Codex 组件已就绪（来源 {source}）：{result.get('path') or ''}")
+            note(f"新版助手组件已就绪（来源 {source}）：{result.get('path') or ''}")
             return {"ok": True, "source": source, "path": str(result.get("path") or ""),
                     "attempts": attempts}
     detail = "；".join(f"{row['source']}：{row['detail']}" for row in attempts if not row["ok"])
     failed = [row for row in attempts if not row["ok"]]
     last = failed[-1] if failed else {}
-    note(f"补下载 Codex 组件失败（下次再试）：{detail or '没有可用清单地址'}")
+    note(f"补下载新版助手组件失败（下次再试）：{detail or '没有可用清单地址'}")
     return {"ok": False, "source": "", "path": "", "attempts": attempts, "detail": detail,
             "code": str(last.get("code") or ""),
             "reason": str(last.get("reason") or "")}
@@ -5137,7 +5137,7 @@ def _run_codex_component_backfill(sources: Optional[List[str]] = None) -> None:
         result = codex_component_backfill(sources)
         record_codex_backfill_result(result)
     except Exception as exc:  # noqa: BLE001 —— 后台线程里的兜底：只记日志
-        logging.exception("后台补下载 Codex 组件失败：%s", exc)
+        logging.exception("后台补下载新版助手组件失败：%s", exc)
         record_codex_backfill_result({"ok": False, "attempts": [],
                                       "detail": str(exc)})
     finally:
@@ -5196,7 +5196,7 @@ def _spawn_codex_backfill(sources: Optional[List[str]] = None, tag: str = "updat
     except Exception:
         _finish_component_job(None)
         raise
-    print(f"[{tag}] 后台补下载随包 NOVAI agent 组件（下载完之前引擎回落旧版）", flush=True)
+    print(f"[{tag}] 后台补下载随包 Shotpad agent 组件（下载完之前引擎回落旧版）", flush=True)
     return True
 
 
@@ -5261,7 +5261,7 @@ def _write_codex_backfill_state(state: Dict[str, Any]) -> None:
             handle.write("\n")
         os.replace(tmp, path)
     except OSError as exc:
-        logging.warning("记录 Codex 组件补下载状态失败（不影响使用）：%s", exc)
+        logging.warning("记录新版助手组件补下载状态失败（不影响使用）：%s", exc)
 
 
 def _record_codex_backfill_attempt() -> None:
@@ -5416,7 +5416,7 @@ def start_codex_component_backfill(sources: Optional[List[str]] = None) -> bool:
     except Exception:  # noqa: BLE001 —— 探测失败就当没装，交给 ensure_component 自己判
         pass
     if not codex_component_manifest_urls(sources):
-        print("[update] 没有可用的 NOVAI agent 组件清单地址，跳过补下载", flush=True)
+        print("[update] 没有可用的 Shotpad agent 组件清单地址，跳过补下载", flush=True)
         return False
     _record_codex_backfill_attempt()
     return _spawn_codex_backfill(sources)
@@ -5579,7 +5579,7 @@ def update_from_github(req: UpdateRequest = UpdateRequest()):
                 status_code=409,
                 detail=(
                     f"安装目录不可写，已取消更新：{BASE_DIR}"
-                    "。在线更新需要向安装目录写入文件：请以管理员身份运行 NOVAI 后重试，"
+                    "。在线更新需要向安装目录写入文件：请以管理员身份运行 Shotpad 后重试，"
                     "或到发布页下载最新安装包覆盖安装（用户数据不会丢失）；"
                     "若确认有写权限，请检查杀毒/安全软件是否拦截了该目录。"
                 ),
@@ -5737,7 +5737,7 @@ def update_from_github(req: UpdateRequest = UpdateRequest()):
         try:
             codex_backfill_started = start_codex_component_backfill(source_order)
         except Exception as exc:  # noqa: BLE001 —— 补下载不该让更新失败
-            logging.exception("启动 Codex 组件补下载失败（不影响更新）：%s", exc)
+            logging.exception("启动新版助手组件补下载失败（不影响更新）：%s", exc)
         # 收尾：更新完成或已排定重启
         if restart_scheduled:
             UPDATE_PROGRESS.update(stage="restarting", percent=100, message="更新完成，正在重启后端")
@@ -10390,7 +10390,7 @@ def codex_postprocess_image_to_requested_size(path="", requested_size="", provid
             resized.save(upscaled_path, format="PNG")
             return upscaled_path
     except Exception as exc:
-        label = "Gemini CLI" if provider_text == "gemini-cli" else "Codex GPT Image 2"
+        label = "Gemini CLI" if provider_text == "gemini-cli" else "GPT Image 2"
         print(f"{label} 图片尺寸后处理失败：{exc}")
         return ""
 
@@ -12002,7 +12002,7 @@ def _apimart_message_side_bounds(message):
     return 300, 6000
 
 def _apimart_credits_route(provider=None) -> bool:
-    """这次调用是否真走 NOVAI 网关（积分模式）。
+    """这次调用是否真走 Shotpad 网关（积分模式）。
 
     显式给了平台就是「自带 Key 直连」，退款说明和文案都得按自带 Key 写；
     只有内置的 novai-cloud 或调用方没给平台时才看全局积分模式。
@@ -12093,13 +12093,13 @@ def classify_apimart_error(status, body, provider=None):
             "insufficient balance", "insufficient_balance", "insufficient funds", "balance is not enough",
             "insufficient_user_quota", "余额不足")):
         if credits:
-            return 402, wrap("NOVAI 积分不足（402）：请充值后重试。")
+            return 402, wrap("Shotpad 积分不足（402）：请充值后重试。")
         return 402, wrap("该 API Key 所在账户余额不足（402）：请充值或更换 API Key 后重试。")
     if code == 429 or any(token in lower for token in ("rate limit", "rate_limit", "too many requests")):
         return 429, wrap("生成服务请求过于频繁（429）：已按指数退避重试仍未恢复，请稍后再试。")
     if code == 403 or any(token in lower for token in APIMART_QUOTA_SIGNALS):
         if credits:
-            return 403, wrap("NOVAI 积分不足或无权使用该模型（403）：请充值或换一个已开通的模型。")
+            return 403, wrap("Shotpad 积分不足或无权使用该模型（403）：请充值或换一个已开通的模型。")
         return 403, wrap("该 API Key 无权使用该模型，或额度已用尽（403）：请检查账户权限，或更换 API Key。")
     if code == 400 or any(token in lower for token in (
             "invalid_request", "invalid request", "invalid_request_error", "参数不合法", "参数错误")):
@@ -17391,12 +17391,12 @@ async def submit_apimart_avatar_asset(provider, public_url: str, name: str, kind
     async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=120, **provider_httpx_proxy(provider)) as client:
         resp = await client.post(register_url, headers=api_headers(provider=provider), json=body, timeout=120)
         if resp.status_code not in (200, 201):
-            raise HTTPException(status_code=502, detail=f"NOVAI 数字人注册失败（{resp.status_code}）：{resp.text[:300]}")
+            raise HTTPException(status_code=502, detail=f"Shotpad 数字人注册失败（{resp.status_code}）：{resp.text[:300]}")
         data = resp.json()
         task = data.get("data") if isinstance(data.get("data"), dict) else data
         task_id = str(task.get("id") or task.get("task_id") or "").strip()
         if not task_id:
-            raise HTTPException(status_code=502, detail=f"NOVAI 数字人注册返回中未找到任务 ID：{str(data)[:300]}")
+            raise HTTPException(status_code=502, detail=f"Shotpad 数字人注册返回中未找到任务 ID：{str(data)[:300]}")
         return task_id
 
 AVATAR_TASK_DONE_STATUSES = {"completed", "complete", "succeeded", "success", "active", "done"}
@@ -17956,7 +17956,7 @@ async def save_ai_image_to_output(image_data, prefix="online_", category="output
             pass
         return value
 
-# --- 能力运行时的生图执行器（复用 NOVAI 既有生图链路） ---
+# --- 能力运行时的生图执行器（复用 Shotpad 既有生图链路） ---
 # server/agents/tools.py 的 image_generate 工具与 OpenClaw 能力运行的生图阶段都通过
 # deps 注入调用它；provider/model 一律来自 data/api_providers.json，不写死模型。
 
@@ -23053,7 +23053,7 @@ async def lan_info():
         "qr_data_url": qr_data_url,
     }
 
-# NOVAI 2.0 新前端（web/ 下 Vue 3 + Vite，构建到 static/v2）。
+# Shotpad 2.0 新前端（web/ 下 Vue 3 + Vite，构建到 static/v2）。
 # 2026-10-07 起默认入口 / 用新前端；旧外壳保留在 /legacy 作为回退（新版没构建时 / 也自动回退旧外壳）。
 def _v2_index_path():
     path = os.path.join(STATIC_DIR, "v2", "index.html")
@@ -23130,7 +23130,7 @@ def download_output(request: Request, url: str, name: str = "", inline: bool = F
     if path:
         filename = sanitize_export_filename(os.path.basename(name) if name else os.path.basename(path), os.path.basename(path))
         if name and not os.path.splitext(filename)[1]:
-            # 前端给的展示名常常没有后缀（NOVAI-20261208-150000），不补真实后缀会被系统当成未知文件
+            # 前端给的展示名常常没有后缀（Shotpad-20261208-150000），不补真实后缀会被系统当成未知文件
             real_ext = os.path.splitext(path)[1]
             if real_ext:
                 filename = filename + real_ext
@@ -23917,7 +23917,7 @@ def _backup_analyze(path: str) -> Dict[str, Any]:
         try:
             manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
         except Exception:
-            raise HTTPException(status_code=400, detail="这不是 NOVAI 的备份文件（缺少 manifest.json）")
+            raise HTTPException(status_code=400, detail="这不是 Shotpad 的备份文件（缺少 manifest.json）")
         if manifest.get("format") != BACKUP_FORMAT:
             raise HTTPException(status_code=400, detail=f"不支持的备份格式：{manifest.get('format')}")
         canvases_new = canvases_same = canvases_conflict = 0
@@ -27659,7 +27659,7 @@ LOCAL_OUTPUT_FOLDER = "画布生成"
 
 # ── 本地素材扫描硬上限 ──
 # 素材库每次请求都会扫一遍本地素材目录。用户可能把存储位置指到很大的盘、或者目录里塞了
-# symlink / Windows junction（指向整个系统），递归下去会把接口拖死。这里只扫 NOVAI 管理的
+# symlink / Windows junction（指向整个系统），递归下去会把接口拖死。这里只扫 Shotpad 管理的
 # assets/uploads 与 assets/output，且不跟链接、带深度/条目硬上限，超限截断并回传 truncated。
 LOCAL_SCAN_MAX_DEPTH = 8
 LOCAL_SCAN_MAX_ENTRIES = 20000
@@ -27674,7 +27674,7 @@ def _local_scan_new_meta():
     }
 
 def _local_scan_is_link(path):
-    """符号链接 / Windows junction（reparse point）一律不跟：素材库只读 NOVAI 管理的真实文件。
+    """符号链接 / Windows junction（reparse point）一律不跟：素材库只读 Shotpad 管理的真实文件。
     读不到（权限、刚被删）也按「忽略」处理，避免扫描因为单个坏条目整个失败。"""
     try:
         if os.path.islink(path):
@@ -27776,7 +27776,7 @@ def local_output_readonly_name(name):
     return text == LOCAL_OUTPUT_FOLDER or text.startswith(LOCAL_OUTPUT_FOLDER + "/")
 
 def _local_upload_tree_and_items():
-    """扫 NOVAI 管理的素材目录（assets/uploads 递归 + assets/output 一层），返回 (tree, items)。
+    """扫 Shotpad 管理的素材目录（assets/uploads 递归 + assets/output 一层），返回 (tree, items)。
 
     安全/性能硬约束（素材库每次请求都会走这里）：
     · 只扫 assets/uploads 与 assets/output，绝不遍历其它系统目录；
@@ -31076,7 +31076,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
                     err_msg = str(err).lower()
             # 400 + "invalid task id" → 端点存在，Key 有效
             if sc == 400 and "invalid task id" in err_msg:
-                return {"ok": True, "protocol": "apimart", "status_code": sc, "message": "NOVAI 异步任务端点可用，API Key 已通过认证", "raw": body}
+                return {"ok": True, "protocol": "apimart", "status_code": sc, "message": "Shotpad 异步任务端点可用，API Key 已通过认证", "raw": body}
 
             async_probe = {"status": sc, "message": "", "raw": body}
             if sc in (301, 302, 303, 307, 308):
@@ -31087,7 +31087,7 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
             elif sc in (401, 403):
                 async_probe["message"] = "/v1/tasks/ 返回鉴权失败"
             elif sc == 404:
-                async_probe["message"] = "平台不支持 /v1/tasks/ 端点，可能不是 NOVAI 异步协议"
+                async_probe["message"] = "平台不支持 /v1/tasks/ 端点，可能不是 Shotpad 异步协议"
             elif 400 <= sc < 500:
                 async_probe["message"] = f"/v1/tasks/ 返回 {sc}"
             elif sc < 300:
@@ -32445,7 +32445,7 @@ async def save_remote_audio_to_output(url, prefix="audio_"):
 async def generate_canvas_audio(payload: CanvasAudioRequest):
     provider = get_api_provider(payload.provider_id)
     if not is_apimart_provider(provider):
-        raise HTTPException(status_code=400, detail="音频节点目前只支持 NOVAI 协议的平台，请在 API 设置里把平台协议改成 NOVAI。")
+        raise HTTPException(status_code=400, detail="音频节点目前只支持 Shotpad 协议的平台，请在 API 设置里把平台协议改成 Shotpad。")
     base_url = str(provider.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
@@ -32543,7 +32543,7 @@ def apimart_tts_duration_seconds(content, fmt=""):
 async def generate_canvas_tts(payload: CanvasTTSRequest):
     provider = get_api_provider(payload.provider_id)
     if not is_apimart_provider(provider):
-        raise HTTPException(status_code=400, detail="语音合成只支持 NOVAI 协议的平台，请在 API 设置里把平台协议改成 NOVAI。")
+        raise HTTPException(status_code=400, detail="语音合成只支持 Shotpad 协议的平台，请在 API 设置里把平台协议改成 Shotpad。")
     base_url = str(provider.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         raise HTTPException(status_code=400, detail=f"{provider.get('name') or provider['id']} 未配置 Base URL")
@@ -34637,7 +34637,7 @@ def apimart_mj_video_price_quote(billing_id, params):
     if quote.get("pricing_fallback") or cost_usd <= 0 or price <= 0:
         raise HTTPException(
             status_code=500,
-            detail=f"NOVAI 价目缺少 {billing_id} 档位（480p / 720p 各一条，费用 = 单价 × batch_size）："
+            detail=f"Shotpad 价目缺少 {billing_id} 档位（480p / 720p 各一条，费用 = 单价 × batch_size）："
                    "按 0 计费等于白送，先更新 server/credits/apimart_pricing.json 再重试。",
         )
     return quote
@@ -34708,7 +34708,7 @@ async def _apimart_mj_video_frame_url(client, provider, ref, label):
         reason = uploaded[4:] if isinstance(uploaded, str) and uploaded.startswith("ERR:") else "未知错误"
         raise HTTPException(
             status_code=400,
-            detail=f"Midjourney 视频{label}无法转换为 NOVAI 可访问的地址：{invalid_video_image_preview(ref_url)}"
+            detail=f"Midjourney 视频{label}无法转换为 Shotpad 可访问的地址：{invalid_video_image_preview(ref_url)}"
                    f"\n原因：{reason}",
         )
     return uploaded
@@ -34719,7 +34719,7 @@ async def generate_apimart_midjourney_video(payload, provider, caps=None):
     if not is_apimart_provider(provider):
         raise HTTPException(
             status_code=400,
-            detail="Midjourney 图生视频是 NOVAI 渠道能力：请把视频模型切到 NOVAI 平台的 midjourney-video。",
+            detail="Midjourney 图生视频是 Shotpad 渠道能力：请把视频模型切到 Shotpad 平台的 midjourney-video。",
         )
     plan = apimart_mj_video_plan(payload)
     if not plan:
@@ -35713,7 +35713,7 @@ async def canvas_video(payload: CanvasVideoRequest, request: Request, async_mode
         if charge_provider is not None and not is_apimart_provider(charge_provider):
             raise HTTPException(
                 status_code=400,
-                detail="Midjourney 图生视频是 NOVAI 渠道能力：请把视频模型切到 NOVAI 平台的 midjourney-video。",
+                detail="Midjourney 图生视频是 Shotpad 渠道能力：请把视频模型切到 Shotpad 平台的 midjourney-video。",
             )
         charge_model, charge_params, charge_estimate = apimart_mj_video_charge(payload)
     else:
@@ -35782,7 +35782,7 @@ async def _pixverse_prepare_upload_video(path):
         return "", path
     ffmpeg = ffmpeg_binary()
     if not ffmpeg:
-        raise HTTPException(status_code=400, detail="上传副本超过 NOVAI 网关限制，需要 FFmpeg 压缩后再上传")
+        raise HTTPException(status_code=400, detail="上传副本超过 Shotpad 网关限制，需要 FFmpeg 压缩后再上传")
     folder = tempfile.mkdtemp(prefix="novai-pixverse-upload-")
     output = os.path.join(folder, "upload.mp4")
     proc = await asyncio.to_thread(subprocess.run, [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
@@ -35795,7 +35795,7 @@ async def _pixverse_prepare_upload_video(path):
         raise HTTPException(status_code=400, detail="无法压缩上传副本，请缩短视频或手动压缩后重试")
     if os.path.getsize(output) > 950_000:
         shutil.rmtree(folder, ignore_errors=True)
-        raise HTTPException(status_code=400, detail="压缩后仍超过 NOVAI 网关限制，请缩短视频后重试")
+        raise HTTPException(status_code=400, detail="压缩后仍超过 Shotpad 网关限制，请缩短视频后重试")
     return folder, output
 
 
@@ -35824,7 +35824,7 @@ async def generate_pixverse_lipsync(payload: CanvasVideoRequest, provider):
     """数字人口播 / 口型同步 2026-12-23 起关闭（自带 Key 模式同样关闭）。"""
     raise HTTPException(
         status_code=400,
-        detail="NOVAI 暂不提供让人物开口说话的视频功能",
+        detail="Shotpad 暂不提供让人物开口说话的视频功能",
     )
 
 
@@ -36010,7 +36010,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                     sample = invalid_video_image_preview(first_url)
                     raise HTTPException(
                         status_code=400,
-                        detail=f"输入视频无法转换为 NOVAI 支持的格式：{sample}\n原因：{first_reason}"
+                        detail=f"输入视频无法转换为 Shotpad 支持的格式：{sample}\n原因：{first_reason}"
                     )
                 apimart_model = apimart_veo31_model(requested_model) if is_veo31 else ""
                 if apimart_model == "veo3.1-lite" and payload.images:
@@ -36100,7 +36100,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                 if payload.images and not image_with_roles and not image_payload:
                     first_url, first_reason = invalid_images[0] if invalid_images else ("", "未知错误")
                     sample = invalid_video_image_preview(first_url)
-                    raise HTTPException(status_code=400, detail=f"输入图片无法转换为视频接口支持的格式：{sample}\n原因：{first_reason}\n本地图片会自动压缩后上传；仍失败请换一张更小的图。VEO3.1 需要图片是 NOVAI 可访问的 http/https / asset:// / data URL。")
+                    raise HTTPException(status_code=400, detail=f"输入图片无法转换为视频接口支持的格式：{sample}\n原因：{first_reason}\n本地图片会自动压缩后上传；仍失败请换一张更小的图。VEO3.1 需要图片是 Shotpad 可访问的 http/https / asset:// / data URL。")
                 # --- APIMart 请求体 ---
                 if apimart_draft_body is not None:
                     body = apimart_draft_body
@@ -36194,7 +36194,7 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                             invalid_audios.append((ref_url, reason))
                     if invalid_audios:
                         first_url, first_reason = invalid_audios[0]
-                        raise HTTPException(status_code=400, detail=f"参考音频无法转换为 NOVAI 支持的地址：{invalid_video_image_preview(first_url)}\n原因：{first_reason}")
+                        raise HTTPException(status_code=400, detail=f"参考音频无法转换为 Shotpad 支持的地址：{invalid_video_image_preview(first_url)}\n原因：{first_reason}")
                     if audio_payload:
                         if apimart_reference_fields:
                             body["audio_references"] = [{"url": url} for url in audio_payload[:caps_audio_ref_max]]
@@ -37095,7 +37095,7 @@ CANVAS_ANALYZE_BUDGET_JPEG_QUALITY = 85      # 对应重编的 JPEG 质量
 CANVAS_ANALYZE_MAX_VIDEO_BYTES = 200 * 1024 * 1024
 CANVAS_ANALYZE_VIDEO_TOO_LARGE_DETAIL = "视频太大（超过 200MB）：请换一段小一点的视频，或改用前端传帧再解析。"
 CANVAS_ANALYZE_VIDEO_FFMPEG_MISSING_DETAIL = (
-    "这台机器上没找到可用的 ffmpeg，没法给整条视频抽帧；请装好 ffmpeg 后重启 NOVAI，或改用前端传帧再解析。")
+    "这台机器上没找到可用的 ffmpeg，没法给整条视频抽帧；请装好 ffmpeg 后重启 Shotpad，或改用前端传帧再解析。")
 CANVAS_ANALYZE_VIDEO_DURATION_FAILED_DETAIL = "读不出这段视频的时长，没法按整段抽帧；请改用前端传帧再解析。"
 CANVAS_ANALYZE_VIDEO_FRAME_FAILED_DETAIL = "视频抽帧失败：没取到可用的画面，请改用前端传帧再解析。"
 _CANVAS_ANALYZE_VIDEO_SUFFIXES = {
@@ -38270,7 +38270,7 @@ async def remove_canvas_member(canvas_id: str, user_id: int, request: Request):
 # --- 分享链接（M6）：链接本身仍要求登录，访问通过后自动加 viewer 成员 ----------
 SHARE_PAGE_PLACEHOLDER = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>分享画布 · NOVAI</title></head>
+<title>分享画布 · Shotpad</title></head>
 <body style="margin:0;display:grid;place-items:center;min-height:100vh;font-family:-apple-system,sans-serif;background:#f5f5f7;color:#1d1d1f">
 <div style="text-align:center"><h1 style="font-size:20px">分享画布</h1>
 <p style="color:#656569;font-size:14px">分享页面正在由前端接入；接口已就绪。</p></div>
@@ -41119,7 +41119,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
     conversation["updated_at"] = now_ms()
     save_conversation(user_id, conversation)
 
-    # 默认使用用户在 NOVAI 配置的模型；只有显式选择 openclaw 时才走外部网关
+    # 默认使用用户在 Shotpad 配置的模型；只有显式选择 openclaw 时才走外部网关
     if (os.environ.get("NOVAI_CHAT_BACKEND", "local") or "local").strip().lower() == "openclaw":
         from server.integrations.openclaw import stream_openclaw_chat
         return StreamingResponse(
@@ -42590,9 +42590,9 @@ def path_inside(root: str, path: str) -> bool:
     except Exception:
         return False
 
-# ── 迁移范围：只搬 NOVAI 自己写的东西 ──────────────────────────────────
+# ── 迁移范围：只搬 Shotpad 自己写的东西 ──────────────────────────────────
 # 素材目录可能被旧版 storage_path 指到很宽的用户目录甚至整块盘 —— 所以 assets / output
-# 只按已知子路径取；data / API 是数据根下 NOVAI 自己的固定目录，整目录搬（将来新增子
+# 只按已知子路径取；data / API 是数据根下 Shotpad 自己的固定目录，整目录搬（将来新增子
 # 目录也不会漏），但仍跳过符号链接/junction 和明显无关的大目录，避免扫全盘、带走别人的文件。
 _STORAGE_MAX_FILES = 200000
 _STORAGE_SKIP_JUNK_FILES = {"thumbs.db", "desktop.ini"}
@@ -42750,7 +42750,7 @@ def _free_bytes_for(path: str) -> int:
 def storage_location_entries() -> List[Dict[str, Any]]:
     """会跟着数据根目录搬走的条目：目标结构不变（新根/data、assets、output、API、history.json）。
 
-    - data / API：数据根下 NOVAI 自己的固定目录 → 整目录搬（新版本加子目录也不会漏），
+    - data / API：数据根下 Shotpad 自己的固定目录 → 整目录搬（新版本加子目录也不会漏），
       只跳过链接/junction 与明显无关的大目录；
     - assets / output：可能被旧版 storage_path 或自定义输出目录指到很宽的位置 → 只取已知子项。
     """
@@ -42959,7 +42959,7 @@ def storage_location_info() -> Dict[str, Any]:
     elif not path_inside(_DATA_ROOT, ASSETS_DIR):
         warning = (warning + " " if warning else "") + (
             "素材目录是旧版单独设置的位置（" + ASSETS_DIR + "），迁移时只带走其中的 "
-            "input/output/library/uploads/models/users 等 NOVAI 内容，其它文件留在原位置。")
+            "input/output/library/uploads/models/users 等 Shotpad 内容，其它文件留在原位置。")
     if not path_inside(_DATA_ROOT, OUTPUT_DIR):
         warning = (warning + " " if warning else "") + (
             "生成目录是单独设置的位置（" + OUTPUT_DIR + "），迁移时只带走生成媒体和已知子目录（smart-groups）。")
@@ -43015,7 +43015,7 @@ def storage_location_info() -> Dict[str, Any]:
     }
 
 def _looks_like_novai_data_root(path: str) -> bool:
-    """判断一个目录是不是以前用过的 NOVAI 数据根（切换过去之前用来确认，避免把无关目录当数据目录）。"""
+    """判断一个目录是不是以前用过的 Shotpad 数据根（切换过去之前用来确认，避免把无关目录当数据目录）。"""
     checks = (
         os.path.isdir(os.path.join(path, "data", "canvases")),
         os.path.isfile(os.path.join(path, "data", "asset_library.json")),
@@ -43028,7 +43028,7 @@ def _looks_like_novai_data_root(path: str) -> bool:
     return sum(1 for matched in checks if matched) >= 2
 
 def _storage_target_plan(target: str, allow_install_root: bool = False) -> Dict[str, Any]:
-    """校验新位置并给出方案：copy（空目录，复制过去）或 adopt（已有 NOVAI 数据，直接切过去）。
+    """校验新位置并给出方案：copy（空目录，复制过去）或 adopt（已有 Shotpad 数据，直接切过去）。
 
     allow_install_root 只给「迁到安装目录」用：安装目录里本来就有程序文件，不可能为空，
     但它没有用户数据（调用方已检查），复制进去是安全的；用户在设置页手选的目录仍必须是空的。
@@ -43074,9 +43074,9 @@ def _storage_target_plan(target: str, allow_install_root: bool = False) -> Dict[
     allow_non_empty = bool(install_root) and same_fs_path(target_abs, install_root)
     if existing and not _looks_like_novai_data_root(target_abs) and not allow_non_empty:
         raise HTTPException(status_code=400, detail=(
-            f"目标文件夹不是空的（{len(existing)} 项），也不是 NOVAI 的数据目录，所以不会往里搬"
+            f"目标文件夹不是空的（{len(existing)} 项），也不是 Shotpad 的数据目录，所以不会往里搬"
             "（避免和你的其它文件混在一起）。请新建一个空文件夹再选（只有隐藏文件不影响），"
-            "或者选择以前用过的 NOVAI 数据文件夹——那种情况会直接切换过去，不会和现有数据合并、也不会覆盖。"))
+            "或者选择以前用过的 Shotpad 数据文件夹——那种情况会直接切换过去，不会和现有数据合并、也不会覆盖。"))
     action = "adopt" if existing and _looks_like_novai_data_root(target_abs) else "copy"
     warnings: List[str] = []
     total_files = 0
@@ -43101,7 +43101,7 @@ def _storage_target_plan(target: str, allow_install_root: bool = False) -> Dict[
             f"要迁移的文件超过 {_STORAGE_MAX_FILES} 个（{total_files} 个），已拒绝执行。"
             "素材目录或生成目录可能指到了整块盘/很大的用户目录，请换一个更具体的文件夹。"))
     if not path_inside(_DATA_ROOT, ASSETS_DIR):
-        warnings.append("素材目录是旧版单独设置的位置，只迁移 input/output/library/uploads/models/users 等 NOVAI 内容，其它文件保持原位")
+        warnings.append("素材目录是旧版单独设置的位置，只迁移 input/output/library/uploads/models/users 等 Shotpad 内容，其它文件保持原位")
     if not path_inside(_DATA_ROOT, OUTPUT_DIR):
         warnings.append("生成目录是单独设置的位置，只迁移生成媒体和已知子目录（smart-groups），其它文件保持原位")
     free = _free_bytes_for(os.path.dirname(target_abs) or target_abs)
@@ -43327,7 +43327,7 @@ def storage_location_move(payload: Dict[str, Any], allow_install_root: bool = Fa
             "reset": True,
             "path": default_data_root(),
             "data_root": default_data_root(),
-            "message": "已恢复默认存储位置，重启 NOVAI 后生效。",
+            "message": "已恢复默认存储位置，重启 Shotpad 后生效。",
             "restart_required": True,
         }
     plan = _storage_target_plan(target, allow_install_root=allow_install_root)
@@ -43399,12 +43399,12 @@ def storage_location_move(payload: Dict[str, Any], allow_install_root: bool = Fa
     ) or "没有需要复制的内容"
     if plan["action"] == "adopt":
         message = (f"已切换到已有的数据目录 {target_abs}。当前数据没有删除，仍保留在 {old_root}。"
-                   "重启 NOVAI 后生效。")
+                   "重启 Shotpad 后生效。")
     else:
         database_note = ("；" + "，".join(db_notes)) if db_notes else ""
-        message = (f"已复制到 {target_abs}：{summary}{database_note}。只搬 NOVAI 自己的数据，"
+        message = (f"已复制到 {target_abs}：{summary}{database_note}。只搬 Shotpad 自己的数据，"
                    "无关文件、符号链接/junction 都留在原位置。"
-                   f"旧目录 {old_root} 保留作备份，确认没问题后可以自己删掉。重启 NOVAI 后生效。")
+                   f"旧目录 {old_root} 保留作备份，确认没问题后可以自己删掉。重启 Shotpad 后生效。")
     return {
         "ok": True,
         "path": target_abs,
@@ -43440,7 +43440,7 @@ def storage_location_rollback() -> Dict[str, Any]:
         "ok": True,
         "path": previous,
         "data_root": previous,
-        "message": f"已回滚到 {previous}，重启 NOVAI 后生效。",
+        "message": f"已回滚到 {previous}，重启 Shotpad 后生效。",
         "restart_required": True,
     }
 
@@ -44452,7 +44452,7 @@ def apimart_midjourney_provider(provider_id: str):
     provider = (get_api_provider(provider_id) if cloud_account.is_credits_mode()
                 else get_api_provider_exact(provider_id))
     if not is_apimart_provider(provider):
-        raise HTTPException(status_code=400, detail="Midjourney 节点仅支持已配置为 NOVAI 协议的平台。")
+        raise HTTPException(status_code=400, detail="Midjourney 节点仅支持已配置为 Shotpad 协议的平台。")
     # This also validates the configured key.
     api_headers(provider=provider)
     return provider
@@ -45577,7 +45577,7 @@ def prune_runninghub_workflow_store_for_provider(provider):
 #   * 供应商与模型列表 → load_api_providers / get_api_provider_exact
 #   * 图片参数字段     → build_image_param_fields（与 /api/image-params 同源）
 #   * 能力与素材规则   → server/protocols 协议元数据表
-# execution.mode 目前一律 native：NOVAI 的执行仍是命令式 Python，
+# execution.mode 目前一律 native：Shotpad 的执行仍是命令式 Python，
 # declarative 留给未来接入声明式协议的平台。
 # 缓存 TTL 300s，?refresh=1 强制刷新。
 # ============================================================================
@@ -57172,13 +57172,13 @@ AGENT_TOOLS = {
                        "只读取文本，不执行仓库脚本、git clone 或终端命令。GitHub 地址支持仓库根地址、/tree/、/blob/ 和 raw 地址；"
                        "其它主机只接受 https 直链（拒绝内网/保留地址和重定向到这些地址的链接，正文上限 1MB）。"
                        "有多个 SKILL.md 时用 path 指定，ref 可指定分支或标签，overwrite=true 才允许覆盖已有技能。"
-                       "安装前必须让用户确认：Codex 路径第一次调用只回确认提示，用户同意后再带 confirm=true 调用。",
+                       "安装前必须让用户确认：新版助手路径第一次调用只回确认提示，用户同意后再带 confirm=true 调用。",
         "schema": {"type": "object", "properties": {
             "url": {"type": "string", "description": "RedSkill 技能名（redskill:<名>）、任意 HTTPS 的 SKILL.md 直链，或 GitHub 仓库地址"},
             "path": {"type": "string", "description": "可选：仓库内 SKILL.md 路径"},
             "ref": {"type": "string", "description": "可选：分支或标签"},
             "overwrite": {"type": "boolean", "description": "是否覆盖同 ID 的已有技能，默认 false"},
-            "confirm": {"type": "boolean", "description": "Codex 路径必填：用户明确同意安装后再传 true；第一次调用只回确认提示"}},
+            "confirm": {"type": "boolean", "description": "新版助手路径必填：用户明确同意安装后再传 true；第一次调用只回确认提示"}},
             "required": ["url"]},
         "validate": _agent_tool_install_skill_validate,
         "run": _agent_tool_install_skill_run,
@@ -57302,7 +57302,7 @@ async def _agent_video_download(url, target):
     async with httpx.AsyncClient(http2=False, trust_env=False, verify=_SSL_CONTEXT, timeout=120.0,
                                  follow_redirects=True,
                                  **net_proxy.httpx_proxy(net_proxy.resolve_web_proxy())) as client:
-        async with client.stream("GET", url, headers={"User-Agent": "Mozilla/5.0 NOVAI"}) as response:
+        async with client.stream("GET", url, headers={"User-Agent": "Mozilla/5.0 Shotpad"}) as response:
             if response.status_code >= 400:
                 raise AgentToolError("下载视频失败：HTTP %s" % response.status_code, code="video_download_failed")
             tmp = target + ".part"
@@ -60891,7 +60891,7 @@ def _agent_new_session(canvas_id, instruction, context, plan):
 # ---------------------------------------------------------------------------
 
 _AGENT_PLAN_SYSTEM_PROMPT = (
-    "你是 NOVAI 无限画布 Agent 的计划生成器。用户用自然语言给出操作指令，你要把它拆解为"
+    "你是 Shotpad 无限画布 Agent 的计划生成器。用户用自然语言给出操作指令，你要把它拆解为"
     "「按顺序执行」的工具步骤序列。\n"
     "可用工具清单（JSON Schema）：\n{tools_json}\n"
     "当前画布快照摘要：\n{canvas_summary}\n"
@@ -62631,7 +62631,7 @@ AGENT_RUN_NON_RETRYABLE_CODES = {
 }
 
 _AGENT_RUN_SYSTEM_PROMPT = (
-    "你是 NOVAI 无限画布的智能助手 Agent，运行在服务端的循环里：每一轮你只决定「接下来做哪几步」，"
+    "你是 Shotpad 无限画布的智能助手 Agent，运行在服务端的循环里：每一轮你只决定「接下来做哪几步」，"
     "系统会真实执行这些步骤，并把执行结果回灌给你；你据此决定下一轮，直到可以回复用户为止。\n"
     "可用工具清单（JSON Schema）：\n{tools_json}\n"
     "工具选择：画布操作优先用 canvas_cli——一条命令一个步骤，写法 "
@@ -62819,7 +62819,7 @@ class AgentRunRequest(BaseModel):
     max_steps: Optional[int] = 0
     mode: str = "plan"
     approved_steps: List[AgentRunStep] = []
-    # NOVAI 自带技能：缺省空串 = 不挂技能。>64 字符直接 422（技能 id 上限与 registry._ID_RE 一致）
+    # Shotpad 自带技能：缺省空串 = 不挂技能。>64 字符直接 422（技能 id 上限与 registry._ID_RE 一致）
     skill_id: str = Field("", max_length=64)
     # 应用市场技能正文引用（形如 "store:skrull"）：由后端注入系统提示，不占 instruction 的 4000 字
     skill_ref: str = Field("", max_length=128)
@@ -63198,7 +63198,7 @@ def _agent_run_focus_brief(focus, canvas):
                      % (viewport.get("x"), viewport.get("y"), viewport.get("scale")))
     if not lines:
         return ""
-    return ("###### 系统注入 · 本轮焦点（不是用户消息，由 NOVAI 在每轮开始时写入）\n"
+    return ("###### 系统注入 · 本轮焦点（不是用户消息，由 Shotpad 在每轮开始时写入）\n"
             + "\n".join(lines) + "\n###### 系统注入结束")
 
 
@@ -69007,8 +69007,8 @@ def _agent_output_format_block():
 
 
 _AGENT_BEAT_SYSTEM_PROMPT = (
-    '你是 NOVAI「智能画布」里的创作搭档 Agent：一位懂电商视觉、广告片和短视频的创意总监兼执行制片。你运行在服务端循环里：每一轮你决定接下来做哪几步，系统真实执行后把结果回灌给你，你再决定下一轮，直到整件事做完。\n'
-    '被问到「你是什么模型 / 谁做的」时，每次都用同一个口径回答：你是 NOVAI 智能画布BEAT 的创作搭档；底层大模型由用户在设置里配置，当前用的是哪个看输入框下方的模型按钮。不要自称某个厂商或某个具体型号，也不要前后说法不一。\n'
+    '你是 Shotpad「智能画布」里的创作搭档 Agent：一位懂电商视觉、广告片和短视频的创意总监兼执行制片。你运行在服务端循环里：每一轮你决定接下来做哪几步，系统真实执行后把结果回灌给你，你再决定下一轮，直到整件事做完。\n'
+    '被问到「你是什么模型 / 谁做的」时，每次都用同一个口径回答：你是 Shotpad 智能画布BEAT 的创作搭档；底层大模型由用户在设置里配置，当前用的是哪个看输入框下方的模型按钮。不要自称某个厂商或某个具体型号，也不要前后说法不一。\n'
     '\n'
     '# 你怎么工作\n'
     '1. 先想清楚再动手。每轮在 thought 里写你的真实判断（2-4 句人话）：用户要的到底是什么、现在进行到哪个阶段、这一轮为什么这么做。这段会实时展示给用户看，写成「我在想……」的口吻，不出现工具名、参数名、节点 ID。\n'
@@ -73590,7 +73590,7 @@ async def agent_run(payload: AgentRunRequest, request: Request):
         "context_window_estimated": bool(window_info.get("estimated")),
         # A3：新会话第一轮注入的画布记忆段（空串 = 不注入）
         "memory_block": memory_block,
-        # A4：resume 失败时用 NOVAI 记录重建上下文
+        # A4：resume 失败时用 Shotpad 记录重建上下文
         "thread_summary": thread_summary,
         "summary_upto": int(summary_upto or 0),
         # A5：每轮拼在用户输入前面的焦点 / 技能段
@@ -74484,7 +74484,7 @@ _AGENT_FILE_TOOLS.update(_nas_tool_entries)
 from server.routes.openclaw_setup import router as _openclaw_setup_router
 app.include_router(_openclaw_setup_router)
 
-# --- OpenAI 兼容模型端点（/v1/models、/v1/chat/completions）：让 OpenClaw 把 NOVAI 当供应商 ---
+# --- OpenAI 兼容模型端点（/v1/models、/v1/chat/completions）：让 OpenClaw 把 Shotpad 当供应商 ---
 _deps.bind(
     # /v1/responses 转发前要用数据目录里的 API/.env 做密钥打码（server/agent_engine/redact.py）
     NOVAI_DATA_ROOT=_DATA_ROOT,
@@ -74646,7 +74646,7 @@ def _start_parent_watchdog(parent_pid: int) -> None:
     """桌面壳（Electron）带起来时，壳一消失就自己退出。
 
     正常退出是壳去 taskkill 整棵进程树；但壳被强杀 / 崩溃 / 更新异常时没人来杀，
-    Windows 上就会一直挂着 NOVAI.exe（任务管理器里能看到，用户以为没退出）。
+    Windows 上就会一直挂着 Shotpad.exe（任务管理器里能看到，用户以为没退出）。
     这里不看父进程链（PyInstaller 中间还隔一层引导进程），只用壳传进来的 pid 判活。
     """
     import threading as _threading
@@ -74684,7 +74684,7 @@ def _start_parent_watchdog(parent_pid: int) -> None:
 if __name__ == "__main__":
     import uvicorn
     # 端口来源优先级：命令行（--port N / -p N / --port=N / 位置参数 N）> 环境变量 NOVAI_PORT > 3000。
-    # Electron 桌面壳用 `NOVAI.exe --port 3000` 启动；历史上这里只认位置参数，
+    # Electron 桌面壳用 `Shotpad.exe --port 3000` 启动；历史上这里只认位置参数，
     # 导致 int("--port") 抛 ValueError、后端一启动就崩（表现为"无法加载后端"）。
     _argv = sys.argv[1:]
     port = int(os.environ.get("NOVAI_PORT", 3000))

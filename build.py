@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""NOVAI Desktop 打包脚本 — Windows + Mac 双平台"""
+"""Shotpad Desktop 打包脚本 — Windows + Mac 双平台"""
 import os, sys, shutil, subprocess, platform
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DIST = os.path.join(ROOT, 'dist-desktop')
-APP_NAME = 'NOVAI'
+APP_NAME = 'Shotpad'
 
 def run(cmd, cwd=ROOT):
     print(f'  $ {cmd}')

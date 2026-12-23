@@ -1,10 +1,10 @@
 @echo off
 chcp 65001 >nul 2>&1
 cd /d "%~dp0"
-title NOVAI 安装
+title Shotpad 安装
 
 echo ============================================
-echo   NOVAI - 一键安装（开箱即用）
+echo   Shotpad - 一键安装（开箱即用）
 echo ============================================
 echo.
 

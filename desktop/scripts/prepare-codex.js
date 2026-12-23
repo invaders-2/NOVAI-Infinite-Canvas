@@ -62,7 +62,7 @@ function usageText() {
         '      平台也可用环境变量 NOVAI_CODEX_TARGET 指定；省略时取本机平台。',
         '可选：--cache <dir>（默认 desktop/.cache/novai-agent）、--out <dir>（默认 desktop/vendor/novai-agent）、',
         '      --stage <dir>（按安装布局复制到 <dir>/novai-agent/：build-all.py 传 dist-desktop，',
-        '                    build-mac.py 传 NOVAI.app/Contents/Resources）、',
+        '                    build-mac.py 传 Shotpad.app/Contents/Resources）、',
         '      --offline（只准用缓存，缺件直接失败，测试用）。',
     ].join('\n');
 }
@@ -142,7 +142,7 @@ function upstreamBinaryName(platform) {
 function bundleLocationLabel(platform) {
     return String(platform).indexOf('win32') === 0
         ? 'resources/novai-agent/（Windows：<安装目录>/resources/novai-agent/）'
-        : 'NOVAI.app/Contents/Resources/novai-agent/（macOS）';
+        : 'Shotpad.app/Contents/Resources/novai-agent/（macOS）';
 }
 
 // spec 里的 license / notice 是相对随包目录的路径（新版收进 THIRD_PARTY_NOTICES/），
@@ -222,7 +222,7 @@ function writeBundleFiles(options) {
 }
 
 // 按「装进安装目录后的布局」复制：<stage>/<bundleDir>/。
-// Windows 传统安装包装到 $INSTDIR\novai-agent，mac 放 NOVAI.app/Contents/Resources/novai-agent，
+// Windows 传统安装包装到 $INSTDIR\novai-agent，mac 放 Shotpad.app/Contents/Resources/novai-agent，
 // 与 Electron 的 Resources/novai-agent 同名同内容——launcher.py 只认这一处规则。
 function stageBundle(sourceDir, stageRoot) {
     const target = path.join(path.resolve(stageRoot), bundleSpec.bundleDir);

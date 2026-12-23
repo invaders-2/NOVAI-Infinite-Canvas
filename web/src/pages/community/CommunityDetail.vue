@@ -282,9 +282,9 @@ watch(() => props.itemId, load);
                 <div v-if="loading" class="cd-loading">正在打开作品…</div>
                 <div v-else-if="needLogin" class="cd-fail">
                     <NvIcon name="cloud" />
-                    <b>需要登录 NOVAI 账号</b>
+                    <b>需要登录 Shotpad 账号</b>
                     <span>登录后就能浏览云端社区的作品</span>
-                    <button type="button" class="nv-btn primary sm" @click="openCloudLogin()">登录 NOVAI</button>
+                    <button type="button" class="nv-btn primary sm" @click="openCloudLogin()">登录 Shotpad</button>
                 </div>
                 <div v-else-if="failed" class="cd-fail">
                     <NvIcon name="alert" />
@@ -338,7 +338,7 @@ watch(() => props.itemId, load);
                         <img v-if="avatarSrc" :src="avatarSrc" alt="" @error="avatarBroken = true" />
                         <template v-else>{{ avatarText(author) || authorInitial(author) }}</template>
                     </button>
-                    <button type="button" class="nm" @click="openAuthor">{{ author.nickname || (cloudMode ? 'NOVAI 用户' : '局域网用户') }}</button>
+                    <button type="button" class="nm" @click="openAuthor">{{ author.nickname || (cloudMode ? 'Shotpad 用户' : '局域网用户') }}</button>
                     <span class="dot" :class="{ off: !online }" aria-hidden="true"></span>
                     <small>{{ publishedText }}</small>
                 </div>

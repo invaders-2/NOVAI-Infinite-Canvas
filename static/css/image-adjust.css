@@ -1,4 +1,4 @@
-/* ═══ NOVAI 专业调色面板（image-adjust-editor.js，iaj- 前缀）═══
+/* ═══ Shotpad 专业调色面板（image-adjust-editor.js，iaj- 前缀）═══
    两个画布编辑器共用；放在 glide.css 之前加载。黑白灰为主，只有白平衡 / HSL / 色轮用低饱和彩色（用户已确认）。
    无描边：层级靠底色和投影；输入框聚焦只加深底色。 */
 .iaj{

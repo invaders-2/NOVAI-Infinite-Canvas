@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI 思考强度（think_level）真值源 + 上游参数映射（厂商文档 + APIMart 实测）。
+"""Shotpad 思考强度（think_level）真值源 + 上游参数映射（厂商文档 + APIMart 实测）。
 
 证据来源
 --------
@@ -474,14 +474,14 @@ def think_request_fields(protocol: Any, model: Any, think_level: Any,
 
 
 # Codex app-server 的 ReasoningEffort（0.139 枚举 minimal/low/medium/high/xhigh）。
-# NOVAI 的 max 没有对应档，收敛到 xhigh；不发明枚举里没有的取值。
+# Shotpad 的 max 没有对应档，收敛到 xhigh；不发明枚举里没有的取值。
 CODEX_EFFORT_WIRE: Dict[str, str] = {
     "low": "low", "mid": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh",
 }
 
 
 def codex_effort(model: Any, think_level: Any) -> str:
-    """NOVAI 档位 -> Codex turn/start 的 effort；模型在真值源里没有档位时返回空串。
+    """Shotpad 档位 -> Codex turn/start 的 effort；模型在真值源里没有档位时返回空串。
 
     Codex 的 app-server 只认 minimal/low/medium/high/xhigh（没有 max / 五档里的极高之外的值）。
     档位不在该模型支持集合里时先收敛（与 chat 侧同一套 _clamp_level_to_model），再映射。
@@ -502,9 +502,9 @@ CODEX_LEVEL_THINK: Dict[str, str] = {
 
 
 def codex_effort_to_think_level(model: Any, effort: Any) -> str:
-    """Codex ReasoningEffort -> NOVAI canonical 档位（Codex 上游请求回到我们这里时的还原）。
+    """Codex ReasoningEffort -> Shotpad canonical 档位（Codex 上游请求回到我们这里时的还原）。
 
-    Codex 发到 /v1/responses 的是它自己的枚举，不是 NOVAI 档位：minimal/low/medium/high 直接
+    Codex 发到 /v1/responses 的是它自己的枚举，不是 Shotpad 档位：minimal/low/medium/high 直接
     还成 low/low/mid/high；xhigh 在 Codex 侧同时代表 canonical 的 xhigh 与 max（max 没有独立
     枚举，codex_effort 把 max 收敛成 xhigh），所以按模型能力还原——支持 xhigh 就是 xhigh，
     只支持 max 就是 max，都不支持取 high。
@@ -524,7 +524,7 @@ def codex_effort_to_think_level(model: Any, effort: Any) -> str:
 
 
 def think_level_from_wire(model: Any, effort: Any) -> str:
-    """转换层实际该用的 NOVAI 档位：先按 Codex 枚举回推，认不出来再当 canonical 用。
+    """转换层实际该用的 Shotpad 档位：先按 Codex 枚举回推，认不出来再当 canonical 用。
 
     canonical 的 low/high 与 Codex 同值，回推结果一样；canonical 的 mid/max 只在非 Codex
     客户端里出现（Codex 枚举里没有），回推为空时原样保留。

@@ -94,14 +94,14 @@ async function checkLocation() {
 }
 async function applyLocation(target) {
     locBusy.value = true;
-    locStatus.value = target ? '正在复制数据，请不要关闭 NOVAI（文件大的话要等一会儿）…' : '正在保存设置…';
+    locStatus.value = target ? '正在复制数据，请不要关闭 Shotpad（文件大的话要等一会儿）…' : '正在保存设置…';
     try {
         const r = await fetch('/api/config/storage', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: target }) });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
         locPlan.value = null;
-        locDone.value = String(data.message || '已保存，重启 NOVAI 后生效。');
-        toast('存储位置已更新，重启 NOVAI 后生效', { icon: 'check', duration: 6000 });
+        locDone.value = String(data.message || '已保存，重启 Shotpad 后生效。');
+        toast('存储位置已更新，重启 Shotpad 后生效', { icon: 'check', duration: 6000 });
         await loadLocation();
         refreshStorage();
     } catch (e) {
@@ -111,13 +111,13 @@ async function applyLocation(target) {
     locStatus.value = '';
 }
 async function rollbackLocation() {
-    if (typeof confirm === 'function' && !confirm('回滚到上一次的存储位置？数据一直留着，这里只是把设置指回去，重启 NOVAI 后生效。')) return;
+    if (typeof confirm === 'function' && !confirm('回滚到上一次的存储位置？数据一直留着，这里只是把设置指回去，重启 Shotpad 后生效。')) return;
     locBusy.value = true;
     try {
         const r = await fetch('/api/config/storage/rollback', { method: 'POST' });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.detail || ('HTTP ' + r.status));
-        locDone.value = String(data.message || '已回滚，重启 NOVAI 后生效。');
+        locDone.value = String(data.message || '已回滚，重启 Shotpad 后生效。');
         await loadLocation();
         refreshStorage();
     } catch (e) { toast('回滚失败：' + ((e && e.message) || '接口不可用'), { danger: true, icon: 'alert' }); }
@@ -125,7 +125,7 @@ async function rollbackLocation() {
     locStatus.value = '';
 }
 async function resetLocation() {
-    if (typeof confirm === 'function' && !confirm('恢复默认存储位置？这里只改设置，不会搬动或删除数据，重启 NOVAI 后生效。')) return;
+    if (typeof confirm === 'function' && !confirm('恢复默认存储位置？这里只改设置，不会搬动或删除数据，重启 Shotpad 后生效。')) return;
     await applyLocation('');
 }
 
@@ -617,8 +617,8 @@ async function saveCloudServerUrl() {
     try {
         await saveCloudServer(url);
         cloudSrvDraft.value = cloudServer.baseUrl || url;
-        cloudSrvSaved.value = '服务器地址已更新，请重新登录 NOVAI 账号';
-        toast('服务器地址已更新，请重新登录 NOVAI 账号', { icon: 'check', duration: 6000 });
+        cloudSrvSaved.value = '服务器地址已更新，请重新登录 Shotpad 账号';
+        toast('服务器地址已更新，请重新登录 Shotpad 账号', { icon: 'check', duration: 6000 });
     } catch (e) {
         toast((e && e.message) || '保存服务器地址失败', { danger: true, icon: 'alert' });
     } finally {
@@ -725,10 +725,10 @@ onMounted(() => {
     <div>
         <SetCard title="窗口行为" desc="控制窗口关闭与启动时的行为。">
             <SetRow label="关闭时最小化到系统托盘" desc="点击关闭按钮后隐藏到托盘而非退出"><NvSwitch :model-value="g.closeToTray" label="关闭时最小化到系统托盘" @update:model-value="save('closeToTray', $event)" /></SetRow>
-            <SetRow label="显示系统托盘图标" desc="在任务栏托盘区显示 NOVAI 图标"><NvSwitch :model-value="g.showTray" label="显示系统托盘图标" @update:model-value="save('showTray', $event)" /></SetRow>
+            <SetRow label="显示系统托盘图标" desc="在任务栏托盘区显示 Shotpad 图标"><NvSwitch :model-value="g.showTray" label="显示系统托盘图标" @update:model-value="save('showTray', $event)" /></SetRow>
         </SetCard>
         <SetCard title="启动" desc="控制软件启动时的行为。">
-            <SetRow label="开机自启动" desc="系统启动时自动运行 NOVAI"><NvSwitch :model-value="g.autoStart" label="开机自启动" @update:model-value="save('autoStart', $event)" /></SetRow>
+            <SetRow label="开机自启动" desc="系统启动时自动运行 Shotpad"><NvSwitch :model-value="g.autoStart" label="开机自启动" @update:model-value="save('autoStart', $event)" /></SetRow>
             <SetRow label="恢复上次窗口状态" desc="启动时恢复上次关闭时的窗口大小和位置"><NvSwitch :model-value="g.restoreWindow" label="恢复上次窗口状态" @update:model-value="save('restoreWindow', $event)" /></SetRow>
         </SetCard>
         <SetCard title="存储位置" desc="数据库、画布、素材库、生成文件都放在这个目录下；换盘时整份搬过去，旧目录保留。">
@@ -739,7 +739,7 @@ onMounted(() => {
                     <button type="button" class="nv-btn sm ghost" @click="openDataFolder"><NvIcon name="folder" />打开</button>
                 </div>
             </SetRow>
-            <SetRow v-if="loc.info && loc.info.restart_required" label="等待重启" desc="设置已保存，重启 NOVAI 后才会切过去；旧位置的数据一个都没删，随时可以回滚">
+            <SetRow v-if="loc.info && loc.info.restart_required" label="等待重启" desc="设置已保存，重启 Shotpad 后才会切过去；旧位置的数据一个都没删，随时可以回滚">
                 <span class="loc-note">{{ loc.info.configured_data_root || '默认位置' }}</span>
             </SetRow>
             <SetRow label="会一起迁移的内容" :desc="'共 ' + locTotal.files + ' 个文件 · ' + formatBytes(locTotal.bytes)" stack>
@@ -747,7 +747,7 @@ onMounted(() => {
                     <span v-for="item in locItems" :key="item.name" class="loc-chip">{{ item.name }} <i>{{ item.files }}</i></span>
                 </div>
             </SetRow>
-            <SetRow label="新位置" desc="选一个空文件夹，或已有 NOVAI 数据的文件夹；先检查再迁移（迁移期间请别同时生成或编辑），失败不会丢数据" stack>
+            <SetRow label="新位置" desc="选一个空文件夹，或已有 Shotpad 数据的文件夹；先检查再迁移（迁移期间请别同时生成或编辑），失败不会丢数据" stack>
                 <div class="loc-form">
                     <label class="nv-field loc-input"><input v-model="locTarget" type="text" placeholder="例如 D:\NOVAI 或 /Volumes/Data/NOVAI" aria-label="新的存储位置" autocomplete="off" spellcheck="false" @input="locPlan = null"></label>
                     <button type="button" class="nv-btn sm ghost" :disabled="locBusy" @click="pickLocationFolder"><NvIcon name="folder" />浏览</button>
@@ -847,13 +847,13 @@ onMounted(() => {
                 <NvSwitch :model-value="network.skip_ssl_verify" label="跳过 SSL 校验" @update:model-value="v => saveNetwork('skip_ssl_verify', v)" />
             </SetRow>
         </SetCard>
-        <SetCard title="云服务" desc="登录 NOVAI 账号、积分充值背后的服务器地址。默认官方地址；自定义服务器仅填你自己信任的地址。">
+        <SetCard title="云服务" desc="登录 Shotpad 账号、积分充值背后的服务器地址。默认官方地址；自定义服务器仅填你自己信任的地址。">
             <SetRow label="服务器地址" :desc="cloudServer.envOverride ? '当前由环境变量 NOVAI_CLOUD_BASE_URL 指定，这里的修改会被环境变量覆盖' : '默认 ' + cloudServer.defaultUrl + '；修改后旧登录令牌会被清掉'">
                 <label class="nv-field cs-url"><input v-model="cloudSrvDraft" type="text" placeholder="https://你的服务器地址" aria-label="云服务器地址" autocomplete="off" spellcheck="false" /></label>
                 <button type="button" class="nv-btn sm ghost" :disabled="cloudSrvBusy" @click="useDefaultCloudServer">恢复默认</button>
                 <button type="button" class="nv-btn sm" :disabled="cloudSrvBusy" @click="saveCloudServerUrl">{{ cloudSrvBusy ? '保存中…' : '保存' }}</button>
             </SetRow>
-            <SetRow label="当前生效" desc="保存新地址后需要重新登录 NOVAI 账号">
+            <SetRow label="当前生效" desc="保存新地址后需要重新登录 Shotpad 账号">
                 <span class="cs-badge" :class="{ custom: cloudServer.custom }"><NvIcon name="cloud" />{{ cloudServer.baseUrl || '—' }}</span>
             </SetRow>
             <SetRow label="视频组件 ffmpeg" :desc="ffmpegComponentText">

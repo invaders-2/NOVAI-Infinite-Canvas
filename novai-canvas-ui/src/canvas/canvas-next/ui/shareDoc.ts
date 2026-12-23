@@ -411,7 +411,7 @@ export function previewDocOf(doc: CanvasDoc | null | undefined): { nodes: Previe
  */
 export function shareRequestError(status: number, detail?: string): string {
   const text = String(detail || "").trim();
-  if (status === 0) return "连不上 NOVAI 服务，检查网络后重试";
+  if (status === 0) return "连不上 Shotpad 服务，检查网络后重试";
   if (status === 401) return text || "登录状态已过期，重新登录后再试";
   if (status === 403) return text || "没有权限执行这个操作";
   if (status === 404) return text || "这条分享已经不存在，刷新后再试";
@@ -424,7 +424,7 @@ export function shareRequestError(status: number, detail?: string): string {
 /** 分享页/克隆前的错误文案：400 格式 / 401 口令 / 403 权限 / 404 撤销 / 410 过期 / 502 离线。 */
 export function shareErrorMessage(status: number, detail?: string): string {
   const text = String(detail || "").trim();
-  if (status === 0) return "连不上 NOVAI 服务：确认后端还在运行、两台机器在同一个局域网。";
+  if (status === 0) return "连不上 Shotpad 服务：确认后端还在运行、两台机器在同一个局域网。";
   if (status === 400) return text || "这不像一条分享链接，检查后重试。";
   if (status === 401) return text || "对方的局域网口令不一致，让对方重新发一次链接。";
   if (status === 403) return text || "这个分享只允许查看，不能克隆。";
@@ -432,7 +432,7 @@ export function shareErrorMessage(status: number, detail?: string): string {
   if (status === 410) return "这个分享链接已过期，请让分享者重新生成一个。";
   if (status === 413) return "已超过本机设置的分享快照上限：可调大 NOVAI_LAN_JSON_MAX_BYTES（0 = 不限）后重试。";
   if (status === 504) return "对方的画布读取超时（画布较大或网络较慢），点「重试」再来一次。";
-  if (status === 502) return text || "连不上对方的电脑：确认对方还在运行 NOVAI、两台机器在同一个局域网。";
+  if (status === 502) return text || "连不上对方的电脑：确认对方还在运行 Shotpad、两台机器在同一个局域网。";
   if (status >= 500) return text || "分享所在的电脑出了点问题，稍后再试一次。";
   return text || "打开分享失败，请稍后再试。";
 }

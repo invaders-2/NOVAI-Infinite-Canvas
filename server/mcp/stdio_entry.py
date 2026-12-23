@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""主程序内置的 MCP stdio 服务：python3 main.py --mcp（打包后是 NOVAI --mcp）。
+"""主程序内置的 MCP stdio 服务：python3 main.py --mcp（打包后是 Shotpad --mcp）。
 
 外部 Agent（Claude Desktop / Codex / Claude CLI / Kimi / Hermes / DSH 等）spawn 这条命令，
 一行一条 JSON-RPC 走 stdin/stdout。stdout 只写协议 JSON，所有日志走 stderr。
-默认连本机已运行的 NOVAI：NOVAI_BASE_URL，端口取 NOVAI_PORT（主程序启动时会回写实际端口），
+默认连本机已运行的 Shotpad：NOVAI_BASE_URL，端口取 NOVAI_PORT（主程序启动时会回写实际端口），
 都没给就按 3000 —— 这条默认值只给人手动调试用。引擎子进程（有 MCP_ENV_FILE 或 argv 带
 --engine）缺配置时直接以 78 退出：3000 是正式安装版，而后端对 127.0.0.1 是本机信任，
 env 一丢就会把工具调用写进用户正在用的画布（交付四-2 事故就是这条路径）。

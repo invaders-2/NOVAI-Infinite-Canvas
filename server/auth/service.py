@@ -298,7 +298,7 @@ def register(username: Any, password: Any, invite_code: Any, ip: str = "", ua: s
         # 填了邀请码就按邀请码走（开放注册时也能用邀请码拿到 team / admin 角色）
         user = store.register_with_invite(name, passwords.hash_password(pwd), code, now_seconds())
     else:
-        # 开放注册，或者这台 NOVAI 还没有任何账号：第一个账号是管理员
+        # 开放注册，或者这台 Shotpad 还没有任何账号：第一个账号是管理员
         user = store.register_open(name, passwords.hash_password(pwd), now_seconds())
     token = _issue_session(user["id"], ip, ua)
     _run_claim_hook(user)
@@ -536,12 +536,12 @@ def create_user(username: Any, password: Any, role: str = "user") -> Dict[str, A
 
 def _new_invite_code() -> str:
     """6 位数字、首位非 0：100 万种组合，后台可念可抄。
-    旧格式 NOVAI-XXXX-XXXX-XXXX 只保留“能读出来”的兼容，不再新生成。"""
+    旧格式 Shotpad-XXXX-XXXX-XXXX 只保留“能读出来”的兼容，不再新生成。"""
     return str(secrets.randbelow(900000) + 100000)
 
 
 def normalize_invite_code(code: Any) -> str:
-    """新码是纯数字，历史码带 NOVAI- 前缀与中划线：统一去空白转大写后查库。"""
+    """新码是纯数字，历史码带 Shotpad- 前缀与中划线：统一去空白转大写后查库。"""
     return str(code or "").strip().upper()
 
 

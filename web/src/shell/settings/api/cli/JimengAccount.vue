@@ -161,7 +161,7 @@ onBeforeUnmount(() => { alive = false; stopPoll(); });
         </button>
         <Transition name="jm-f">
             <div v-if="login" class="jm-login">
-                <div v-if="login.qr" class="jm-qr"><img :src="login.qr" alt="NOVAI 登录二维码"></div>
+                <div v-if="login.qr" class="jm-qr"><img :src="login.qr" alt="Shotpad 登录二维码"></div>
                 <pre class="jm-pre">{{ login.text }}</pre>
             </div>
         </Transition>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NOVAI 一键构建脚本 — PyInstaller 打包 + NSIS 安装包"""
+"""Shotpad 一键构建脚本 — PyInstaller 打包 + NSIS 安装包"""
 
 import os
 import sys
@@ -10,7 +10,7 @@ import platform
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DIST_DESKTOP = os.path.join(ROOT, "dist-desktop")
-APP_NAME = "NOVAI"
+APP_NAME = "Shotpad"
 
 # 随包 Codex：这条流水线只产出 Windows x64 包（PyInstaller + NSIS），所以固定 win32-x64。
 # 目录名 / 清单名 / 二进制名都不在这里写死，全部来自 server/agent_engine/codex-bundle-spec.json。
@@ -58,7 +58,7 @@ def clean():
             shutil.rmtree(p, ignore_errors=True)
             print(f"  已删除 {d}")
     for f in os.listdir(ROOT):
-        if f.endswith(".spec") and f != "NOVAI.spec" and f != "NOVAI-Setup.spec":
+        if f.endswith(".spec") and f != "Shotpad.spec" and f != "Shotpad-Setup.spec":
             os.remove(os.path.join(ROOT, f))
             print(f"  已删除 {f}")
 
@@ -73,7 +73,7 @@ def install_deps():
 
 
 def build_exe():
-    """PyInstaller 打包 launcher.py → NOVAI.exe"""
+    """PyInstaller 打包 launcher.py → Shotpad.exe"""
     print("=== PyInstaller 打包 ===")
     launcher = os.path.join(ROOT, "launcher.py")
 
@@ -112,7 +112,7 @@ def build_exe():
         print("❌ PyInstaller 打包失败，未找到 dist/NOVAI.exe")
         sys.exit(1)
     shutil.copy(src_exe, os.path.join(DIST_DESKTOP, f"{APP_NAME}.exe"))
-    print(f"✅ NOVAI.exe → {DIST_DESKTOP}")
+    print(f"✅ Shotpad.exe → {DIST_DESKTOP}")
 
 
 def copy_assets():
@@ -214,7 +214,7 @@ def build_installer():
 def main():
     os.chdir(ROOT)
 
-    print(f"=== NOVAI 桌面版构建 ===")
+    print(f"=== Shotpad 桌面版构建 ===")
     print(f"平台: {platform.system()}")
     print(f"目录: {ROOT}")
     print()

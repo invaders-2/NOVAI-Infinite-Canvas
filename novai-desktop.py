@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""NOVAI Desktop — 原生独立窗口"""
+"""Shotpad Desktop — 原生独立窗口"""
 import webview
 import subprocess
 import sys
 import time
 import os
 
-# 端口跟后端一致：NOVAI_PORT（默认 3000）；写回环境变量让子进程 NOVAI.exe 听同一个端口，
+# 端口跟后端一致：NOVAI_PORT（默认 3000）；写回环境变量让子进程 Shotpad.exe 听同一个端口，
 # 否则设了 NOVAI_PORT 时窗口打 3000、后端在别的端口，页面永远打不开。
 try:
     PORT = int(os.environ.get("NOVAI_PORT") or 3000)
@@ -16,12 +16,12 @@ os.environ["NOVAI_PORT"] = str(PORT)
 URL = f"http://127.0.0.1:{PORT}"
 
 # 启动后端服务
-exe = os.path.join(os.path.dirname(__file__), "NOVAI.exe")
+exe = os.path.join(os.path.dirname(__file__), "Shotpad.exe")
 if os.path.exists(exe):
     subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print(f"启动服务: {exe}")
 else:
-    print("NOVAI.exe 未找到，请先运行 build.py 打包")
+    print("Shotpad.exe 未找到，请先运行 build.py 打包")
     sys.exit(1)
 
 # 等待服务就绪
@@ -35,7 +35,7 @@ for _ in range(20):
 
 # 创建原生窗口
 window = webview.create_window(
-    title="NOVAI 智能画布",
+    title="Shotpad 智能画布",
     url=URL,
     width=1400,
     height=900,

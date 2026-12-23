@@ -1,4 +1,4 @@
-// NOVAI shared utilities — extracted from duplicated definitions across 6+ JS files.
+// Shotpad shared utilities — extracted from duplicated definitions across 6+ JS files.
 // Loaded first in every page; provides common helpers under the window.NovaUtils namespace.
 // Each page file can still declare local aliases (tr, escapeHtml, etc.) for backward compatibility
 // during the transition, but those aliases simply delegate to NovaUtils members.

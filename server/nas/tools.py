@@ -111,7 +111,7 @@ def build_tool_entries(*, current_run_id: Optional[Callable[[], str]] = None,
             if not any(_is_under(real, root) for root in roots):
                 raise HTTPException(
                     status_code=403,
-                    detail="只能上传 NOVAI 输出目录 / 素材目录 / 智能体产物目录里的文件",
+                    detail="只能上传 Shotpad 输出目录 / 素材目录 / 智能体产物目录里的文件",
                 )
             return real
         context = _run_context()

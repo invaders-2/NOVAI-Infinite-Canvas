@@ -46,7 +46,7 @@ INSTRUCTION = "把这张图做成白底，包装上的字保留"
 SKILL_MARKER = "SKILL-CAPSULE-MARKER"
 CANVAS_MARKER = "CANVAS-MAP-MARKER"
 TOOL_MARKER = "TOOL-RESULT-MARKER"
-SYSTEM_MARKER = "你是 NOVAI 无限画布的智能助手 Agent"
+SYSTEM_MARKER = "你是 Shotpad 无限画布的智能助手 Agent"
 SKILL_BODY = "## 白底处理流程\n" + SKILL_MARKER + " 第一步抠图，第二步补白底，第三步导出。"
 DONE_REPLY = json.dumps({"done": True, "message": "完成"}, ensure_ascii=False)
 

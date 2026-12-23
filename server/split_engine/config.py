@@ -24,7 +24,7 @@ def repo_root() -> Path:
 
 
 def data_root() -> Path:
-    """与 NOVAI 主后端同源：优先 NOVAI_DATA_DIR，源码运行/未注入时落到仓库根。"""
+    """与 Shotpad 主后端同源：优先 NOVAI_DATA_DIR，源码运行/未注入时落到仓库根。"""
     env_root = (os.environ.get("NOVAI_DATA_DIR") or "").strip()
     if env_root:
         return Path(env_root).expanduser()

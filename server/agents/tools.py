@@ -7,7 +7,7 @@
   由上下文提供者在执行工具前后 set/reset，工具签名保持 args 单参数，与 AGENT_TOOLS 一致；
 - 产物登记走 store.add_artifact，URL 指向受控下载路由；
 - image_generate 只做参数校验与参考图解析，真正的生图执行器由 main.py 经
-  deps.AGENT_IMAGE_GENERATE 注入（复用 NOVAI 既有 generate_ai_image 链路，不另写 provider 调用）。
+  deps.AGENT_IMAGE_GENERATE 注入（复用 Shotpad 既有 generate_ai_image 链路，不另写 provider 调用）。
 """
 from __future__ import annotations
 
@@ -423,7 +423,7 @@ def render_html_report(title: str, subtitle: str, sections: List[Dict[str, Any]]
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
             "<title>%s</title><style>%s</style></head><body><div class=\"layout\">"
             "<nav class=\"side\"><h1>%s</h1><p class=\"sub\">%s</p>%s</nav>"
-            "<main class=\"main\">%s<p class=\"foot\">由 NOVAI 智能体生成 · %s</p></main>"
+            "<main class=\"main\">%s<p class=\"foot\">由 Shotpad 智能体生成 · %s</p></main>"
             "</div></body></html>") % (
         _html.escape(title), css, _html.escape(title), _html.escape(subtitle),
         "".join(nav), "".join(main),
@@ -528,7 +528,7 @@ def write_xlsx(args: Dict[str, Any]) -> Dict[str, Any]:
             "sheets": [ws.title for ws in wb.worksheets], "message": "Excel 数据表已生成"}
 
 
-# --- 生图工具：复用 NOVAI 既有生图链路，执行器由 main.py 经 deps 注入 ---
+# --- 生图工具：复用 Shotpad 既有生图链路，执行器由 main.py 经 deps 注入 ---
 
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
 _IMAGE_REF_LIMIT = 6
@@ -589,7 +589,7 @@ def _image_generator():
 
 
 async def image_generate(args: Dict[str, Any]) -> Dict[str, Any]:
-    """真实调用 NOVAI 既有生图链路生成图片，落到本次运行产物目录并登记为受控产物。"""
+    """真实调用 Shotpad 既有生图链路生成图片，落到本次运行产物目录并登记为受控产物。"""
     args = args if isinstance(args, dict) else {}
     prompt = str(args.get("prompt") or args.get("text") or "").strip()
     if not prompt:
@@ -717,7 +717,7 @@ def _preview_write_xlsx(args):
 def _preview_image_generate(args):
     refs = args.get("reference_images") or args.get("references") or args.get("images")
     count = len(refs) if isinstance(refs, list) else "上传图片"
-    return "调用 NOVAI 生图链路真实生成图片（参考图 %s，尺寸 %s）" % (count, args.get("size") or "按平台策略")
+    return "调用 Shotpad 生图链路真实生成图片（参考图 %s，尺寸 %s）" % (count, args.get("size") or "按平台策略")
 
 
 AGENT_FILE_TOOLS = {
@@ -737,7 +737,7 @@ AGENT_FILE_TOOLS = {
         "mutates_canvas": False,
     },
     "image_generate": {
-        "description": "真实调用 NOVAI 既有的生图链路生成图片（与画布 generate_image 不同，不建节点），"
+        "description": "真实调用 Shotpad 既有的生图链路生成图片（与画布 generate_image 不同，不建节点），"
                        "产物直接落本次运行目录并登记为受控下载产物。prompt 必填；reference_images 可选"
                        "（本次上传图片的 name / 绝对路径 / http(s) URL；不传时自动用本次上传的图片）；"
                        "size / model / provider 可选，model 缺省用平台 image_models 里的第一个；count 默认 1。",

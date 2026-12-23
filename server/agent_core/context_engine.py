@@ -155,7 +155,7 @@ def select_history(messages: List[Dict[str, Any]], cap_tokens: int, summary: str
 # ---------------------------------------------------------------------------
 
 def history_item_text(item: Any) -> str:
-    """一条历史消息的正文：认 text（NOVAI 线程）和 content（OpenAI 兼容记录，可能是分段数组）。"""
+    """一条历史消息的正文：认 text（Shotpad 线程）和 content（OpenAI 兼容记录，可能是分段数组）。"""
     if not isinstance(item, dict):
         return ""
     text = item.get("text")

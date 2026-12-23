@@ -2721,7 +2721,7 @@ async def prepare_canvas_assets_download(payload: CanvasAssetDownloadPrepareRequ
         reasons = "；".join(f"{item['name']}：{item['error']}" for item in failed[:3])
         raise HTTPException(status_code=404,
                             detail=f"没有可下载的文件：{reasons or '没有可打包的条目'}")
-    filename = deps.sanitize_export_filename(str(payload.filename or "").strip(), "NOVAI-download.zip")
+    filename = deps.sanitize_export_filename(str(payload.filename or "").strip(), "Shotpad-download.zip")
     if not filename.lower().endswith(".zip"):
         filename += ".zip"
     token = uuid.uuid4().hex

@@ -274,10 +274,10 @@ function loadFreeBackendPort(options) {
     ok(pkg.build.nsis.allowToChangeInstallationDirectory === true, '向导里允许改安装目录');
     ok(pkg.build.nsis.perMachine === false, 'NSIS 仍装到当前用户（不要求管理员）');
     ok(pkg.build.nsis.allowElevation === false, '安装程序不申请 UAC 提权（锁死当前用户安装）');
-    ok(pkg.build.nsis.createDesktopShortcut === true && pkg.build.nsis.shortcutName === 'NOVAI', '保留桌面快捷方式与名称');
+    ok(pkg.build.nsis.createDesktopShortcut === true && pkg.build.nsis.shortcutName === 'Shotpad', '保留桌面快捷方式与名称');
     const nsi = read('installer.nsi');
     ok(/!insertmacro MUI_PAGE_DIRECTORY/.test(nsi), '传统 installer.nsi 也有目录页（同样可选目录）');
-    ok(String(pkg.build.win.artifactName).indexOf('NOVAI-Electron-Setup-') === 0, 'artifactName 不变');
+    ok(String(pkg.build.win.artifactName).indexOf('Shotpad-Electron-Setup-') === 0, 'artifactName 不变');
 
     console.log('[6] Windows 更新源顺序：网关 → 魔搭 → GitHub，且只切一次');
     const feedSrc = ['updateMirrorSources', 'updateFeedOrder', 'updateFeedUrl', 'nextUntriedFeed', 'applyUpdateFeed'].map((name) => topLevelFunction(main, name)).join('\n');

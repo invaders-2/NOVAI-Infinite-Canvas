@@ -24,7 +24,7 @@ async function doRollback() {
         const d = await rollback(pick.value);
         toast(d.restart_scheduled
             ? `已还原 ${d.count || 0} 个文件，后端正在重启`
-            : `已还原 ${d.count || 0} 个文件，请退出并重新打开 NOVAI 生效`,
+            : `已还原 ${d.count || 0} 个文件，请退出并重新打开 Shotpad 生效`,
             { icon: 'check', duration: 5000 });
     } catch (e) { toast('回滚失败：' + e.message, { danger: true, icon: 'alert' }); }
     rolling.value = false;
@@ -62,11 +62,11 @@ onMounted(loadBackups);
                 </label>
                 <div class="acts">
                     <button type="button" class="nv-btn sm danger" :disabled="rolling" @click="doRollback">{{ pick ? '还原到这份备份' : '选择一份备份' }}</button>
-                    <span v-if="pick" class="hint">{{ desktopUpdate ? '还原后请退出并重新打开 NOVAI 生效' : '还原后后端会自动重启，本页会在恢复后刷新' }}</span>
+                    <span v-if="pick" class="hint">{{ desktopUpdate ? '还原后请退出并重新打开 Shotpad 生效' : '还原后后端会自动重启，本页会在恢复后刷新' }}</span>
                 </div>
             </template>
         </SetCard>
-        <SetCard title="NOVAI" desc="本地 AI 创作工具：无限画布 + 多模型调用。">
+        <SetCard title="Shotpad" desc="本地 AI 创作工具：无限画布 + 多模型调用。">
             <SetRow label="快速上手" desc="重新看一遍功能介绍"><button type="button" class="nv-btn sm ghost" @click="emit('quickstart')"><NvIcon name="book" />打开</button></SetRow>
             <SetRow label="旧版界面" desc="新界面遇到问题时可临时切回旧版，旧版地址为 /legacy"><button type="button" class="nv-btn sm ghost" @click="openLegacy"><NvIcon name="ext" />切换</button></SetRow>
             <SetRow label="项目主页" desc="源码、问题反馈与发布说明"><button type="button" class="nv-btn sm ghost" @click="openRepo"><NvIcon name="ext" />GitHub</button></SetRow>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 发版后把 GitHub Release 的资产同步到 NOVAI 更新服务器，并校验两条更新路径。
+# 发版后把 GitHub Release 的资产同步到 Shotpad 更新服务器，并校验两条更新路径。
 # 用法：
 #   tools/sync_update_mirror.sh v2.0.22          # 资产已齐全时直接同步
 #   tools/sync_update_mirror.sh v2.0.22 --wait   # 等云端构建把资产传完再同步（最多 45 分钟）

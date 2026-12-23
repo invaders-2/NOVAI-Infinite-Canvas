@@ -173,7 +173,7 @@ export function taskToolSteps(snapshot: AgentTaskSnapshot): ToolStep[] {
     if (type === "harness.tool_proposed" && !(payload.plan && payload.plan.requires_confirmation === true)) continue;
     const callId = String(payload.callId || payload.toolCallId || event.eventId || steps.length);
     // 给用户看「对哪个节点做什么」的描述，没有才退回工具名
-    const name = String(payload.description || payload.toolId || payload.name || "NOVAI 工具");
+    const name = String(payload.description || payload.toolId || payload.name || "Shotpad 工具");
     const tool = textOf(payload.toolId || payload.tool);
     let step = byCall.get(callId);
     if (!step) {
@@ -587,7 +587,7 @@ export function taskAnswer(snapshot: AgentTaskSnapshot, refresh: RefreshOutcome 
     return "任务已完成。";
   }
   if (snapshot.status === "CANCELLED" || snapshot.status === "STOPPED") return "已停止；已经完成的操作保留，后续步骤不会继续。";
-  if (snapshot.status === "WAITING") return "等待你在 NOVAI 审批提示中决定。自动模式也不会跳过写入批准。";
+  if (snapshot.status === "WAITING") return "等待你在 Shotpad 审批提示中决定。自动模式也不会跳过写入批准。";
   if (snapshot.status === "BLOCKED") return "任务已阻塞。请查看失败原因；若是画布版本冲突，你的现有编辑已保留。";
   if (snapshot.status === "FAILED") return "任务失败；已发生的操作保留，未执行的操作不会补跑。";
   // 运行中：助手在等画布出结果（生图 / 视频 / 配音 / 导出成片），把进度说出来，别一直停在「任务已提交」

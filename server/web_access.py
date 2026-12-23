@@ -27,7 +27,7 @@ MIN_READABLE_CHARS = 200
 _JS_RENDER_NOTE = "这个站点主要靠 JS 渲染，正文脚本不会执行，只能取到页面摘要（标题与站点描述）"
 _NO_DESCRIPTION_NOTE = "页面没有提供描述（meta description / og:description / JSON-LD description 都是空的）"
 
-# 搜索页对 UA 很挑：默认的 NOVAI-... UA 会被 360/必应当成爬虫直接给空壳页
+# 搜索页对 UA 很挑：默认的 Shotpad-... UA 会被 360/必应当成爬虫直接给空壳页
 BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 _SEARCH_HEADERS = {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""OpenClaw Gateway WebSocket 客户端 + NOVAI GPT 聊天分流 glue。
+"""OpenClaw Gateway WebSocket 客户端 + Shotpad GPT 聊天分流 glue。
 
 为什么是 WS 而不是 hooks：实测 OpenClaw 2026.6.9 的 POST /hooks/agent 只回
 {"ok":true,"runId":...}，正文与增量只走 Gateway WS 的 chat 事件（见 README/docs）。
@@ -502,7 +502,7 @@ class OpenClawGatewayClient(object):
 
         实测可用：browser（open/snapshot/...）。实测不可用：exec / write / read 会返回
         "Tool not available"（OpenClaw 2026.6.9 只对插件类工具开放 RPC 调用）。
-        用于编排模式：模型不会/无需自行决定工具调用时，由 NOVAI 明确驱动 OpenClaw 的
+        用于编排模式：模型不会/无需自行决定工具调用时，由 Shotpad 明确驱动 OpenClaw 的
         浏览器抓取，分析仍由 OpenClaw 会话的模型完成。
         """
         token = self.settings.require_token()
@@ -604,7 +604,7 @@ class OpenClawGatewayClient(object):
         """带工具事件的一轮对话，返回 {"text": 正文, "run_id": runId}。
 
         与 chat() 的区别：额外解析 event=agent 的 stream=assistant（正文增量）与
-        stream=tool（真实工具调用 start/update/result），让 NOVAI 能把 OpenClaw
+        stream=tool（真实工具调用 start/update/result），让 Shotpad 能把 OpenClaw
         实际执行的动作映射成既有 step_start/step_result 事件。终态仍以 chat 事件
         或 lifecycle phase=end 为准；phase=error 直接抛明确异常，不静默兜底。
         """

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """局域网账号 / 好友 / 聊天（T51）。
 
-定位：两台同一局域网、都开着 NOVAI 的电脑，用「好友码」互加之后可以看在线状态、
+定位：两台同一局域网、都开着 Shotpad 的电脑，用「好友码」互加之后可以看在线状态、
 发文字消息、发一张画布（对方点开只读预览，再克隆到画布 / 存为模板）。
 
 与云账号（server/auth）无关，不注册、不登录、不上公网：
@@ -12,7 +12,7 @@
   没登录或鉴权关闭时 owner = _local（就是升级前的整机一份，行为不变）。
   v1 整机数据首次读取时自动升级到 _local，升级后第一个登录并使用局域网的账号接手（只迁一次）；
   注销账号调用 purge_account(account_id) 删掉它的全部局域网数据，其它账号不受影响；
-- 好友码 = NOVAI-<6 位数字码>（新，如 NOVAI-483920）或 NOVAI-<局域网IP>:<端口>-<本机口令>（旧码继续可用），
+- 好友码 = Shotpad-<6 位数字码>（新，如 Shotpad-483920）或 Shotpad-<局域网IP>:<端口>-<本机口令>（旧码继续可用），
   6 位纯数字只由账号 id 派生、无前导 0；老版本客户端广播的 6 位字母码仍可解析 / 发现，
   IP / 端口靠 UDP 47823 广播自动发现；
 - 口令同时是对方 POST /api/lan/messages 的凭据；
@@ -115,9 +115,10 @@ LAN_JSON_BASE_TIMEOUT = 10.0        # 基础超时（连接 / 单次无进展）
 LAN_JSON_STEP_BYTES = 10 * 1024 * 1024
 LAN_JSON_STEP_SECONDS = 10.0        # 每多 10MB 多给 10s
 LAN_JSON_MAX_TIMEOUT = 300.0        # 50MB+ 大画布首次打开留足时间（上限 300s）
-FRIEND_CODE_RE = re.compile(r"^NOVAI-((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})-([A-Za-z0-9_-]{32,})$")
+FRIEND_CODE_RE = re.compile(r"^(?:Shotpad|NOVAI)-((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})-([A-Za-z0-9_-]{32,})$")
 FRIEND_ID_RE = re.compile(r"^[0-9a-f]{8,40}$")
-SHORT_CODE_PREFIX = "NOVAI-"
+SHORT_CODE_PREFIX = "Shotpad-"
+LEGACY_FRIEND_CODE_PREFIXES = ("NOVAI-",)   # 换品牌前已发出去的好友码仍要能解析
 SHORT_CODE_RE = re.compile(r"^\d{6}$")
 LEGACY_SHORT_CODE_RE = re.compile(r"^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$")   # 旧版字母码，只用于兼容
 # 好友请求：A 加 B 不再是「单方面塞进好友列表」，B 同意后才互相成为好友
@@ -530,8 +531,8 @@ def friend_code_of(account: Dict[str, Any]) -> str:
 
 
 def parse_friend_code(code: Any) -> Optional[Dict[str, str]]:
-    """旧码 'NOVAI-IP:端口-口令' 返 {kind: legacy, ip, port, token, base_url}；
-    新码 'NOVAI-<CODE>' / 裸 '<CODE>' 返 {kind: short, code}（地址要靠局域网发现补）；
+    """旧码 'Shotpad-IP:端口-口令' 返 {kind: legacy, ip, port, token, base_url}；
+    新码 'Shotpad-<CODE>' / 裸 '<CODE>' 返 {kind: short, code}（地址要靠局域网发现补）；
     不合法返回 None。旧码必须一直能解析，已经发出去的好友码不能失效。"""
     text = str(code or "").strip().replace(" ", "")
     match = FRIEND_CODE_RE.match(text)
@@ -542,7 +543,12 @@ def parse_friend_code(code: Any) -> Optional[Dict[str, str]]:
             return None
         return {"kind": "legacy", "ip": ip, "port": port, "token": token,
                 "base_url": "http://%s:%s" % (ip, port)}
-    candidate = text[len(SHORT_CODE_PREFIX):] if text[:len(SHORT_CODE_PREFIX)].upper() == SHORT_CODE_PREFIX else text
+    candidate = text
+    upper = text.upper()
+    for prefix in (SHORT_CODE_PREFIX,) + LEGACY_FRIEND_CODE_PREFIXES:
+        if upper.startswith(prefix.upper()):
+            candidate = text[len(prefix):]
+            break
     short = candidate.strip().upper()
     if SHORT_CODE_RE.match(short) or LEGACY_SHORT_CODE_RE.match(short):
         return {"kind": "short", "code": short}
@@ -949,7 +955,7 @@ def direct_code_of(account: Dict[str, Any]) -> str:
     ip = _lan_ip()
     if not token or not ip or ip.startswith("127."):
         return ""
-    return "NOVAI-%s:%s-%s" % (ip, _port(), token)
+    return "Shotpad-%s:%s-%s" % (ip, _port(), token)
 
 
 def profile_payload(account: Dict[str, Any]) -> Dict[str, Any]:
@@ -1757,7 +1763,7 @@ _LAN_DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({})
 def _connect_error_text(kind: str) -> str:
     """502 文案按原因拆开：拒连 / 超时 / 其它网络错误各给一句可操作提示。"""
     if kind == "refused":
-        return "对方拒绝了连接（端口没有监听）：确认对方开着 NOVAI，且防火墙放行 TCP 端口"
+        return "对方拒绝了连接（端口没有监听）：确认对方开着 Shotpad，且防火墙放行 TCP 端口"
     if kind == "timeout":
         return "连接对方超时：对方电脑可能卡住或网络不稳，等两秒重试；两边都关掉 VPN 再试"
     return "网络不通：确认两台电脑在同一 WiFi / 网段，VPN 或代理可能挡了局域网直连"
@@ -2611,7 +2617,7 @@ def lan_diagnostics(request: Request) -> Dict[str, Any]:
     ]
     if sys.platform == "darwin":
         # macOS 没有命令行加防火墙的稳定做法，只能让用户自己放行本地网络
-        hint = "系统设置 → 隐私与安全性 → 本地网络需允许 NOVAI"
+        hint = "系统设置 → 隐私与安全性 → 本地网络需允许 Shotpad"
         checks["macos_local_network_hint"] = hint
         checks_list.append({"name": "macos_local_network", "ok": True, "detail": hint})
     checks["elapsed_ms"] = int((time.monotonic() - started) * 1000)
@@ -2719,7 +2725,7 @@ def list_friends(request: Request) -> Dict[str, Any]:
 def add_friend(payload: FriendAddRequest, request: Request) -> Dict[str, Any]:
     parsed = parse_friend_code(payload.code)
     if not parsed:
-        raise HTTPException(status_code=400, detail="好友码格式不对：应为 6 位数字 ID（如 483920），或旧的 NOVAI-IP:端口-口令")
+        raise HTTPException(status_code=400, detail="好友码格式不对：应为 6 位数字 ID（如 483920），或旧的 Shotpad-IP:端口-口令")
     account = load_account()
     if parsed.get("kind") == "short":
         # 短码里没有地址：只认广播表里 30s 内见过的机器，否则没法知道往哪台机器发请求
@@ -2727,7 +2733,7 @@ def add_friend(payload: FriendAddRequest, request: Request) -> Dict[str, Any]:
             raise HTTPException(status_code=400, detail="这是你自己的好友码，发给对方才对")
         peer = find_peer(parsed["code"])
         if not peer:
-            raise HTTPException(status_code=400, detail="没在局域网里发现这个 ID：确认两台电脑在同一个网络、对方 NOVAI 正在运行，VPN 和访客 WiFi 会挡住广播；也可以让对方在「我的资料」复制「直连好友码」，整串粘贴进加好友输入框即可，不依赖自动发现")
+            raise HTTPException(status_code=400, detail="没在局域网里发现这个 ID：确认两台电脑在同一个网络、对方 Shotpad 正在运行，VPN 和访客 WiFi 会挡住广播；也可以让对方在「我的资料」复制「直连好友码」，整串粘贴进加好友输入框即可，不依赖自动发现")
         parsed = {
             "kind": "short",
             "code": parsed["code"],
@@ -2738,12 +2744,12 @@ def add_friend(payload: FriendAddRequest, request: Request) -> Dict[str, Any]:
         }
     status, body, parsed = _ping_friend(parsed)
     if status != 200 or not isinstance(body, dict):
-        raise HTTPException(status_code=502, detail="对方端口不通：确认对方 NOVAI 还在运行，防火墙放行了 TCP 端口")
+        raise HTTPException(status_code=502, detail="对方端口不通：确认对方 Shotpad 还在运行，防火墙放行了 TCP 端口")
     if not bool(body.get("authorized")):
         raise HTTPException(status_code=400, detail="好友码里的口令不对，让对方重新复制一份")
     peer_id = str(body.get("account_id") or "")
     if not FRIEND_ID_RE.match(peer_id):
-        raise HTTPException(status_code=502, detail="对方的 NOVAI 版本太旧，不支持好友码")
+        raise HTTPException(status_code=502, detail="对方的 Shotpad 版本太旧，不支持好友码")
     if peer_id == str(account.get("id") or ""):
         raise HTTPException(status_code=400, detail="这是你自己的好友码，发给对方才对")
     nickname = _sanitize_text(payload.nickname, MAX_NICKNAME) or str(body.get("nickname") or "好友")
@@ -2781,7 +2787,7 @@ def add_friend(payload: FriendAddRequest, request: Request) -> Dict[str, Any]:
         _write_system_note(peer_id)
         return {"ok": True, "friend": _friend_out(friend), "pending": False}
     if req_status != 200 or not isinstance(req_body, dict) or not bool(req_body.get("ok")):
-        raise HTTPException(status_code=502, detail="对方没有收到好友请求（HTTP %s）：确认对方在线，并且 NOVAI 是最新版本" % req_status)
+        raise HTTPException(status_code=502, detail="对方没有收到好友请求（HTTP %s）：确认对方在线，并且 Shotpad 是最新版本" % req_status)
     request_id = str(req_body.get("request_id") or "").strip().lower()
     if not FRIEND_REQUEST_ID_RE.match(request_id):
         request_id = secrets.token_hex(8)
@@ -3370,11 +3376,11 @@ async def share_preview(request: Request) -> Dict[str, Any]:
     except LanPeerTimeout:
         raise HTTPException(status_code=504, detail="对方的画布读取超时（画布较大或网络较慢），点重试再来一次")
     except Exception:
-        raise HTTPException(status_code=502, detail="连不上对方的 NOVAI，确认两台机器在同一个局域网")
+        raise HTTPException(status_code=502, detail="连不上对方的 Shotpad，确认两台机器在同一个局域网")
     if status == 401:
         raise HTTPException(status_code=401, detail="对方的局域网口令不一致，让对方重新发一张画布")
     if status == 404:
-        raise HTTPException(status_code=404, detail="对方的 NOVAI 版本过旧或不支持画布分享（HTTP 404），请对方升级后重发；也可能这条分享已被撤销")
+        raise HTTPException(status_code=404, detail="对方的 Shotpad 版本过旧或不支持画布分享（HTTP 404），请对方升级后重发；也可能这条分享已被撤销")
     if status == 410:
         raise HTTPException(status_code=410, detail="这条画布分享已经过期，请对方重新发一张")
     if status != 200 or not isinstance(body, dict):

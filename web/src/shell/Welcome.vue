@@ -8,14 +8,14 @@ const emit = defineEmits(['close']);
     <Transition name="modal">
         <div v-if="props.mode === 'quickstart'" class="scrim" @mousedown.self="emit('close')">
             <div class="qs" role="dialog" aria-modal="true" aria-labelledby="qs-title">
-                <h3 id="qs-title">欢迎使用 NOVAI</h3>
+                <h3 id="qs-title">欢迎使用 Shotpad</h3>
                 <p>第一次用？照这三步，几分钟就能做出第一张图。</p>
                 <div class="steps">
-                    <div class="st"><span class="n mono">01</span><div><b>登录 NOVAI 账号</b><span>输入邮箱和验证码即可，没有账号会自动创建；积分和云端画布都跟着账号走。</span></div></div>
+                    <div class="st"><span class="n mono">01</span><div><b>登录 Shotpad 账号</b><span>输入邮箱和验证码即可，没有账号会自动创建；积分和云端画布都跟着账号走。</span></div></div>
                     <div class="st"><span class="n mono">02</span><div><b>在首页写一句需求，或挑一个模板 / 技能</b><span>画布助手会帮你把节点和连线搭好；也可以新建空白画布，自己拖节点。</span></div></div>
                     <div class="st"><span class="n mono">03</span><div><b>在画布上选中节点，点运行</b><span>生成结果留在画布里，也会自动收进素材库。</span></div></div>
                 </div>
-                <div class="qs-f"><a class="qs-link" href="https://novai.site/docs" target="_blank" rel="noopener">查看图文教程 ↗</a><button type="button" class="nv-btn primary" @click="emit('close')">开始体验</button></div>
+                <div class="qs-f"><a class="qs-link" href="https://shotpad.cn/docs" target="_blank" rel="noopener">查看图文教程 ↗</a><button type="button" class="nv-btn primary" @click="emit('close')">开始体验</button></div>
             </div>
         </div>
     </Transition>

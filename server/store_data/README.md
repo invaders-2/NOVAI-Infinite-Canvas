@@ -1,6 +1,6 @@
 # server/store_data — TapNow 应用市场数据源
 
-NOVAI 的「应用市场」只做**结构与目录复制**：把 TapNow 市场里的技能/应用条目原样搬成本地数据，
+Shotpad 的「应用市场」只做**结构与目录复制**：把 TapNow 市场里的技能/应用条目原样搬成本地数据，
 用于商店页展示与「新建画布 + 编译提示词」。**执行端不搬**——不接 TapNow 的运行时、插件、connector
 和 OAuth；`launch` 不调用 TapNow 任何接口。
 
@@ -159,9 +159,9 @@ preset（`preset_gallery.presets[]`）：
 - 本文件（README）保留来源说明，仓库内文档不算产品界面，因此仍会提到抓取来源（`grep --include=*.md`
   只剩这一处属预期）。
 
-## 与既有 NOVAI 数据的关系
+## 与既有 Shotpad 数据的关系
 
-- 本目录**只含 TapNow 这 83 条**，不包含仓库已有的 NOVAI 技能（`server/skills/builtin_skills.json`）与
+- 本目录**只含 TapNow 这 83 条**，不包含仓库已有的 Shotpad 技能（`server/skills/builtin_skills.json`）与
   智能体（`server/agents/builtin_agents.json`）；应用市场接口不再读那两个注册表。
 - 安装态单独落 `<DATA_DIR>/store_installed.json`（数组，元素 `"kind:name"`），与既有技能/智能体安装态无关。
 

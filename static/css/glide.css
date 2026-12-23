@@ -1,4 +1,4 @@
-/* NOVAI 通用「滑块高亮」视觉层（配合 shared/glide.js）。
+/* Shotpad 通用「滑块高亮」视觉层（配合 shared/glide.js）。
 
    滑块接管高亮之后，选项自己的 hover/选中底色必须让位，不然两层底色叠在一起就是重影。
    压制选择器写成 (0,3,0)：比旧对话页里那批 `background: var(--nav-hover-bg) !important`

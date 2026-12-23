@@ -1,8 +1,8 @@
 <script setup>
-// 「我的」页的 NOVAI 积分块：
+// 「我的」页的 Shotpad 积分块：
 //   未登录：引导打开全屏登录门槛（不内嵌表单），不登录也可继续用自带 Key；
 //   已登录：邮箱 · 退出登录、大字余额与本月已用、欠费/拒付/暂停红字提示、
-//   模式切换（NOVAI 积分 ↔ 自带 Key）、三字链（充值 · 账单 · 帮助 → 打开独立充值页）、最近用量。
+//   模式切换（Shotpad 积分 ↔ 自带 Key）、三字链（充值 · 账单 · 帮助 → 打开独立充值页）、最近用量。
 // 令牌只在本机后端，这里永远拿不到；接口失败一律显示人话，不抛给外壳。
 import { computed, onMounted, ref } from 'vue';
 import NvIcon from '../../components/NvIcon.vue';
@@ -61,7 +61,7 @@ async function toggleMode() {
     try {
         await setCloudMode(next);
         notice.value = next === 'credits'
-            ? '已切到 NOVAI 积分，生成从云端余额按次扣除'
+            ? '已切到 Shotpad 积分，生成从云端余额按次扣除'
             : '已切到自带 Key，生成走你在 API 设置里配置的平台';
     } catch (e) {
         error.value = normalizeError(e);
@@ -75,26 +75,26 @@ onMounted(async () => {
 </script>
 
 <template>
-    <section class="mcx" aria-label="NOVAI 积分">
+    <section class="mcx" aria-label="Shotpad 积分">
         <header class="mcx-head">
-            <span class="mcx-title"><NvIcon name="coins" />NOVAI 积分</span>
+            <span class="mcx-title"><NvIcon name="coins" />Shotpad 积分</span>
             <span class="mcx-mode">
-                <span class="mcx-mlbl" :class="{ on: cloud.mode === 'credits' }">NOVAI 积分</span>
+                <span class="mcx-mlbl" :class="{ on: cloud.mode === 'credits' }">Shotpad 积分</span>
                 <button type="button" class="nv-switch" :class="{ 'is-on': cloud.mode === 'credits' }"
                     :disabled="modeDisabled" :aria-pressed="cloud.mode === 'credits'"
-                    :aria-label="cloud.mode === 'credits' ? '当前用 NOVAI 积分，点击切到自带 Key' : '当前用自带 Key，点击切到 NOVAI 积分'"
+                    :aria-label="cloud.mode === 'credits' ? '当前用 Shotpad 积分，点击切到自带 Key' : '当前用自带 Key，点击切到 Shotpad 积分'"
                     @click="toggleMode"></button>
                 <span class="mcx-mlbl" :class="{ on: cloud.mode === 'own_key' }">自带 Key</span>
             </span>
         </header>
 
         <div v-if="!cloud.loggedIn" class="mcx-block">
-            <p class="mcx-hint">用邮箱登录 NOVAI 账号，按积分使用模型；不登录也可以继续用「自带 Key」。</p>
+            <p class="mcx-hint">用邮箱登录 Shotpad 账号，按积分使用模型；不登录也可以继续用「自带 Key」。</p>
             <div class="mcx-row">
-                <button type="button" class="nv-btn primary mcx-login-btn" @click="openCloudLogin">登录 NOVAI</button>
+                <button type="button" class="nv-btn primary mcx-login-btn" @click="openCloudLogin">登录 Shotpad</button>
             </div>
             <p v-if="error" class="mcx-msg err" role="alert">{{ error }}</p>
-            <p v-else-if="cloud.expired" class="mcx-msg err">登录已过期，请重新登录 NOVAI 账号。</p>
+            <p v-else-if="cloud.expired" class="mcx-msg err">登录已过期，请重新登录 Shotpad 账号。</p>
             <p v-else-if="notice" class="mcx-msg">{{ notice }}</p>
             <p v-else-if="cloud.error" class="mcx-msg err">{{ cloud.error }}</p>
         </div>

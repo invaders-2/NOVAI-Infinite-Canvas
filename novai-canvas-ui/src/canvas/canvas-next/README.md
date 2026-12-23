@@ -9,7 +9,7 @@
 | `entry.tsx` | 桌面版接入点 `NextCanvasApp`，props 与旧 `ReactCanvasApp` 相同（win / onOpenModelSettings / onBackToWorkspace …） |
 | `CanvasApp.tsx` | 画布根组件：`<CanvasApp backend canvasId host />` |
 | `model.ts` | 节点数据模型（生成数据存在 `node.data.gen`，兼容现有 CanvasDoc）、模型能力表、参数、连线关系 |
-| `table.ts` | 多维表格：数据、出表提示词与校验、输入列、逐行批量（简化自 NOVAI / DX OS） |
+| `table.ts` | 多维表格：数据、出表提示词与校验、输入列、逐行批量（简化自 Shotpad / DX OS） |
 | `engine.ts` | 生成引擎：组装请求、单节点生成、重新生成新建节点、链式运行、文本出表、表格逐行批量 |
 | `store.ts` | 状态（文档 / 视口 / 界面 / 运行态），撤销重做，防抖保存 |
 | `actions.ts` | 连线、删除、复制粘贴、上传等编辑动作 |

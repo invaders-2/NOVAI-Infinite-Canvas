@@ -1,4 +1,4 @@
-// 纯函数工具层：NOVAI 积分状态归一化、轮询状态机、文案与格式化。
+// 纯函数工具层：Shotpad 积分状态归一化、轮询状态机、文案与格式化。
 // 零 Vue/DOM 硬依赖，可直接被 Node 单元测试与 Web 前端共同导入。
 
 export const POLL_INTERVAL_MS = 5000;
@@ -143,15 +143,15 @@ export function debtLineMessage(account) {
     if (!account || !account.loggedIn) return '';
     const dispute = Number(account.disputeDebtCredits) || 0;
     if (dispute > 0) {
-        return '账户有拒付，请联系 NOVAI';
+        return '账户有拒付，请联系 Shotpad';
     }
     const hasBalance = account.balance !== null && account.balance !== undefined && Number.isFinite(Number(account.balance));
     const bal = hasBalance ? Number(account.balance) : null;
     if (bal !== null && bal < 0) {
-        return '账户欠费 ' + formatCredits(Math.abs(bal)) + ' 积分，已暂停生成，请联系 support@novai.site';
+        return '账户欠费 ' + formatCredits(Math.abs(bal)) + ' 积分，已暂停生成，请联系 support@shotpad.cn';
     }
     if (account.paused) {
-        return '账户已暂停生成，请联系 support@novai.site';
+        return '账户已暂停生成，请联系 support@shotpad.cn';
     }
     return '';
 }
@@ -180,7 +180,7 @@ export function isOrderPaid(order) {
 
 export function pollingTimeoutMessage(orderId) {
     const id = String(orderId || '').trim();
-    const base = '付款后 5 分钟仍未到账，把订单号发到 support@novai.site';
+    const base = '付款后 5 分钟仍未到账，把订单号发到 support@shotpad.cn';
     return id ? base + '（订单号：' + id + '）' : base;
 }
 

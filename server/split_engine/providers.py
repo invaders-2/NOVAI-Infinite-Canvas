@@ -22,7 +22,7 @@ logger = logging.getLogger("novai.split")
 
 APIMART_MARK = "apimart"
 MODEL_KEYS = ("image_models", "chat_models", "video_models")
-SETTINGS_HINT = "去「设置 → 自带 Key」填一下，或切到 NOVAI 积分"
+SETTINGS_HINT = "去「设置 → 自带 Key」填一下，或切到 Shotpad 积分"
 
 
 def _load_providers() -> List[Dict[str, Any]]:

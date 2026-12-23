@@ -75,7 +75,7 @@ export function thumbBitmap(url: string, px: number, aspect = 1): Promise<Entry>
 }
 
 /**
- * 表格 / 网格里的小缩略图：NOVAI 本地素材统一走 /api/media-preview（后端缩图、视频自动抽帧），
+ * 表格 / 网格里的小缩略图：Shotpad 本地素材统一走 /api/media-preview（后端缩图、视频自动抽帧），
  * 一律渲染成 <img loading="lazy" decoding="async">——绝不在表格里挂 <video>：
  * 「全部」模式下每行几十张素材，真实 video 元素会开几十个解码器，画布直接卡死。
  * preview 打不开回落原地址，原地址也不行就交给 onFail（调用方显示占位 / 文字）。

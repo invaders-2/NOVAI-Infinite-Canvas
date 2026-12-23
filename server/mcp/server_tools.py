@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""MCP server 方向的工具层：通过 HTTP 调本机 NOVAI 的 REST 接口（不 import main）。
+"""MCP server 方向的工具层：通过 HTTP 调本机 Shotpad 的 REST 接口（不 import main）。
 
 设计：
 - 每个工具都是「纯函数 + 显式参数」：base_url / token 由调用方传入，方便单测；
@@ -149,13 +149,13 @@ def _http(method: str, base_url: str, path: str, token: str = "",
     except urllib.error.URLError as exc:
         reason = exc.reason
         if isinstance(reason, (socket.timeout, TimeoutError)):
-            return {"ok": False, "status": 0, "body": b"", "error": "请求 NOVAI 超时（%.1fs）" % timeout}
+            return {"ok": False, "status": 0, "body": b"", "error": "请求 Shotpad 超时（%.1fs）" % timeout}
         return {"ok": False, "status": 0, "body": b"",
-                "error": "连不上 NOVAI（%s）：%s" % (_base(base_url), reason)}
+                "error": "连不上 Shotpad（%s）：%s" % (_base(base_url), reason)}
     except (socket.timeout, TimeoutError):
-        return {"ok": False, "status": 0, "body": b"", "error": "请求 NOVAI 超时（%.1fs）" % timeout}
+        return {"ok": False, "status": 0, "body": b"", "error": "请求 Shotpad 超时（%.1fs）" % timeout}
     except Exception as exc:
-        return {"ok": False, "status": 0, "body": b"", "error": "请求 NOVAI 失败：%s" % exc}
+        return {"ok": False, "status": 0, "body": b"", "error": "请求 Shotpad 失败：%s" % exc}
 
 
 def _decode(response: Dict[str, Any]) -> Tuple[Optional[Any], str]:
@@ -191,7 +191,7 @@ def _error_from(response: Dict[str, Any]) -> str:
         detail = snippet or "无响应体"
     # 带错误码：引擎据此识别 budget_exceeded（额度）等需要用户介入的失败，用户看到的文案不变
     suffix = ("（code=%s）" % code) if code else ""
-    return "NOVAI 返回 HTTP %d：%s%s" % (status, detail[:BODY_CHARS], suffix)
+    return "Shotpad 返回 HTTP %d：%s%s" % (status, detail[:BODY_CHARS], suffix)
 
 
 def _ok_text(payload: Any, fallback: str) -> Tuple[str, Any]:
@@ -221,7 +221,7 @@ def canvas_list(base_url: str, token: str = "", limit: Optional[int] = None,
         return _result(False, _error_from(response))
     payload, snippet = _decode(response)
     if not isinstance(payload, dict):
-        return _result(False, "NOVAI 返回的不是 JSON：%s" % (snippet or "空响应"))
+        return _result(False, "Shotpad 返回的不是 JSON：%s" % (snippet or "空响应"))
     rows = []
     for item in (payload.get("canvases") or [])[:limit_value]:
         if not isinstance(item, dict):
@@ -249,7 +249,7 @@ def canvas_get(base_url: str, token: str = "", canvas_id: str = "",
         return _result(False, _error_from(response))
     payload, snippet = _decode(response)
     if not isinstance(payload, dict):
-        return _result(False, "NOVAI 返回的不是 JSON：%s" % (snippet or "空响应"))
+        return _result(False, "Shotpad 返回的不是 JSON：%s" % (snippet or "空响应"))
     canvas = payload.get("canvas") if isinstance(payload.get("canvas"), dict) else payload
     nodes = canvas.get("nodes") if isinstance(canvas.get("nodes"), list) else []
     connections = canvas.get("connections") if isinstance(canvas.get("connections"), list) else []
@@ -299,7 +299,7 @@ def _agent_tool(base_url: str, token: str, tool_name: str, args: Dict[str, Any],
         return {"ok": False, "error": _error_from(response), "status": int(response.get("status") or 0)}
     payload, snippet = _decode(response)
     if not isinstance(payload, dict):
-        return {"ok": False, "error": "NOVAI 返回的不是 JSON：%s" % (snippet or "空响应"), "status": 0}
+        return {"ok": False, "error": "Shotpad 返回的不是 JSON：%s" % (snippet or "空响应"), "status": 0}
     return {"ok": bool(payload.get("ok", True)), "result": payload.get("result"),
             "message": payload.get("message") or "", "error": ""}
 
@@ -428,11 +428,11 @@ def canvas_create(base_url: str, token: str = "", title: str = "",
         return _result(False, _error_from(response))
     body, snippet = _decode(response)
     if not isinstance(body, dict):
-        return _result(False, "NOVAI 返回的不是 JSON：%s" % (snippet or "空响应"))
+        return _result(False, "Shotpad 返回的不是 JSON：%s" % (snippet or "空响应"))
     canvas = body.get("canvas") if isinstance(body.get("canvas"), dict) else body
     canvas_id = str(canvas.get("id") or "")
     if not canvas_id:
-        return _result(False, "NOVAI 没有返回 canvas_id：%s" % json.dumps(body, ensure_ascii=False)[:200])
+        return _result(False, "Shotpad 没有返回 canvas_id：%s" % json.dumps(body, ensure_ascii=False)[:200])
     data = {"canvas_id": canvas_id, "title": canvas.get("title") or title, "kind": canvas.get("kind")}
     return _result(True, "已创建画布：%s（%s）" % (canvas_id, data["title"]), data)
 
@@ -456,7 +456,7 @@ def node_delete(base_url: str, token: str = "", canvas_id: str = "", node_id: st
 
 
 # ---------------------------------------------------------------------------
-# 动态工具目录：把 NOVAI 画布助手的全部工具（GET /api/agent/tools）映射成 MCP 工具
+# 动态工具目录：把 Shotpad 画布助手的全部工具（GET /api/agent/tools）映射成 MCP 工具
 #   名字 = novai_<原名>；inputSchema 直接用后端 schema（不在 MCP 侧手抄第二份）。
 # 两种模式：
 #   引擎模式（有 NOVAI_CODEX_TOKEN，超级助手里的 MCP 子进程）——tools/list 按第二十四轮
@@ -600,7 +600,7 @@ def build_agent_tool(item: Dict[str, Any], canvas_id: str = "",
     raw = item.get("description")
     description = str(raw) if raw is not None else ""
     if not description.strip():
-        description = "NOVAI 画布工具"
+        description = "Shotpad 画布工具"
     if slim:
         description = tool_slim.slim_description(name, description)
     else:
@@ -680,7 +680,7 @@ def call_agent_tool(base_url: str, token: str, agent_name: str, arguments: Optio
                                                       "status": int(response.get("status") or 0)})
     payload, snippet = _decode(response)
     if not isinstance(payload, dict):
-        return _result(False, "NOVAI 返回的不是 JSON：%s" % (snippet or "空响应"))
+        return _result(False, "Shotpad 返回的不是 JSON：%s" % (snippet or "空响应"))
     if not bool(payload.get("ok", True)):
         return _result(False, str(payload.get("message") or "工具执行失败"),
                        {"code": payload.get("code"), "tool": payload.get("tool")})
@@ -706,7 +706,7 @@ def _canvas_payload(base_url: str, token: str, canvas_id: str,
         return None, _error_from(response)
     payload, snippet = _decode(response)
     if not isinstance(payload, dict):
-        return None, "NOVAI 返回的不是 JSON：%s" % (snippet or "空响应")
+        return None, "Shotpad 返回的不是 JSON：%s" % (snippet or "空响应")
     canvas = payload.get("canvas") if isinstance(payload.get("canvas"), dict) else payload
     return (canvas if isinstance(canvas, dict) else None), ""
 
@@ -848,7 +848,7 @@ def _video_frames(raw: bytes, max_edge: int, wanted: int = 3) -> Tuple[List[Tupl
     """抽 1-3 帧当图片看；本机没 ffmpeg 时返回明确降级说明（不假装成功）。"""
     ffmpeg = _find_ffmpeg()
     if not ffmpeg:
-        return [], "本机没有 ffmpeg，看不了视频画面；可以先把它下载到授权文件夹，或让 NOVAI 的 analyze_video 工具出文字描述"
+        return [], "本机没有 ffmpeg，看不了视频画面；可以先把它下载到授权文件夹，或让 Shotpad 的 analyze_video 工具出文字描述"
     workdir = tempfile.mkdtemp(prefix="novai-mcp-view-")
     video_path = os.path.join(workdir, "source.mp4")
     try:
@@ -1158,7 +1158,7 @@ def import_files(base_url: str, token: str = "", canvas_id: str = "", folder: st
     beat_token = codex_token()
     if not beat_token:
         return _result(False, ("导入文件需要走本机令牌通道：当前 MCP 进程没有 NOVAI_CODEX_TOKEN，"
-                               "只能由超级助手（Codex 引擎）里启动的 MCP 调用"),
+                               "只能由超级助手（新版引擎）里启动的 MCP 调用"),
                        {"code": "token_required", "rejected": rejected})
     if not run_id_header():
         return _result(False, ("导入文件需要运行 id：当前 MCP 进程没有 NOVAI_AGENT_RUN_ID，"
@@ -1173,7 +1173,7 @@ def import_files(base_url: str, token: str = "", canvas_id: str = "", folder: st
     payload, snippet = _decode(response)
     imported = payload.get("files") if isinstance(payload, dict) else None
     if not isinstance(imported, list):
-        return _result(False, "NOVAI 返回的导入结果不对：%s" % (snippet or "空响应"))
+        return _result(False, "Shotpad 返回的导入结果不对：%s" % (snippet or "空响应"))
     rows = [item for item in imported if isinstance(item, dict)]
     lines = ["已导入 %d 个文件到素材库：" % len(rows)]
     lines.extend("- %s → %s" % (item.get("name") or "", item.get("url") or "") for item in rows)
@@ -1212,7 +1212,7 @@ def import_files(base_url: str, token: str = "", canvas_id: str = "", folder: st
 TOOLS: List[Dict[str, Any]] = [
     {
         "name": "novai_canvas_list",
-        "description": "列出 NOVAI 里的画布（id、标题、更新时间）。只读，不修改任何数据。"
+        "description": "列出 Shotpad 里的画布（id、标题、更新时间）。只读，不修改任何数据。"
                        "调用其它画布工具前先用它确认 canvas_id。",
         "inputSchema": {
             "type": "object",
@@ -1359,7 +1359,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "novai_import_files",
-        "description": "把授权文件夹里的图片 / 视频导入 NOVAI 素材库，并（给了画布时）建成画布节点。"
+        "description": "把授权文件夹里的图片 / 视频导入 Shotpad 素材库，并（给了画布时）建成画布节点。"
                        "路径必须在授权文件夹内，越界直接拒绝。不花生成额度。",
         "inputSchema": {
             "type": "object",
@@ -1433,7 +1433,7 @@ def dispatch(base_url: str, token: str, name: str, arguments: Optional[Dict[str,
         if agent_name and codex_token():
             entries, error = fetch_agent_catalog(base_url, timeout)
             if error:
-                return _result(False, "拿不到 NOVAI 工具目录：%s" % error)
+                return _result(False, "拿不到 Shotpad 工具目录：%s" % error)
             known = {str(item.get("name") or "") for item in entries}
             if agent_name in known:
                 return call_agent_tool(base_url, token, agent_name, args, timeout=timeout)

@@ -1,4 +1,4 @@
-// NOVAI Desktop — preload 脚本（contextIsolation）
+// Shotpad Desktop — preload 脚本（contextIsolation）
 // 职责：
 //  1) 暴露 window.pywebview.api —— 兼容前端现有 pywebview 桥接约定（零前端改动）
 //  2) 暴露 window.__novaiBridge 低层桥（供 iframe 注入脚本转发用）

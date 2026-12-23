@@ -185,7 +185,7 @@ export function voiceErrorText(code?: string, error?: string): string {
       return "没听清，再说一次试试";
     case "NotAllowedError":
     case "SecurityError":
-      return "没有麦克风权限：系统设置 → 隐私与安全性 → 麦克风 里允许 NOVAI";
+      return "没有麦克风权限：系统设置 → 隐私与安全性 → 麦克风 里允许 Shotpad";
     case "NotFoundError":
     case "DevicesNotFoundError":
       return "没找到麦克风：检查设备是否已连接";

@@ -64,7 +64,7 @@ ok(/function createCanvasFromPicker\(\)/.test(legacyHtml) && /kind: 'classic'/.t
 const storeJs = read('web/src/lib/store.js');
 ok(/'canvas', label: '智能画布'/.test(storeJs), 'V2 导航注册表不再写「智能画布BEAT」');
 ok(/【当前是「智能画布」——/.test(mainSrc) && !/【当前是「智能画布BEAT」——/.test(mainSrc), '助手追加提示词标题「智能画布」');
-ok(/'你是 NOVAI「智能画布」里的创作搭档 Agent/.test(mainSrc), '助手系统提示词首句「智能画布」');
+ok(/'你是 Shotpad「智能画布」里的创作搭档 Agent/.test(mainSrc), '助手系统提示词首句「智能画布」');
 ok(/配音 \/ 剪辑时间线节点只在智能画布里可用/.test(mainSrc), 'AgentToolError 文案「智能画布」');
 const enDict = JSON.parse(read('web/src/lib/i18n-en.json'));
 ok(!Object.prototype.hasOwnProperty.call(enDict, '智能画布BEAT'), 'i18n 词典里没有历史「智能画布BEAT」key');

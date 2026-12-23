@@ -1,4 +1,4 @@
-/* NOVAI 通用「状态按钮」动效模块（移植 Spectrum UI MorphButton 的状态机与动效，
+/* Shotpad 通用「状态按钮」动效模块（移植 Spectrum UI MorphButton 的状态机与动效，
    只搬行为，不搬它的胶囊形状与中性配色：按钮 idle 外观完全保持各页原样）。
 
    为什么不包装全局函数：主画布那批按钮根本没有 inline onclick（运行时 el.onclick = 闭包，

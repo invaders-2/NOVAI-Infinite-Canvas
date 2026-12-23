@@ -73,7 +73,7 @@ class ThreadSpec:
     """启动一个 thread/运行所需的全部外部事实（由 main 侧收集，引擎不 import main）。"""
     run_id: str = ""
     canvas_id: str = ""
-    thread_id: str = ""                 # NOVAI 线程 id（话题）；空 = 画布默认会话
+    thread_id: str = ""                 # Shotpad 线程 id（话题）；空 = 画布默认会话
     resume_thread_id: str = ""          # 上次这个会话对应的 Codex thread id（用于 thread/resume）
     instruction: str = ""
     history: List[Dict[str, Any]] = field(default_factory=list)
@@ -87,14 +87,14 @@ class ThreadSpec:
     base_url: str = "http://127.0.0.1:3000"
     port: int = 3000
     data_root: str = ""
-    token: str = ""                     # NOVAI 本机令牌（MCP 用；只进 0600 env 文件）
+    token: str = ""                     # Shotpad 本机令牌（MCP 用；只进 0600 env 文件）
     # 运行级模型令牌：只给这次 Codex 的 app-server env（config.toml 的 env_key），
     # 只被 /v1/responses 认；结束 / 取消 / 异常时由 manager 作废。
     model_token: str = ""
     mcp_python: str = ""                # sys.executable
     mcp_main: str = ""                  # main.py 绝对路径
     effort: str = ""
-    # D2：NOVAI 原始思考档位：Codex 只认自己的枚举，原值靠 thread 的 http_headers 带给 /v1/responses
+    # D2：Shotpad 原始思考档位：Codex 只认自己的枚举，原值靠 thread 的 http_headers 带给 /v1/responses
     think_level: str = ""
     # A2：当前模型的窗口与自动压缩阈值（由 main 侧按模型目录算好传入；0 = 不覆盖，交给 Codex 元数据）
     model_context_window: int = 0
@@ -104,7 +104,7 @@ class ThreadSpec:
     auto_compact_model: str = ""
     # A3：新会话第一轮要注入的「画布记忆」段（智能记忆关掉 / 没有内容时为空串）
     memory_block: str = ""
-    # A4：thread/resume 失败时用 NOVAI 自己的记录重建上下文（会话摘要 + 摘要之后按预算选的消息）
+    # A4：thread/resume 失败时用 Shotpad 自己的记录重建上下文（会话摘要 + 摘要之后按预算选的消息）
     thread_summary: str = ""
     summary_upto: int = 0
     # A5：每轮拼进用户输入前面的「本轮焦点」与「指定技能」段（只有 id / 标题 / 尺寸，不塞 base64 / 技能全文）

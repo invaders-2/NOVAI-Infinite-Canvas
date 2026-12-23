@@ -1,7 +1,7 @@
 {
   "name": "novai-updater-helper",
   "version": "1.0.0",
-  "description": "NOVAI 独立更新窗口（便携运行时副本里的极简 app，不参与主应用打包的 asar）",
+  "description": "Shotpad 独立更新窗口（便携运行时副本里的极简 app，不参与主应用打包的 asar）",
   "main": "main.js",
   "private": true
 }

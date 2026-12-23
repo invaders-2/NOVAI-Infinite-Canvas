@@ -1064,7 +1064,7 @@ html #refine .align-guides .guide.h{left:0;right:0;height:1px;border:0;backgroun
 <!-- ================= api settings ================= -->
 <div class="popover" id="api-pop" data-testid="sl-api-popover">
   <div class="pop-title">云端连接</div>
-  <div class="pop-desc">拆分在 NOVAI 云端完成：登录账号按积分计费，或在设置里配置生成服务 Key；默认用当前 NOVAI 服务（同源）。</div>
+  <div class="pop-desc">拆分在 Shotpad 云端完成：登录账号按积分计费，或在设置里配置生成服务 Key；默认用当前 Shotpad 服务（同源）。</div>
   <div class="pop-row">
     <label class="field"><input id="api-base" data-testid="sl-api-base" spellcheck="false" placeholder="留空即同源（默认）"></label>
   </div>
@@ -1424,7 +1424,7 @@ function toast(msg,kind,ms){
    6. 后端联调
    ============================================================ */
 function defaultBase(){
-  /* 拆分在云端：页面由 NOVAI 后端提供时同源；单独用浏览器打开本地文件时没有可连的服务 */
+  /* 拆分在云端：页面由 Shotpad 后端提供时同源；单独用浏览器打开本地文件时没有可连的服务 */
   if(location.protocol==='file:') return '';
   return location.origin;
 }
@@ -1550,7 +1550,7 @@ function checkHealth(){
     state.backend.state='offline';
     state.backend.checkedAt=Date.now();
     setStatus('offline','未连接');
-    $('#api-state').textContent='未连接 · 自动拆分需要登录 NOVAI 账号，或配置可用的生成服务 Key';
+    $('#api-state').textContent='未连接 · 自动拆分需要登录 Shotpad 账号，或配置可用的生成服务 Key';
     return false;
   });
 }
@@ -5079,7 +5079,7 @@ function wireEvents(){
     if(!v){ toast('请填写 API Base','err'); return; }
     state.backend.base=v.replace(/\/+$/,'');
     try{ localStorage.setItem('sl-api-base',state.backend.base); }catch(e){}
-    checkHealth().then(function(ok){ toast(ok?'云端已连接':'连接失败，自动拆分需要登录 NOVAI 账号，或配置可用的生成服务 Key',ok?'':'warn'); });
+    checkHealth().then(function(ok){ toast(ok?'云端已连接':'连接失败，自动拆分需要登录 Shotpad 账号，或配置可用的生成服务 Key',ok?'':'warn'); });
   });
   $('#api-save').addEventListener('click',function(){
     var v=($('#api-base').value||'').trim();

@@ -1,4 +1,4 @@
-/* === NOVAI Design Token System (marvis-shared.css) === */
+/* === Shotpad Design Token System (marvis-shared.css) === */
 /* 单一真实来源：所有颜色、字体、阴影、圆角、动效的语义化变量 */
 /* 图标动效层（三端共用）：必须排在任何规则之前 */
 @import url("nv-icons.css");
@@ -33,7 +33,7 @@
     --accent-text: #fafafa;
     --accent-subtle: rgba(10, 10, 10, 0.08);
 
-    /* ── 语义色（统一到 Apple 风，与 NOVAI OS 冻结基线一致） ── */
+    /* ── 语义色（统一到 Apple 风，与 Shotpad OS 冻结基线一致） ── */
     --danger: #ff3b30;
     --danger-bg: rgba(255, 59, 48, 0.12);
     --danger-border: rgba(255, 59, 48, 0.30);
@@ -178,7 +178,7 @@ body.studio-theme-dark {
     --accent-text: #0a0a0a;
     --accent-subtle: rgba(250, 250, 250, 0.12);
 
-    /* 语义色（Apple 风暗色微调，与 NOVAI OS 冻结基线一致） */
+    /* 语义色（Apple 风暗色微调，与 Shotpad OS 冻结基线一致） */
     --danger: #ff453a;
     --danger-bg: rgba(255, 69, 58, 0.12);
     --danger-border: rgba(255, 69, 58, 0.30);
@@ -283,7 +283,7 @@ html.settings-embed *::-webkit-scrollbar {
 }
 
 /* ═══════════════════════════════════════════
-   NOVAI 交互增强动画工具类（追加）
+   Shotpad 交互增强动画工具类（追加）
    ═══════════════════════════════════════════ */
 
 /* ── 按钮 ripple 点击波纹效果 ── */

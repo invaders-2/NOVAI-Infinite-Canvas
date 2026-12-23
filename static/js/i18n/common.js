@@ -8,7 +8,7 @@
         "common.settings": { zh: "设置", en: "Settings" },
         "common.back": { zh: "返回", en: "Back" },
         "common.general": { zh: "通用", en: "General" },
-        "common.generalDesc": { zh: "管理 NOVAI 的常用偏好与入口。", en: "Manage common NOVAI preferences and shortcuts." },
+        "common.generalDesc": { zh: "管理 Shotpad 的常用偏好与入口。", en: "Manage common Shotpad preferences and shortcuts." },
         "common.memory": { zh: "记忆", en: "Memory" },
         "common.memoryDesc": { zh: "管理长期记忆，会由服务端自动注入到对话与生成请求里。", en: "Manage long-term memory; it is injected into chats and generation requests automatically." },
         "common.appearance": { zh: "外观", en: "Appearance" },

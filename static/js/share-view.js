@@ -1,4 +1,4 @@
-/* NOVAI 公开分享页（/c/{token}）
+/* Shotpad 公开分享页（/c/{token}）
  *
  * 契约（后端实现）：
  *   GET  /api/share/{token}        -> 200 {canvas,title,owner_username,allow_clone,role,authenticated,can_clone}
@@ -420,7 +420,7 @@
         var title = String(shareData.title || canvas.title || '未命名画布');
         titleEl.textContent = title;
         titleEl.title = title;
-        document.title = title + ' · 分享 · NOVAI';
+        document.title = title + ' · 分享 · Shotpad';
         ownerEl.textContent = String(shareData.owner_username || '画布创建者');
         cloneBtn.hidden = !(shareData.authenticated === true && shareData.allow_clone === true);
         renderCanvas(canvas);

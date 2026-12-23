@@ -1,5 +1,5 @@
 /* AI 角色库（ui/CharacterLibrary.tsx）与元素编辑器的角色属性录入。
-   只在 .cn-root 下生效；分隔/选中态用间距与半透明软底，不画描边（见 NOVAI-v16/AGENTS.md）。 */
+   只在 .cn-root 下生效；分隔/选中态用间距与半透明软底，不画描边（见 Shotpad-v16/AGENTS.md）。 */
 
 /* ---------- 面板壳 ---------- */
 /* #modal 前缀：canvas-next.css 末尾用 .cn-root #modal .modal 把玻璃底压在通用弹层上，这里要盖回来 */

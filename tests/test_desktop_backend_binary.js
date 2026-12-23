@@ -56,7 +56,7 @@ ok(prep.indexOf('NOVAI_FFMPEG_SRC') >= 0, '继续生成 ffmpeg 清单');
 console.log('[3] main.js：二进制后端优先');
 const mainJs = readText('desktop/main.js');
 ok(mainJs.indexOf("path.join(process.resourcesPath, 'backend')") >= 0, '只在 Resources/backend 里找后端二进制');
-ok(/binNames = process\.platform === 'win32' \? \['NOVAI\.exe'/.test(mainJs), 'Windows 找 NOVAI.exe、其它平台找 NOVAI');
+ok(/binNames = process\.platform === 'win32' \? \['Shotpad\.exe', 'NOVAI\.exe'/.test(mainJs), 'Windows 找 Shotpad.exe（兼容旧 NOVAI.exe）、其它平台找 Shotpad（兼容旧 NOVAI）');
 ok(mainJs.indexOf("spawn(binary, ['--port', String(port)]") >= 0, "二进制用 --port 启动");
 ok(mainJs.indexOf('windowsHide') >= 0, 'Windows 启动隐藏控制台窗口');
 ok(mainJs.indexOf('PyInstaller 二进制') >= 0, '日志标明二进制后端');

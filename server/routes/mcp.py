@@ -229,7 +229,7 @@ def _mcp_entry_args() -> List[str]:
     """MCP 客户端要 spawn 的参数：源码跑 main.py --mcp；打包后主程序自己认 --mcp。
 
     安装版没打包 novai_mcp_server.py，sys.executable 就是应用主程序，args 必须带 --mcp，
-    否则客户端一调用就再起一个 NOVAI 后端（端口冲突，且根本不是 MCP 协议）。
+    否则客户端一调用就再起一个 Shotpad 后端（端口冲突，且根本不是 MCP 协议）。
     """
     if getattr(sys, "frozen", False):
         return ["--mcp"]

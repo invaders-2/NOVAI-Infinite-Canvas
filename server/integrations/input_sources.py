@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """能力运行的输入解析：把「上一轮产物链接 / 本地产物文件 / 上传的报告文件」读成模型可用的文本。
 
-为什么在 NOVAI 侧解析而不是丢给 OpenClaw 浏览器：
-- NOVAI 自己的产物链接是相对路径 /api/agents/runs/<run_id>/files/<name>，xlsx 还是二进制；
+为什么在 Shotpad 侧解析而不是丢给 OpenClaw 浏览器：
+- Shotpad 自己的产物链接是相对路径 /api/agents/runs/<run_id>/files/<name>，xlsx 还是二进制；
   按受控路径读本地文件（store.is_safe_output_path）比让浏览器下载更确定；
 - 外部 http(s) 报告链接才走 httpx 抓取；抓不到时如实记录失败原因，让模型再用 browser 抓，
   绝不把抓不到的内容编成「已解析」；
@@ -135,7 +135,7 @@ def resolve_local_ref(ref: str) -> Optional[str]:
 
 
 def extract_report_refs(params: Dict[str, Any]) -> List[str]:
-    """从 params 里收集报告引用：显式 report* 字段 + 正文里的 NOVAI 产物链接。"""
+    """从 params 里收集报告引用：显式 report* 字段 + 正文里的 Shotpad 产物链接。"""
     out: List[str] = []
 
     def add(value: Any) -> None:

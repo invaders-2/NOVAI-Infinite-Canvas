@@ -79,14 +79,14 @@ def main() -> int:
     app.include_router(lan.router)
     client = TestClient(app)
 
-    # 1. /me：6 位 code + friend_code = NOVAI-<code>，其余字段保持原样
+    # 1. /me：6 位 code + friend_code = Shotpad-<code>，其余字段保持原样
     me = client.get("/api/lan/me")
     check("GET /me 200", me.status_code == 200, str(me.status_code))
     account = me.json().get("me") or {}
     code = str(account.get("code") or "")
     check("code 是 6 位纯数字", bool(re.match(r"^\d{6}$", code)), code)
     check("code 在 100000..999999（无前导 0）", code.isdigit() and 100000 <= int(code) <= 999999, code)
-    check("friend_code = NOVAI-<code>", account.get("friend_code") == "NOVAI-" + code, str(account.get("friend_code")))
+    check("friend_code = Shotpad-<code>", account.get("friend_code") == "Shotpad-" + code, str(account.get("friend_code")))
     check("旧字段仍在（id/nickname/avatar/lan_ip/port/version）",
           all(key in account for key in ("id", "nickname", "avatar", "lan_ip", "port", "version")),
           str(sorted(account.keys())))
@@ -95,11 +95,11 @@ def main() -> int:
 
     own = lan.load_account()
     own_id, own_token = str(own.get("id") or ""), str(own.get("token") or "")
-    check("direct_code = NOVAI-<lan_ip>:<port>-<token>",
-          account.get("direct_code") == "NOVAI-10.25.1.8:3000-" + own_token, str(account.get("direct_code")))
+    check("direct_code = Shotpad-<lan_ip>:<port>-<token>",
+          account.get("direct_code") == "Shotpad-10.25.1.8:3000-" + own_token, str(account.get("direct_code")))
     peer.accounts = {own_token: own_id, PEER_TOKEN: PEER_ID}
     check("重新加载 code 不变", lan.load_account().get("code") == code)
-    check("friend_code_of = NOVAI-<code>", lan.friend_code_of(lan.load_account()) == "NOVAI-" + code)
+    check("friend_code_of = Shotpad-<code>", lan.friend_code_of(lan.load_account()) == "Shotpad-" + code)
 
     renamed = client.put("/api/lan/me", json={"nickname": "A 君", "avatar": "🐼"})
     check("改昵称 / 头像不换 code", (renamed.json().get("me") or {}).get("code") == code,
@@ -129,31 +129,31 @@ def main() -> int:
     peer.accounts = {own_token: own_id, PEER_TOKEN: PEER_ID}
 
     # 3. parse_friend_code 三种输入
-    parsed = lan.parse_friend_code("NOVAI-10.25.1.8:3000-" + LEGACY_TOKEN)
+    parsed = lan.parse_friend_code("Shotpad-10.25.1.8:3000-" + LEGACY_TOKEN)
     check("旧码仍解析出 ip/port/token",
           bool(parsed) and parsed.get("ip") == "10.25.1.8" and parsed.get("port") == "3000"
           and parsed.get("token") == LEGACY_TOKEN, str(parsed))
     check("旧码 base_url 不变", (parsed or {}).get("base_url") == "http://10.25.1.8:3000", str(parsed))
-    check("旧码带空格也能解析", lan.parse_friend_code(" NOVAI-10.25.1.8:3000-" + LEGACY_TOKEN + " ") is not None)
-    check("旧码端口越界 None", lan.parse_friend_code("NOVAI-10.25.1.8:99999-" + LEGACY_TOKEN) is None)
-    check("旧码口令太短 None", lan.parse_friend_code("NOVAI-10.25.1.8:3000-abc") is None)
+    check("旧码带空格也能解析", lan.parse_friend_code(" Shotpad-10.25.1.8:3000-" + LEGACY_TOKEN + " ") is not None)
+    check("旧码端口越界 None", lan.parse_friend_code("Shotpad-10.25.1.8:99999-" + LEGACY_TOKEN) is None)
+    check("旧码口令太短 None", lan.parse_friend_code("Shotpad-10.25.1.8:3000-abc") is None)
 
-    short = lan.parse_friend_code("NOVAI-" + PEER_CODE)
-    check("新码 NOVAI-<CODE> 解析", bool(short) and short.get("kind") == "short" and short.get("code") == PEER_CODE, str(short))
+    short = lan.parse_friend_code("Shotpad-" + PEER_CODE)
+    check("新码 Shotpad-<CODE> 解析", bool(short) and short.get("kind") == "short" and short.get("code") == PEER_CODE, str(short))
     bare = lan.parse_friend_code(PEER_CODE)
     check("裸 6 位数字码解析", bool(bare) and bare.get("kind") == "short" and bare.get("code") == PEER_CODE, str(bare))
-    old_short = lan.parse_friend_code("NOVAI-7K3F9Q")
+    old_short = lan.parse_friend_code("Shotpad-7K3F9Q")
     check("旧字母码仍解析为 short", bool(old_short) and old_short.get("kind") == "short"
           and old_short.get("code") == "7K3F9Q", str(old_short))
     old_lower = lan.parse_friend_code("novai-7k3f9q")
     check("旧字母码小写也归一成大写", bool(old_lower) and old_lower.get("code") == "7K3F9Q", str(old_lower))
-    check("非法短码 None", lan.parse_friend_code("NOVAI-7K3F9") is None)
-    check("数字与字母混排 None", lan.parse_friend_code("NOVAI-12345A") is None)
+    check("非法短码 None", lan.parse_friend_code("Shotpad-7K3F9") is None)
+    check("数字与字母混排 None", lan.parse_friend_code("Shotpad-12345A") is None)
     check("空串 None", lan.parse_friend_code("") is None)
     check("乱写 None", lan.parse_friend_code("hello") is None)
 
     # 4. 旧码加好友仍然可用；旧好友记录没有 code 时列表给空串
-    added = client.post("/api/lan/friends", json={"code": "NOVAI-10.25.1.9:3000-" + PEER_TOKEN})
+    added = client.post("/api/lan/friends", json={"code": "Shotpad-10.25.1.9:3000-" + PEER_TOKEN})
     check("旧码加好友 200", added.status_code == 200, added.text[:120])
     friends = client.get("/api/lan/friends").json().get("friends") or []
     old_friend = [item for item in friends if item.get("id") == PEER_ID]
@@ -197,7 +197,7 @@ def main() -> int:
     lan._PEERS.pop(LEGACY_PEER_CODE, None)
 
     # 6. 短码加好友：查发现表 → 拼 base_url + 用发现到的 token 走原有 ping 流程
-    short_add = client.post("/api/lan/friends", json={"code": "NOVAI-" + PEER_CODE})
+    short_add = client.post("/api/lan/friends", json={"code": "Shotpad-" + PEER_CODE})
     check("短码加好友 200", short_add.status_code == 200, short_add.text[:160])
     short_friend = short_add.json().get("friend") or {}
     check("短码加好友带上 code", short_friend.get("code") == PEER_CODE, str(short_friend.get("code")))
@@ -207,7 +207,7 @@ def main() -> int:
     updated = [item for item in friends if item.get("id") == PEER_ID]
     check("好友列表每项都有 code 字段", len(updated) == 1 and updated[0].get("code") == PEER_CODE, str(updated))
 
-    missing = client.post("/api/lan/friends", json={"code": "NOVAI-999999"})
+    missing = client.post("/api/lan/friends", json={"code": "Shotpad-999999"})
     check("发现不到短码 400", missing.status_code == 400, str(missing.status_code))
     check("发现不到错误文案精确",
           (missing.json().get("detail") or "").startswith("没在局域网里发现这个 ID"),
@@ -215,14 +215,14 @@ def main() -> int:
     check("发现不到时提示直连好友码",
           "直连好友码" in str((missing.json() or {}).get("detail") or ""),
           str((missing.json() or {}).get("detail")))
-    self_add = client.post("/api/lan/friends", json={"code": "NOVAI-" + own_short})
+    self_add = client.post("/api/lan/friends", json={"code": "Shotpad-" + own_short})
     check("加自己的短码 400", self_add.status_code == 400, str(self_add.status_code))
 
     # 7. 30 秒没更新就过期：发现列表和短码加好友同时失效
     lan._PEERS[PEER_CODE]["seen_at"] = lan.now_ms() - lan.DISCOVERY_TTL_MS - 1
     check("过期的 peer 从列表消失", lan.peers_snapshot() == [], str(lan.peers_snapshot()))
     check("过期的 peer 查不到", lan.find_peer(PEER_CODE) is None)
-    expired_add = client.post("/api/lan/friends", json={"code": "NOVAI-" + PEER_CODE})
+    expired_add = client.post("/api/lan/friends", json={"code": "Shotpad-" + PEER_CODE})
     check("过期后再用短码加好友 400", expired_add.status_code == 400, str(expired_add.status_code))
 
     # 8. start_discovery：默认关闭开关生效、重复调用只起一个线程（用替身循环，不真占端口）

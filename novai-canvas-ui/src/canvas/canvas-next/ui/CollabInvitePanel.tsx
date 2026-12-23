@@ -119,14 +119,14 @@ export function collabErrorText(status: number, data: unknown, fallback = "操�
   const code = text(raw.code).toLowerCase();
   const detail = text(raw.detail) || text(raw.message);
   if (CODE_TEXT[code]) return CODE_TEXT[code];
-  if (status === 401) return "请先登录 NOVAI 账号";
+  if (status === 401) return "请先登录 Shotpad 账号";
   // 后端 detail 是面向用户的中文；有它就先用，别把具体原因盖成通用状态文案
   if (detail && /[\u4e00-\u9fff]/.test(detail)) return detail;
   if (status === 403) return "你已被移出协作";
   if (status === 404 || status === 410) return "邀请已过期或被撤销";
   if (status === 409) return "对方已结束协作";
   if (status === 429) return "操作太频繁，请稍后再试";
-  if (status >= 500) return "NOVAI 服务暂时不可用，稍后再试";
+  if (status >= 500) return "Shotpad 服务暂时不可用，稍后再试";
   return detail || fallback;
 }
 
@@ -259,7 +259,7 @@ export function CollabInvitePanel({ ctl, close, back }: { ctl: Ctl; close: () =>
         const raw = asRecord(item);
         return {
           id: text(raw.id ?? raw.user_id),
-          nickname: text(raw.nickname ?? raw.name) || "NOVAI 用户",
+          nickname: text(raw.nickname ?? raw.name) || "Shotpad 用户",
           avatar: text(raw.avatar ?? raw.avatar_url),
           online: raw.online === true,
         };
@@ -549,9 +549,9 @@ export function CollabInvitePanel({ ctl, close, back }: { ctl: Ctl; close: () =>
   if (logged === false) {
     return <div className="nshare nshare-collab" data-collab-panel data-collab-state="login">
       {head}
-      <div className="nshare-hint">邀请好友一起编辑这张画布，要先登录 NOVAI 账号。</div>
+      <div className="nshare-hint">邀请好友一起编辑这张画布，要先登录 Shotpad 账号。</div>
       <div className="nshare-foot">
-        <button className="nshare-btn pri" data-collab-login onClick={() => openShellLogin()}>登录 NOVAI 账号</button>
+        <button className="nshare-btn pri" data-collab-login onClick={() => openShellLogin()}>登录 Shotpad 账号</button>
       </div>
     </div>;
   }

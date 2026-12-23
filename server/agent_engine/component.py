@@ -385,7 +385,7 @@ def download_archive(url: str, dest_path: str, expected_size: int, expected_sha2
     hasher = hashlib.sha256()
     total = 0
     if log:
-        log("下载 NOVAI agent 组件：%s" % target)
+        log("下载 Shotpad agent 组件：%s" % target)
     try:
         with open_func(Request(target, headers=_HEADERS), timeout=timeout) as resp:
             declared = None
@@ -737,18 +737,18 @@ def resolve_codex_bin(data_root: str, env: Optional[Dict[str, str]] = None) -> s
     return installed_bin(data_root, full=False)
 
 
-NOTICE_FALLBACK_HEADER = """NOVAI agent 组件 第三方开源声明（NOVAI 按需下载副本）
+NOTICE_FALLBACK_HEADER = """Shotpad agent 组件 第三方开源声明（Shotpad 按需下载副本）
 ======================================================
 
-本目录是 NOVAI 按需下载的 agent 组件副本。该组件基于 Codex CLI 构建，
+本目录是 Shotpad 按需下载的 agent 组件副本。该组件基于 Codex CLI 构建，
 Codex CLI 由 OpenAI 发布，使用 Apache License 2.0（上游 https://github.com/openai/codex ）。
-NOVAI 自己的许可证不覆盖它；再分发/商用前请按上游许可证自行确认条款。
-NOVAI 只做完整性校验（sha256 + size），不修改也不执行解压之外的任何内容。
+Shotpad 自己的许可证不覆盖它；再分发/商用前请按上游许可证自行确认条款。
+Shotpad 只做完整性校验（sha256 + size），不修改也不执行解压之外的任何内容。
 """
 
 PROVENANCE_HEADER = """
 
-安装信息（NOVAI 自动写入）
+安装信息（Shotpad 自动写入）
 --------------------------
 版本: %(version)s
 平台: %(platform)s
@@ -937,7 +937,7 @@ def install_from_archive(data_root: str, archive_path: str, platform_key: str,
         stage = ""
         _write_active(data_root, state)
         if log:
-            log("NOVAI agent 组件已安装：%s" % os.path.join(final_dir, extracted["binary_name"]))
+            log("Shotpad agent 组件已安装：%s" % os.path.join(final_dir, extracted["binary_name"]))
         return state
     finally:
         if stage and os.path.isdir(stage):
@@ -958,7 +958,7 @@ def ensure_component(data_root: str, manifest_url: str = "",
               "source": "", "attempts": []}
     if not str(data_root or "").strip():
         result.update({"code": "data_root_missing",
-                       "detail": "没有数据目录（NOVAI_DATA_DIR），不能安装 NOVAI agent 组件"})
+                       "detail": "没有数据目录（NOVAI_DATA_DIR），不能安装 Shotpad agent 组件"})
         return result
     if not key:
         result.update({"code": "platform_unsupported",
@@ -979,7 +979,7 @@ def ensure_component(data_root: str, manifest_url: str = "",
         if not url:
             raise ComponentError(
                 "manifest_missing",
-                "没有配置 NOVAI agent 组件清单地址（可用环境变量 %s 指定）" % MANIFEST_ENV)
+                "没有配置 Shotpad agent 组件清单地址（可用环境变量 %s 指定）" % MANIFEST_ENV)
         manifest = fetch_manifest(url, opener=opener)
         entry = select_entry(manifest, key)
         urls = [str(item) for item in (entry.get("urls") or [entry["url"]]) if str(item).strip()]
@@ -988,7 +988,7 @@ def ensure_component(data_root: str, manifest_url: str = "",
         work = tempfile.mkdtemp(prefix=".download-", dir=root)
         archive_path = os.path.join(work, "component.archive")
         if log:
-            log("校验 NOVAI agent 组件清单通过：版本 %s，平台 %s，下载地址 %d 个"
+            log("校验 Shotpad agent 组件清单通过：版本 %s，平台 %s，下载地址 %d 个"
                 % (manifest["version"], key, len(urls)))
         attempts = []  # type: List[Dict[str, str]]
         last_error = None
@@ -1030,7 +1030,7 @@ def ensure_component(data_root: str, manifest_url: str = "",
     except ComponentError as exc:
         result.update({"code": exc.code, "detail": exc.detail})
         if log:
-            log("NOVAI agent 组件不可用：%s（%s），引擎继续回落 legacy" % (exc.detail, exc.code))
+            log("Shotpad agent 组件不可用：%s（%s），引擎继续回落 legacy" % (exc.detail, exc.code))
         return result
     except OSError as exc:
         result.update({"code": "io_error", "detail": "组件安装失败：%s" % exc})
@@ -1188,7 +1188,7 @@ def missing_component_summary(data_root: str, env: Optional[Dict[str, str]] = No
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m server.agent_engine.component",
-        description="下载/校验/安装 NOVAI agent 组件（只写 <NOVAI_DATA_DIR>/components/novai-agent）")
+        description="下载/校验/安装 Shotpad agent 组件（只写 <NOVAI_DATA_DIR>/components/novai-agent）")
     parser.add_argument("--manifest", default="",
                         help="组件清单 URL（默认读 %s）" % MANIFEST_ENV)
     parser.add_argument("--data-dir", default="",

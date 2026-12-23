@@ -36,7 +36,7 @@ const BRUSH_MIN = 4; const BRUSH_MAX = 120;
 
 /*
  * 编辑参数 → 提示词。
- * NOVAI 适配器（createNovaiBackend）发给模型平台的只有 prompt + 参考图，params 只带给 BEAT 桌面版；
+ * Shotpad 适配器（createNovaiBackend）发给模型平台的只有 prompt + 参考图，params 只带给 BEAT 桌面版；
  * 所以这里把滑杆 / 光源位置这些参数写成模型看得懂的人话，两条后端都能照做。
  */
 /** 光源方向：取光点在画面里的位置说成人话（左上方 / 正前方…） */
@@ -770,7 +770,7 @@ function Mask({ ctl, n, rect, mode }: { ctl: Ctl; n: CanvasNode; rect: Rect; mod
     if (!strokes.current.length) return ctl.store.toast(mode === "annot" ? "先在图上画出要改的位置" : "先涂抹需要编辑的区域");
     if (mode === "redraw" && !prompt.trim()) return ctl.store.toast("写一句要改成什么");
     const src = await srcData(ctl.store, outOf(n)?.url || ""); const im = await loadImg(src); const mask = cv(im.naturalWidth, im.naturalHeight); mask.getContext("2d")!.drawImage(cvsRef.current!, 0, 0, mask.width, mask.height);
-    // 遮罩 / 标注在 NOVAI 适配器里是当第二张参考图发的，不写清「哪张是什么」模型容易乱改
+    // 遮罩 / 标注在 Shotpad 适配器里是当第二张参考图发的，不写清「哪张是什么」模型容易乱改
     const text = prompt.trim();
     const body = mode === "redraw"
       ? `按说明重绘遮罩标记的区域：${text}`
@@ -826,7 +826,7 @@ function Mask({ ctl, n, rect, mode }: { ctl: Ctl; n: CanvasNode; rect: Rect; mod
 function AngleModal({ ctl, id }: { ctl: Ctl; id: string }) {
   const n = ctl.store.node(id)!; const src = useAssetUrl(outOf(n)?.url || "");
   const [yaw, setYaw] = useState(23), [pitch, setPitch] = useState(-12), [zoom, setZoom] = useState(1), [wide, setWide] = useState(false);
-  // 角度描述也写进提示词：有的后端（NOVAI 适配器）只转发 prompt，params 不一定被读
+  // 角度描述也写进提示词：有的后端（Shotpad 适配器）只转发 prompt，params 不一定被读
   const angleText = () => `水平旋转 ${yaw}°，俯仰 ${pitch}°，缩放 ${zoom.toFixed(1)} 倍${wide ? "，广角镜头" : ""}`;
   const go = () => {
     closeModal(); const store = ctl.store;
@@ -849,7 +849,7 @@ function RelightModal({ ctl, id }: { ctl: Ctl; id: string }) {
   const n = ctl.store.node(id)!; const src = useAssetUrl(outOf(n)?.url || "");
   const [lx, setLx] = useState(.25), [ly, setLy] = useState(.3), [inten, setInten] = useState(70), [temp, setTemp] = useState(40); const [pv, setPv] = useState("");
   useEffect(() => { if (!src) return; let alive = true; const t = setTimeout(() => void (relit(src, lx, ly, inten, temp, 360) as Promise<string>).then((u) => { if (alive) setPv(u); }).catch(() => undefined), 60); return () => { alive = false; clearTimeout(t); }; }, [src, lx, ly, inten, temp]);
-  // 参数用人话写进提示词：NOVAI 适配器只转 prompt，params 只带给 BEAT 桌面版
+  // 参数用人话写进提示词：Shotpad 适配器只转 prompt，params 只带给 BEAT 桌面版
   const relightPrompt = () => {
     const ct = colorTemp(temp);
     return `保持画面内容、构图和主体完全不变，只重新打光：主光从${lightDir(lx, ly)}打来，光照强度 ${inten}%，色温${ct.label}（约 ${ct.kelvin}K）；阴影和高光随光源方向自然变化，不要新增、删除或替换任何内容。`;

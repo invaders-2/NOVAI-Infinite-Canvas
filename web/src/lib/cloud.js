@@ -1,6 +1,6 @@
-// NOVAI 云账号 / 积分（海外版阶段 2）
+// Shotpad 云账号 / 积分（海外版阶段 2）
 //   · 前端只调本机 /api/cloud/*，令牌只在本机后端（NOVAI_DATA_DIR/cloud_account.json），这里永远拿不到；
-//   · 模式两种：credits（NOVAI 积分，走网关扣云端积分）/ own_key（自带 Key，维持原样）；
+//   · 模式两种：credits（Shotpad 积分，走网关扣云端积分）/ own_key（自带 Key，维持原样）；
 //   · 所有接口都可能失败（没配网关、网关重启、7 天令牌过期、老网关缺字段/404），一律优雅兜底。
 import { reactive } from 'vue';
 import { broadcast } from './bridge.js';
@@ -20,7 +20,7 @@ function explain(status, data) {
     if (detail && detail !== 'Not Found') return detail;
     if (status === 404) return '当前服务端暂未提供该能力';
     if (status === 402) return '积分不足，请充值后重试';
-    if (status === 401) return '登录已过期，请重新登录 NOVAI 账号';
+    if (status === 401) return '登录已过期，请重新登录 Shotpad 账号';
     if (status === 429) return '操作太频繁，请稍后再试';
     return '操作失败（' + status + '）';
 }
@@ -30,7 +30,7 @@ async function request(url, options = {}) {
     try {
         res = await fetch(url, { credentials: 'same-origin', headers: JSON_HEADERS, ...options });
     } catch (e) {
-        throw Object.assign(new Error('连不上本机服务，请确认 NOVAI 正在运行'), { code: 'network' });
+        throw Object.assign(new Error('连不上本机服务，请确认 Shotpad 正在运行'), { code: 'network' });
     }
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
@@ -179,7 +179,7 @@ export function loadCloud({ force = false } = {}) {
             cloud.loaded = true;
         } catch (e) {
             if (token !== loadToken) return cloud;
-            cloud.error = e.message || '读取 NOVAI 账号失败';
+            cloud.error = e.message || '读取 Shotpad 账号失败';
             cloud.loggedIn = false;
         } finally {
             if (token === loadToken) {
@@ -467,7 +467,7 @@ export const cloudServer = reactive({
     loaded: false,
     loading: false,
     baseUrl: '',
-    // 地址不在前端写死：登录门显示「NOVAI 官方服务器 / 自定义服务器」，设置页从 /api/cloud/server 取完整地址
+    // 地址不在前端写死：登录门显示「Shotpad 官方服务器 / 自定义服务器」，设置页从 /api/cloud/server 取完整地址
     defaultUrl: '',
     custom: false,
     envOverride: false,
@@ -706,7 +706,7 @@ export function orderStatusLabel(status) {
 
 /* ───────── 云端画布搬运：上传 / 待恢复列表 / 恢复 / 删除云端副本 ─────────
    令牌只在本机后端；前端拿到的是转移记录的元信息，不含任何密钥。
-   401 统一清登录态并抛出（页面提示「请先登录 NOVAI 账号」）。 */
+   401 统一清登录态并抛出（页面提示「请先登录 Shotpad 账号」）。 */
 function mapCanvasTransfer(item) {
     return {
         transferId: String((item && (item.transfer_id || item.id)) || ''),

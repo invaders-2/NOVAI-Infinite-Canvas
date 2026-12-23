@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把 NOVAI 后端打成 PyInstaller 二进制，并组装成安装包用的 backend 目录。
+"""把 Shotpad 后端打成 PyInstaller 二进制，并组装成安装包用的 backend 目录。
 
 为什么不随包 Python：安装包里带 python-build-standalone + 明文/PyArmor 的 main.py 时，
 用户能直接读到业务源码；PyInstaller 把入口与 server/ 全部编译进二进制，安装包只剩机器码 +
@@ -511,7 +511,7 @@ def write_build_info(stage: Path, mode: str, hidden: list, py_info: dict, pyinst
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="把 NOVAI 后端打成 PyInstaller 二进制并组装 backend 目录")
+    parser = argparse.ArgumentParser(description="把 Shotpad 后端打成 PyInstaller 二进制并组装 backend 目录")
     parser.add_argument("--backend-dir", default=str(DEFAULT_OUT), help="输出目录（默认 desktop/resources/backend）")
     parser.add_argument("--python", default=os.environ.get("NOVAI_BUILD_PYTHON") or sys.executable,
                         help="构建用 Python（需装 requirements-core.txt + pyinstaller）")
@@ -578,7 +578,7 @@ def main(argv=None) -> int:
         # 空目录不会被 extraResources 带上，这里先建好占位。
         apps_dir = stage / "apps"
         apps_dir.mkdir(parents=True, exist_ok=True)
-        (apps_dir / "README.txt").write_text("NOVAI runtime dir\n", encoding="utf-8")
+        (apps_dir / "README.txt").write_text("Shotpad runtime dir\n", encoding="utf-8")
 
         assert_no_python(stage)
         assert_no_large_deps(stage)

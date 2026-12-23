@@ -93,10 +93,10 @@ export function collabInviteRoleLabel(role: unknown): string {
   return "可编辑";
 }
 
-/** 旧好友码：NOVAI-<局域网IP>:<端口>-<32+ 位口令>（与后端 parse_friend_code 同一套规则） */
-const FRIEND_CODE = /^NOVAI-((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})-([A-Za-z0-9_-]{32,})$/;
-/** 6 位数字短码（如 483920），也兼容旧版 6 位字母码；允许带 NOVAI- 前缀（用户可能从好友码里抄后半截） */
-const SHORT_CODE = /^(?:NOVAI-)?(\d{6}|[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6})$/i;
+/** 旧好友码：Shotpad-<局域网IP>:<端口>-<32+ 位口令>（与后端 parse_friend_code 同一套规则） */
+const FRIEND_CODE = /^(?:Shotpad|NOVAI)-((?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})-([A-Za-z0-9_-]{32,})$/;
+/** 6 位数字短码（如 483920），也兼容旧版 6 位字母码；允许带 Shotpad- 前缀（用户可能从好友码里抄后半截） */
+const SHORT_CODE = /^(?:Shotpad-|NOVAI-)?(\d{6}|[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6})$/i;
 
 export type ParsedFriendCode = {
   /** 6 位数字短码（旧版字母码归一成大写）；旧格式没有，为空串 */
@@ -241,13 +241,13 @@ export function friendStatusLabel(friend: LanFriend | null | undefined, now: num
 /** 后端 / 网络错误 → 一句用户能懂的话（不静默、不吞错误） */
 export function lanErrorMessage(status: number, detail?: string): string {
   const text = String(detail || "").trim();
-  if (status === 0) return "连不上本机的 NOVAI 服务，确认后端还在运行。";
+  if (status === 0) return "连不上本机的 Shotpad 服务，确认后端还在运行。";
   if (status === 400) return text || "好友码不对，检查后重试。";
   if (status === 403) return "好友凭据无效：让对方删掉你之后重新用好友码加一次。";
   if (status === 404) return text || "好友不存在，可能已经被删除。";
   if (status === 410) return "这条分享已经失效，请对方重新发一张画布。";
   if (status === 502) return text || "对方暂时没响应，消息已保存，恢复后会自动补发。";
-  if (status >= 500) return "对方那台 NOVAI 出了点问题，稍后再试。";
+  if (status >= 500) return "对方那台 Shotpad 出了点问题，稍后再试。";
   return text || "操作失败，请稍后再试。";
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI 社区（局域网版）路由。
+"""Shotpad 社区（局域网版）路由。
 
 本机接口（前端用）：作品流 / 精选 / 详情 / 发布 / 我的发布 / 克隆 / 点赞 / 收藏 / 举报 / 设置 / 主页背景。
 公开接口（局域网其他节点调用，visible=false 时一律 404）：作品列表 / 详情 / 发布包 / 媒体 / 主页 / 事件上报。
@@ -1465,10 +1465,10 @@ async def author_cover(item_id: str, request: Request) -> FileResponse:
 # ---------------------------------------------------------------- 公开接口（给局域网其它节点）
 
 def lan_api_public_without_token(path: Any, method: Any = "GET") -> bool:
-    """社区公开接口要能被局域网里的其它 NOVAI 直接读到（对方没有本机口令）。
+    """社区公开接口要能被局域网里的其它 Shotpad 直接读到（对方没有本机口令）。
 
     放行之后由路由自己把门：visible=false 一律 404；读接口只读发布包；
-    POST 事件要 X-NOVAI-Friend-Token（对方的 UDP 广播里带着，等于确认「它是同网段的 NOVAI」）。
+    POST 事件要 X-NOVAI-Friend-Token（对方的 UDP 广播里带着，等于确认「它是同网段的 Shotpad」）。
     """
     value = str(path or "").rstrip("/") or "/"
     verb = str(method or "GET").upper()

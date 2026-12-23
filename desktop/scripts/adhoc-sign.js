@@ -169,7 +169,7 @@ function collectFrameworks(dir, out) {
 function signBackendTree(resources, identity, entitlements, signed) {
     const backend = path.join(resources, 'backend');
     if (!fs.existsSync(backend)) return;
-    const binaryName = 'NOVAI';
+    const binaryName = 'Shotpad';
     const mainBinary = path.join(backend, binaryName);
     const files = collectMachOFilesOutsideFrameworks(backend, []).sort((a, b) => depthOf(b) - depthOf(a));
     for (const file of files) {
@@ -282,7 +282,7 @@ module.exports = async function afterPack(context) {
     if (context.electronPlatformName !== 'darwin' && context.electronPlatformName !== 'mas') return;
 
     const productFilename = context.packager && context.packager.appInfo
-        ? context.packager.appInfo.productFilename : 'NOVAI';
+        ? context.packager.appInfo.productFilename : 'Shotpad';
     const appPath = path.join(context.appOutDir, productFilename + '.app');
     const identityInfo = resolveSigningIdentity();
     const identity = identityInfo.identity;

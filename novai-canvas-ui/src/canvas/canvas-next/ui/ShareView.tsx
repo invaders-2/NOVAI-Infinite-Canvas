@@ -94,7 +94,7 @@ export function ShareView({ token, mode, shareUrl, cloud, onClose, onCloneDoc }:
         if (!alive) return;
         const status = Number(error?.status) || 0;
         const message = cloud && status === 401
-          ? "请先登录 NOVAI 账号，再打开云端分享"
+          ? "请先登录 Shotpad 账号，再打开云端分享"
           : shareErrorMessage(status, String(error?.detail || error?.message || ""));
         setState({ kind: "error", status, message });
       });
@@ -126,7 +126,7 @@ export function ShareView({ token, mode, shareUrl, cloud, onClose, onCloneDoc }:
   useEffect(() => {
     if (mode !== "page") return;
     const previous = document.title;
-    document.title = title + " · 分享 · NOVAI";
+    document.title = title + " · 分享 · Shotpad";
     return () => { document.title = previous; };
   }, [mode, title]);
 

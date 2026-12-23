@@ -1,4 +1,4 @@
-// NOVAI 自定义协议：novai://share/<32 位 hex token>、novai://collab/<10 位邀请码>
+// Shotpad 自定义协议：shotpad://share/<32 位 hex token>、shotpad://collab/<10 位邀请码>（兼容老链接 novai://）
 //
 // 主进程与脚本级测试共用的小模块（不依赖 electron），负责：
 //   · 解析协议链接（合法/非法都不抛，非法返回 null）
@@ -6,13 +6,15 @@
 //   · 保存「待打开的分享」并投递到渲染进程（主进程注入 send/showWindow）
 'use strict';
 
-const PROTOCOL = 'novai';
+const PROTOCOL = 'shotpad';
+// 兼容老用户已收到的 novai:// 分享 / 协作邀请链接：两种 scheme 都认
+const PROTOCOLS = ['shotpad', 'novai'];
 const TOKEN_PATTERN = /^[0-9a-f]{32}$/i;
 // 协作邀请码是 10 位易读字符（不带 0/O/1/I 这类易混字符，但解析时宽松接受再统一大写）
 const COLLAB_CODE_PATTERN = /^[0-9A-Za-z]{10}$/;
 const MAX_URL_LENGTH = 2048;
 
-/** 解析 novai://share/<32hex> 或 novai://collab/<10 位邀请码>（也容忍 novai:share/... 写法、末尾 / 和 query/hash）；非法返回 null。 */
+/** 解析 shotpad:// 或 novai:// 的 share/<32hex>、collab/<10 位邀请码>（也容忍 scheme:share/... 写法、末尾 / 和 query/hash）；非法返回 null。 */
 function parseDeepLink(raw) {
     if (typeof raw !== 'string') return null;
     const value = raw.trim();
@@ -23,7 +25,7 @@ function parseDeepLink(raw) {
     } catch (_) {
         return null;
     }
-    if (parsed.protocol !== PROTOCOL + ':') return null;
+    if (!PROTOCOLS.includes(parsed.protocol.replace(/:$/, '').toLowerCase())) return null;
     const host = String(parsed.hostname || '').toLowerCase();
     const segments = String(parsed.pathname || '').split('/').filter(Boolean);
     const kindOf = (target) => {
@@ -46,13 +48,13 @@ function parseDeepLink(raw) {
     return null;
 }
 
-/** 从 argv 里找第一个合法的 novai:// 链接，返回原始字符串；没有返回空串。 */
+/** 从 argv 里找第一个合法的 shotpad:// / novai:// 链接，返回原始字符串；没有返回空串。 */
 function findDeepLinkArg(argv) {
     if (!Array.isArray(argv)) return '';
     for (const item of argv) {
         if (typeof item !== 'string') continue;
         const candidate = item.trim();
-        if (!/^novai:/i.test(candidate)) continue;
+        if (!/^(?:shotpad|novai):/i.test(candidate)) continue;
         if (parseDeepLink(candidate)) return candidate;
     }
     return '';
@@ -118,6 +120,7 @@ function createDeepLinkController(options) {
 
 module.exports = {
     PROTOCOL,
+    PROTOCOLS,
     TOKEN_PATTERN,
     COLLAB_CODE_PATTERN,
     parseDeepLink,

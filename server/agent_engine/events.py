@@ -3,7 +3,7 @@
 
 映射表（交付说明里也有一份）：
 
-| Codex 通知 | NOVAI 任务事件 | 说明 |
+| Codex 通知 | Shotpad 任务事件 | 说明 |
 |---|---|---|
 | item/reasoning/textDelta、summaryTextDelta | reasoning_delta | 推理正文逐字 |
 | reasoning item/completed（没收到 delta） | thought {kind:"reasoning"} | 整段推理 |
@@ -281,7 +281,7 @@ def translate_notification(msg: Dict[str, Any], state: TranslationState) -> List
             state.plan_text = "\n".join(step["text"] for step in steps)
             events.append(EngineEvent(PLAN, {
                 "requires_confirmation": False,
-                "summary": str(params.get("explanation") or "NOVAI 计划"),
+                "summary": str(params.get("explanation") or "Shotpad 计划"),
                 "steps": steps,
                 "source": "codex",
             }))
@@ -293,9 +293,9 @@ def translate_notification(msg: Dict[str, Any], state: TranslationState) -> List
         return events
     if method == "error":
         error = params.get("error") if isinstance(params.get("error"), dict) else {}
-        message = str(error.get("message") or "NOVAI 报错").strip()
+        message = str(error.get("message") or "Shotpad 报错").strip()
         if params.get("willRetry"):
-            events.append(EngineEvent(THOUGHT, {"text": "上游报错，NOVAI 会自动重试：" + message,
+            events.append(EngineEvent(THOUGHT, {"text": "上游报错，Shotpad 会自动重试：" + message,
                                                 "kind": "warning"}))
         else:
             events.append(EngineEvent(ERROR, {"message": message, "code": "codex_error"}))
@@ -385,7 +385,7 @@ def translate_notification(msg: Dict[str, Any], state: TranslationState) -> List
             err = turn.get("error") if isinstance(turn.get("error"), dict) else {}
             detail = str(err.get("message") or "").strip()
             if detail:
-                message = (message + "\n" if message else "") + "NOVAI 运行失败：" + detail
+                message = (message + "\n" if message else "") + "Shotpad 运行失败：" + detail
         elif mapped == "stopped" and not message:
             message = "已停止。"
         events.append(EngineEvent(DONE, {

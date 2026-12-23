@@ -1,4 +1,4 @@
-// NOVAI Desktop — 托盘图标路径选择
+// Shotpad Desktop — 托盘图标路径选择
 // 纯函数（只依赖 path），供 main.js 使用并由 tests/test_desktop_tray_icon.js 覆盖。
 // 打包后 icons 通过 extraResources 落在 Resources/icons（asar 之外），开发时在 desktop/icons。
 

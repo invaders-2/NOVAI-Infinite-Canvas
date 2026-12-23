@@ -139,7 +139,7 @@
 }
 .cn-root .ac-close .i { width: 16px; height: 16px; }
 
-/* hero：NOVAI logo ↔ Agent 标 */
+/* hero：Shotpad logo ↔ Agent 标 */
 .cn-root .ac-hero {
   display: flex;
   align-items: center;
@@ -235,7 +235,7 @@
   font-size: 25px;
 }
 
-/* 「更多 Agent」hero：一排 App 图标（中间 NOVAI 最大最亮，两侧略小、轻微旋转并上下错位）。
+/* 「更多 Agent」hero：一排 App 图标（中间 Shotpad 最大最亮，两侧略小、轻微旋转并上下错位）。
    层级只靠尺寸 / 亮度 / 柔和投影表达，不描边。 */
 .cn-root .ac-hero.is-lineup {
   min-height: 170px;

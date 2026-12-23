@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NOVAI Desktop 桌面版打包"""
+"""Shotpad Desktop 桌面版打包"""
 import os, sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -23,7 +23,7 @@ for f in ['VERSION', 'requirements.txt', 'app.py']:
 
 cmd = (
     f'pyinstaller --onefile --windowed '
-    f'--name=NOVAI-Desktop '
+    f'--name=Shotpad-Desktop '
     f'--hidden-import=webview '
     f'--hidden-import=webview.platforms.winforms '
     f'--hidden-import=clr '
@@ -38,8 +38,8 @@ subprocess.run(cmd, shell=True, check=True)
 
 DIST = os.path.join(ROOT, 'dist-desktop')
 os.makedirs(DIST, exist_ok=True)
-src = os.path.join(ROOT, 'dist', 'NOVAI-Desktop.exe')
-dst = os.path.join(DIST, 'NOVAI-Desktop.exe')
+src = os.path.join(ROOT, 'dist', 'Shotpad-Desktop.exe')
+dst = os.path.join(DIST, 'Shotpad-Desktop.exe')
 if os.path.exists(src):
     import shutil
     shutil.copy(src, dst)

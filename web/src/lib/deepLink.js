@@ -60,7 +60,7 @@ export async function openCollabInvite(code) {
     }
     const detail = String((data && (data.detail || data.message)) || '');
     if (response.status === 401) {
-        toast('请先登录 NOVAI 账号，再加入协作', { danger: true, duration: 6000 });
+        toast('请先登录 Shotpad 账号，再加入协作', { danger: true, duration: 6000 });
         openCloudLogin();
         return false;
     }
@@ -124,7 +124,7 @@ export async function openShareToken(token) {
     }
 
     if (response.status === 401) {
-        toast('请先登录 NOVAI 账号，再打开云端分享', { danger: true, duration: 6000 });
+        toast('请先登录 Shotpad 账号，再打开云端分享', { danger: true, duration: 6000 });
         return false;
     }
     toast('打不开分享链接（后端返回 ' + response.status + '）', { danger: true, duration: 6000 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI 云网关的账号接口客户端 + 错误映射。
+"""Shotpad 云网关的账号接口客户端 + 错误映射。
 
 网关接口（与 APIMart 同协议，账号部分是本项目自定）：
     POST /v1/account/email/send      {email}        → {ok, expires_in, cooldown}
@@ -26,7 +26,7 @@
     401 → CLOUD_SESSION_EXPIRED（登录已过期）
     402 → INSUFFICIENT_CREDITS（积分不足，带 estimate / balance）
     429 → rate_limited（发码太频繁，带 retry_after）
-全部文案用 NOVAI 口径，不出现 APIMart / Codex。
+全部文案用 Shotpad 口径，不出现 APIMart / Codex。
 """
 from __future__ import annotations
 
@@ -234,9 +234,9 @@ def configure(trust_env: bool = False, verify: Any = True) -> None:
     _VERIFY = new_verify
     _reset_clients()
 
-MSG_NOT_CONFIGURED = "NOVAI 云服务地址尚未配置，请在 NOVAI_CLOUD_BASE_URL 里填写网关地址"
-MSG_UNREACHABLE = "连不上 NOVAI 云服务，请检查网络后重试"
-MSG_SESSION_EXPIRED = "登录已过期，请重新登录 NOVAI 账号"
+MSG_NOT_CONFIGURED = "Shotpad 云服务地址尚未配置，请在 NOVAI_CLOUD_BASE_URL 里填写网关地址"
+MSG_UNREACHABLE = "连不上 Shotpad 云服务，请检查网络后重试"
+MSG_SESSION_EXPIRED = "登录已过期，请重新登录 Shotpad 账号"
 MSG_INSUFFICIENT = "积分不足"
 
 
@@ -312,7 +312,7 @@ def map_status(status_code: int, payload: Any, headers: Any = None) -> CloudErro
         if upstream_text:
             text = upstream_text
         else:
-            text = MSG_INSUFFICIENT + "，请在「我的 → NOVAI 积分」充值后重试"
+            text = MSG_INSUFFICIENT + "，请在「我的 → Shotpad 积分」充值后重试"
             if estimate is not None and balance is not None:
                 text = "%s：本次需要 %s 积分，当前余额 %s 积分" % (
                     MSG_INSUFFICIENT, _trim(estimate), _trim(balance))
@@ -339,11 +339,11 @@ def map_status(status_code: int, payload: Any, headers: Any = None) -> CloudErro
                           upstream_text or "请求不合法，请检查后重试")
     if status == 404:
         return CloudError(404, str(data.get("code") or "cloud_not_found"),
-                          upstream_text or "NOVAI 云服务没有这个接口")
+                          upstream_text or "Shotpad 云服务没有这个接口")
     if status >= 500:
-        return CloudError(502, "cloud_unavailable", upstream_text or "NOVAI 云服务暂时不可用，请稍后重试")
+        return CloudError(502, "cloud_unavailable", upstream_text or "Shotpad 云服务暂时不可用，请稍后重试")
     return CloudError(status or 502, str(data.get("code") or "cloud_error"),
-                      upstream_text or "NOVAI 云服务返回了异常状态")
+                      upstream_text or "Shotpad 云服务返回了异常状态")
 
 
 def _trim(value: float) -> str:
@@ -1197,7 +1197,7 @@ async def community_download(token: str, item_id: str, dest_path: str) -> int:
     """流式下载作品 zip 到 dest_path（先写 .part 再原子替换），返回字节数。
 
     COS 模式网关会 302 到预签名 URL：跟随跳转，但第二跳不带 Authorization，
-    令牌只属于 NOVAI 网关，绝不发给对象存储。
+    令牌只属于 Shotpad 网关，绝不发给对象存储。
     """
     url = _base() + COMMUNITY_PREFIX + "/items/" + _community_id(item_id) + "/package"
     tmp = dest_path + ".part"

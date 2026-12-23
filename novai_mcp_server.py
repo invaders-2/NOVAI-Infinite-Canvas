@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI MCP server（P2/P3）：让外部 Agent（Claude Desktop / Codex 等）通过 MCP 调 NOVAI 的画布能力。
+"""Shotpad MCP server（P2/P3）：让外部 Agent（Claude Desktop / Codex 等）通过 MCP 调 Shotpad 的画布能力。
 
 用法：
     # stdio（客户端自己 spawn 这个进程）
@@ -11,7 +11,7 @@
 stdin/stdout 协议实现已经下沉到 server/mcp/stdio_entry.py（主程序 main.py --mcp 也用它）；
 本脚本保留 CLI 参数与 HTTP 传输，单独部署时行为不变。
 
-它**不 import main**，而是通过 HTTP 调本机已运行的 NOVAI（默认 http://127.0.0.1:8000）：
+它**不 import main**，而是通过 HTTP 调本机已运行的 Shotpad（默认 http://127.0.0.1:8000）：
     NOVAI_BASE_URL   可选，默认 http://127.0.0.1:8000
     NOVAI_API_TOKEN  可选，有就带 Authorization: Bearer <token>
 
@@ -179,14 +179,14 @@ def serve_http(base_url: str, token: str, timeout: float, host: str, port: int,
 # ---------------------------------------------------------------------------
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="NOVAI MCP server（stdio / Streamable HTTP）")
+    parser = argparse.ArgumentParser(description="Shotpad MCP server（stdio / Streamable HTTP）")
     parser.add_argument("--transport", choices=("stdio", "http"), default="stdio",
                         help="传输方式，默认 stdio")
     parser.add_argument("--host", default="127.0.0.1", help="HTTP 监听地址，默认 127.0.0.1")
     parser.add_argument("--port", type=int, default=8765, help="HTTP 监听端口，默认 8765")
     parser.add_argument("--path", default="/mcp", help="HTTP 路径，默认 /mcp")
     parser.add_argument("--base-url", default=os.environ.get("NOVAI_BASE_URL", "http://127.0.0.1:8000"),
-                        help="本机 NOVAI 的地址，默认 http://127.0.0.1:8000")
+                        help="本机 Shotpad 的地址，默认 http://127.0.0.1:8000")
     parser.add_argument("--token", default=os.environ.get("NOVAI_API_TOKEN", ""),
                         help="可选，带 Authorization: Bearer <token>")
     parser.add_argument("--timeout", type=float, default=float(os.environ.get("NOVAI_MCP_TIMEOUT", "30")),

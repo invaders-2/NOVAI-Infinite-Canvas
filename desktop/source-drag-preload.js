@@ -1,4 +1,4 @@
-// NOVAI 在线素材 —— 拖拽元素记录 preload（sandbox）
+// Shotpad 在线素材 —— 拖拽元素记录 preload（sandbox）
 // 只做一件事：拖拽开始时把被拖元素的真实媒体地址回传给主进程，供画布落节点使用。
 // 不注入 UI、不改页面样式/结构（只给 video 与其覆盖容器补 draggable 属性），所有异常都吞掉。
 const { ipcRenderer } = require('electron');

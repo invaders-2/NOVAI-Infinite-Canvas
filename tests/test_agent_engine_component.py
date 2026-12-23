@@ -191,7 +191,7 @@ class PinnedArtifactTests(unittest.TestCase):
         self.assertEqual(component.LICENSE_FILE_NAME, "novai-agent-LICENSE.txt")
         self.assertEqual(component.NOTICE_FILE_NAME, "novai-agent-NOTICE.txt")
         header = component.NOTICE_FALLBACK_HEADER
-        self.assertTrue(header.startswith("NOVAI agent 组件 第三方开源声明"), header[:60])
+        self.assertTrue(header.startswith("Shotpad agent 组件 第三方开源声明"), header[:60])
         for needle in ("OpenAI", "Apache License 2.0", "https://github.com/openai/codex"):
             self.assertIn(needle, header)
 
@@ -204,13 +204,13 @@ class PinnedArtifactTests(unittest.TestCase):
         self.assertTrue(path.endswith(component.NOTICE_FILE_NAME))
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-        self.assertTrue(text.startswith("NOVAI agent 组件 第三方开源声明"), text[:60])
+        self.assertTrue(text.startswith("Shotpad agent 组件 第三方开源声明"), text[:60])
         self.assertIn("OpenAI", text)
         self.assertIn("Apache License", text)
         self.assertIn("https://github.com/openai/codex", text)
         self.assertIn("novai-agent-LICENSE.txt", text)
         self.assertNotIn("LICENSE.txt（与本 NOTICE 同目录）", text)
-        self.assertIn("NOVAI does not modify the Codex binary", text)
+        self.assertIn("Shotpad does not modify the Codex binary", text)
 
 
 class ComponentVersionCompareTests(unittest.TestCase):
@@ -426,7 +426,7 @@ class InstallTests(_ServerMixin):
             self.assertFalse(os.path.exists(os.path.join(target_dir, "NOTICE.txt")))
             self.assertFalse(os.path.exists(os.path.join(target_dir, "LICENSE.txt")))
             notice = open(notice_path, encoding="utf-8").read()
-            self.assertTrue(notice.startswith("NOVAI agent 组件 第三方开源声明"), notice[:60])
+            self.assertTrue(notice.startswith("Shotpad agent 组件 第三方开源声明"), notice[:60])
             self.assertIn("OpenAI", notice)
             self.assertIn("Apache License", notice)
             self.assertIn("https://github.com/openai/codex", notice)

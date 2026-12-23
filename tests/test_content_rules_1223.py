@@ -56,14 +56,14 @@ class GuardTests(unittest.TestCase):
             main._content_rules_guard("image", "gpt-image-1", {"prompt": "把 A 的脸换到 B 上"},
                                       "把 A 的脸换到 B 上")
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertEqual(caught.exception.detail, "NOVAI 不提供换脸功能")
+        self.assertEqual(caught.exception.detail, "Shotpad 不提供换脸功能")
 
     def test_guard_raises_for_talking_portrait(self):
         body = {"mode": "digital_human", "prompt": "hello"}
         with self.assertRaises(main.HTTPException) as caught:
             main._content_rules_guard("video", "seedance-2-0", body, "hello")
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertEqual(caught.exception.detail, "NOVAI 暂不提供让人物开口说话的视频功能")
+        self.assertEqual(caught.exception.detail, "Shotpad 暂不提供让人物开口说话的视频功能")
 
     def test_guard_allows_reference_likeness_prompt(self):
         text = "参考这张脸的气质，生成一个新的人，不要长得一样"
@@ -74,7 +74,7 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(main.HTTPException) as caught:
             asyncio.run(main.build_online_image_result(payload))
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertEqual(caught.exception.detail, "NOVAI 不提供换脸功能")
+        self.assertEqual(caught.exception.detail, "Shotpad 不提供换脸功能")
 
     def test_video_entry_blocks_image_plus_audio_before_provider_lookup(self):
         payload = main.CanvasVideoRequest(
@@ -83,7 +83,7 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(main.HTTPException) as caught:
             asyncio.run(main._canvas_video_run_unlimited(payload))
         self.assertEqual(caught.exception.status_code, 400)
-        self.assertEqual(caught.exception.detail, "NOVAI 暂不提供让人物开口说话的视频功能")
+        self.assertEqual(caught.exception.detail, "Shotpad 暂不提供让人物开口说话的视频功能")
 
     def test_ms_generate_blocks_face_swap(self):
         req = main.MsGenerateRequest(prompt="把她的脸换成我的", model="Qwen/Qwen-Image-Edit-2511")

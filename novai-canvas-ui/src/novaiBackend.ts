@@ -749,7 +749,7 @@ export function createNovaiBackend(): CanvasBackend {
       try {
         response = await fetch(url, { credentials: "same-origin" });
       } catch {
-        throw new GenError("NAS_ASSET_UNREADABLE", "网盘素材读取失败：连接不上 NOVAI 服务，请稍后重试");
+        throw new GenError("NAS_ASSET_UNREADABLE", "网盘素材读取失败：连接不上 Shotpad 服务，请稍后重试");
       }
       if (!response.ok) {
         const data = await response.json().catch(() => ({}));

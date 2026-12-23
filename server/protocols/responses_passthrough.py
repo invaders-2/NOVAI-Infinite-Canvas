@@ -60,7 +60,7 @@ def build_request(payload: Any, model: str, native_web_search: bool = False) -> 
 
 
 def apply_think_level(body: Dict[str, Any], model: Any, think_level: Any) -> Dict[str, Any]:
-    """把 NOVAI 档位写进上游 body 的 reasoning.effort（上游 /v1/responses 只认这个字段）。
+    """把 Shotpad 档位写进上游 body 的 reasoning.effort（上游 /v1/responses 只认这个字段）。
 
     上游 reasoning.effort 的取值与 Codex 同一套（minimal/low/medium/high/xhigh）：gpt-6 族只认
     low/medium/high/xhigh（none 会被 400 拒），max 没有独立档，所以直接复用 thinking.codex_effort

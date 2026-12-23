@@ -232,7 +232,7 @@ def build_prompt_block(paths: Optional[Iterable[str]], limit: int = DEFAULT_LIMI
     if not roots:
         return ""
     manifest = render_manifest(roots, limit=limit, max_depth=max_depth)
-    return ("###### 系统注入 · 授权文件夹清单（不是用户消息，由 NOVAI 在本次运行开始时自动生成）\n"
+    return ("###### 系统注入 · 授权文件夹清单（不是用户消息，由 Shotpad 在本次运行开始时自动生成）\n"
             "用户提到的图片 / 文件先在下面这份清单里找，不要先反问路径；清单里没有再去问。\n"
             + manifest + "\n"
             "###### 系统注入结束，下面是用户消息")

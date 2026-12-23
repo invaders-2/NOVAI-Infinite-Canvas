@@ -439,8 +439,8 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
 
-                    <div v-if="cloudMode" class="pd-vis"><span class="dot" aria-hidden="true"></span>提交后由 NOVAI 审核，通过后所有登录用户都能看到。API Key 和本机路径不会被发布。</div>
-                    <div v-else-if="visible" class="pd-vis"><span class="dot" aria-hidden="true"></span>局域网可见已开启 · 同一网络里打开 NOVAI 的人能在社区看到它。API Key 和本机路径不会被发布。</div>
+                    <div v-if="cloudMode" class="pd-vis"><span class="dot" aria-hidden="true"></span>提交后由 Shotpad 审核，通过后所有登录用户都能看到。API Key 和本机路径不会被发布。</div>
+                    <div v-else-if="visible" class="pd-vis"><span class="dot" aria-hidden="true"></span>局域网可见已开启 · 同一网络里打开 Shotpad 的人能在社区看到它。API Key 和本机路径不会被发布。</div>
                     <div v-else class="pd-vis off">
                         <span class="dot" aria-hidden="true"></span>
                         <span class="tx">现在别人看不到你的作品。打开「在局域网社区中可见」后，社区里的同事才能看到并克隆。</span>

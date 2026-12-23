@@ -1,4 +1,4 @@
-/* NOVAI 积分（credit）全局客户端
+/* Shotpad 积分（credit）全局客户端
  *
  * 数据面：GET /api/credits/me、/api/credits/transactions、/api/credits/price，SSE /api/credits/stream。
  * UI 面：本文件只维护全局状态 + 事件 + 底部提示条，各页面自己画（画布胶囊在 collab.js、

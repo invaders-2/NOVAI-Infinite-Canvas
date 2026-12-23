@@ -186,9 +186,9 @@ def main(argv=None):
 
     variant = args.variant or host_variant()
     backend = Path(args.backend_dir).expanduser().resolve()
-    # PyInstaller 产物没有 main.py，只有 NOVAI / NOVAI.exe；两种后端目录都要能生成清单。
-    if not any((backend / name).is_file() for name in ("main.py", "NOVAI", "NOVAI.exe")):
-        fail("不是后端目录（没有 main.py / NOVAI 二进制）：" + str(backend))
+    # PyInstaller 产物没有 main.py，只有 Shotpad / Shotpad.exe；两种后端目录都要能生成清单。
+    if not any((backend / name).is_file() for name in ("main.py", "NOVAI", "Shotpad.exe")):
+        fail("不是后端目录（没有 main.py / Shotpad 二进制）：" + str(backend))
     upload = Path(args.upload_dir).expanduser().resolve() if args.upload_dir else \
         ROOT / "build" / "pydeps-upload" / (variant + "-py" + args.python.replace(".", ""))
     if args.force and not args.offline and upload.exists():

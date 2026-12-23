@@ -368,7 +368,7 @@ body.theme-dark .asset-card.active { background:color-mix(in srgb, var(--strong)
     .canvas-asset-group-grid { grid-template-columns:repeat(auto-fill, minmax(132px, 1fr)); }
 }
 
-/* ===== 上游 storage 偏好设置样式（NOVAI 变量体系） ===== */
+/* ===== 上游 storage 偏好设置样式（Shotpad 变量体系） ===== */
 .storage-settings-overlay { position:fixed; inset:0; z-index:120; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(15,23,42,.42); backdrop-filter:blur(12px); color:var(--text); color-scheme:light; }
 .storage-settings-modal { width:min(1120px, 96vw); max-height:min(840px, 92vh); display:flex; flex-direction:column; overflow:hidden; border:0; border-radius:var(--radius-lg); background:color-mix(in srgb, var(--panel) 78%, transparent); backdrop-filter:blur(44px) saturate(190%); -webkit-backdrop-filter:blur(44px) saturate(190%); box-shadow:0 24px 56px var(--shadow), 0 8px 24px color-mix(in srgb, var(--shadow) 60%, transparent); }
 .storage-settings-head { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:16px 18px; }

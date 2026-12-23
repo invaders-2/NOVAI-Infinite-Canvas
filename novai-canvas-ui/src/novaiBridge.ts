@@ -336,7 +336,7 @@ async function canvasCommand(input: Row): Promise<Row> {
   if (type === "canvas/assetLibrary/syncSources") return { ok: true };
   if (type === "canvas/saveExport") return saveExport(input);
   if (type === "canvas/models") return { ok: true, models: [] };
-  return { ok: false, error: "NOT_SUPPORTED", detail: `当前 NOVAI 不支持 ${type}` };
+  return { ok: false, error: "NOT_SUPPORTED", detail: `当前 Shotpad 不支持 ${type}` };
 }
 
 function disabledSkills(): Set<string> {
@@ -625,7 +625,7 @@ async function taskCommand(input: Row): Promise<Row> {
   if (type === "task/get") return commandOf(`/api/agent/runs/${encodeURIComponent(String(payload.taskId || ""))}/snapshot`);
   if (type === "task/list") return commandOf("/api/agent/tasks");
   if (type === "task/cancel") return commandOf(`/api/agent/runs/${encodeURIComponent(String(payload.taskId || ""))}/cancel`, json({}));
-  // 对话线程：NOVAI 按画布持久化，退出/刷新画布后靠它恢复历史
+  // 对话线程：Shotpad 按画布持久化，退出/刷新画布后靠它恢复历史
   const canvasId = String(payload.canvasId || "");
   const threadId = String(payload.threadId || "");
   if (type === "thread/list") {
@@ -681,7 +681,7 @@ export function installNovaiBridge() {
     },
     resource: { command: (input: Row) => call(resourceCommand, input) },
     task: { command: (input: Row) => call(taskCommand, input) },
-    // 剪辑时间线导出 MP4：NOVAI 后端用 ffmpeg 按时间线渲染（片段位置 / 变速 / 音量 / 淡入淡出 / 转场 / 字幕）
+    // 剪辑时间线导出 MP4：Shotpad 后端用 ffmpeg 按时间线渲染（片段位置 / 变速 / 音量 / 淡入淡出 / 转场 / 字幕）
     timeline: {
       render: async (payload: Row): Promise<Row> => {
         const response = await fetch("/api/timeline/render", json(payload));

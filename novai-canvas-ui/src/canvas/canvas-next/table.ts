@@ -1,5 +1,5 @@
 /**
- * 多维表格（简化自 NOVAI / DX OS 的 table 节点，见 NOVAI docs/v2/DXOS_TABLE_SPEC.md）。
+ * 多维表格（简化自 Shotpad / DX OS 的 table 节点，见 Shotpad docs/v2/DXOS_TABLE_SPEC.md）。
  *
  * 节点：kind = "table"，数据在 node.data.table。
  *   上游 —— ① 文本节点「输出：多维表格 / 分镜表」跑完后自动建表并连线（表格由文本模型生成），
@@ -10,7 +10,7 @@
  *   下游 —— 表格连到生成节点 → 生成节点按行批量生成（见 engine.ts 的 runTableBatch）：
  *             每行提示词 = 上游文本 + 节点提示词 + 该行「列名：值」；每行素材 = 节点自身输入 + 该行输入列素材。
  *
- * 和 NOVAI 相比的简化：输入列由连线自动推导（不做「钉住通道」）；出表一遍生成 + 失败修复一次（不做规划遍）；
+ * 和 Shotpad 相比的简化：输入列由连线自动推导（不做「钉住通道」）；出表一遍生成 + 失败修复一次（不做规划遍）；
  * 不做合并单元格。上限沿用：手工 200 列 / 5000 行，模型生成 40 列 / 200 行，单元格 20000 字。
  */
 import type { CanvasDoc, CanvasNode } from "../react-canvas/reactCanvasStore";
@@ -212,7 +212,7 @@ const MEDIA_EXT = /\.(?:png|jpe?g|webp|gif|avif|mp4|webm|mov|m4v|mp3|wav|m4a|aac
 const isMediaLine = (s: string): boolean => {
   if (!s || /\s/.test(s)) return false;
   if (/^(?:(?:novai|openarc)-asset:|openarc-resource:|blob:|data:(?:image|video|audio)\/)/i.test(s)) return true;
-  // NOVAI 宿主的素材是本地相对路径（novaiBackend 上传后拿到 /assets/…、/output/…），没有协议也没有查询串
+  // Shotpad 宿主的素材是本地相对路径（novaiBackend 上传后拿到 /assets/…、/output/…），没有协议也没有查询串
   if (/^\/(?:assets|output)\//i.test(s)) return true;
   if (/^https?:\/\//i.test(s)) return MEDIA_EXT.test(s);
   // 其余只认「路径 / 文件名」形态：必须带媒体扩展名，且不是一句话（「把 a.jpg 换成 b.png」不能被当素材）
@@ -226,7 +226,7 @@ export const mediaRefsIn = (v: string) => String(v || "").split(/\s*\n\s*/).map(
 export const TABLE_INPUT_PREVIEW_W = 96, TABLE_CELL_PREVIEW_W = 192;
 /**
  * 缩略图地址（对齐旧版 static/js/shared/media.js 的 mediaPreviewUrl）：
- * NOVAI 本地素材（/assets/、/output/）走后端 /api/media-preview —— 后端会缩图，视频还会自动抽帧当封面；
+ * Shotpad 本地素材（/assets/、/output/）走后端 /api/media-preview —— 后端会缩图，视频还会自动抽帧当封面；
  * http(s) / novai-asset: / data: / blob: 原样交给 <img>。
  */
 export function previewThumbUrl(url: string, width = 512): string {

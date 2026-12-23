@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""OpenAI Responses 兼容端点：让 Codex CLI（wire_api="responses"）使用 NOVAI 已配置的聊天模型。
+"""OpenAI Responses 兼容端点：让 Codex CLI（wire_api="responses"）使用 Shotpad 已配置的聊天模型。
 
     GET  /v1/responses/models   能力清单（带 supports_tools / supports_vision 标注）
     POST /v1/responses          流式与非流式
@@ -24,7 +24,7 @@
 - previous_response_id / store：Responses 的服务端会话状态在本机不落地，请求里的历史必须由客户端
   在 input 里带全（Codex 就是这么用的）。
 - reasoning：请求侧 payload.reasoning.effort 经 server/protocols/thinking.py 映射成上游字段；
-  Codex 只能发它自己的枚举（mid/max 回推会丢档），所以引擎按运行把 NOVAI 原始档位放在
+  Codex 只能发它自己的枚举（mid/max 回推会丢档），所以引擎按运行把 Shotpad 原始档位放在
   X-Novai-Think-Level 头里带过来，有这个头就优先用头、没有才按 Codex 枚举反向映射；
   D3 透传路径同样认这个头：映射后覆盖 payload.reasoning.effort（保留 summary 等其它键），
   头为空时不动 body；
@@ -294,7 +294,7 @@ def _run_model_gate(run_id: str, payload: Dict[str, Any]) -> Optional[JSONRespon
     allowed = run_tokens.allowed_models(run_id)
     return _error_json(
         400,
-        "NOVAI 运行期间不能使用别的模型：本次运行只允许 %s（当前请求 %s）。"
+        "Shotpad 运行期间不能使用别的模型：本次运行只允许 %s（当前请求 %s）。"
         % ("、".join(allowed) or "未记录", model or "(空)"),
         "run_model_not_allowed", err_type="invalid_request_error")
 
@@ -707,7 +707,7 @@ def responses_to_chat(payload: Dict[str, Any], protocol: str = "",
     protocol / model 是解析后的上游事实：reasoning.effort 按它们映射成上游推理字段
     （reasoning_effort / thinking），映射规则只放在 server/protocols/thinking.py。
 
-    think_level 是 Codex 随请求带来的 NOVAI 原始档位（X-Novai-Think-Level）：Codex 自己的
+    think_level 是 Codex 随请求带来的 Shotpad 原始档位（X-Novai-Think-Level）：Codex 自己的
     reasoning.effort 只能是它的枚举，用它回推 canonical 档位会丢档（mid/max 回不来），所以
     有原始档位时优先用它；没有该头时按 Codex 枚举反向映射（thinking.think_level_from_wire）。"""
     messages: List[Dict[str, Any]] = []

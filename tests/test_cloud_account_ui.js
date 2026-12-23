@@ -83,7 +83,7 @@ async function main() {
         assert.ok(timeoutPayload, '应触发 onTimeout');
         assert.strictEqual(timeoutPayload.orderId, 'ord_20261204_timeout');
         assert.ok(
-            timeoutPayload.message.includes('付款后 5 分钟仍未到账，把订单号发到 support@novai.site'),
+            timeoutPayload.message.includes('付款后 5 分钟仍未到账，把订单号发到 support@shotpad.cn'),
             '超时文案应为中性定稿'
         );
         assert.ok(!timeoutPayload.message.includes('3 分钟'), '超时文案不得再出现 3 分钟');
@@ -290,29 +290,29 @@ async function main() {
     await check('欠费 / 拒付 / paused 文案精确匹配定稿，且仅「已暂停生成」标红片段拆分正确', () => {
         assert.strictEqual(
             helpers.debtLineMessage({ loggedIn: true, balance: -20, paused: true, disputeDebtCredits: 50 }),
-            '账户有拒付，请联系 NOVAI'
+            '账户有拒付，请联系 Shotpad'
         );
         assert.strictEqual(
             helpers.debtLineMessage({ loggedIn: true, balance: -20, paused: true, disputeDebtCredits: 0 }),
-            '账户欠费 20 积分，已暂停生成，请联系 support@novai.site'
+            '账户欠费 20 积分，已暂停生成，请联系 support@shotpad.cn'
         );
         assert.strictEqual(
             helpers.debtLineMessage({ loggedIn: true, balance: 100, paused: true, disputeDebtCredits: 0 }),
-            '账户已暂停生成，请联系 support@novai.site'
+            '账户已暂停生成，请联系 support@shotpad.cn'
         );
         assert.strictEqual(
             helpers.debtLineMessage({ loggedIn: true, balance: 100, paused: false, disputeDebtCredits: 0 }),
             ''
         );
-        const segs = helpers.splitPauseHighlight('账户欠费 20 积分，已暂停生成，请联系 support@novai.site');
+        const segs = helpers.splitPauseHighlight('账户欠费 20 积分，已暂停生成，请联系 support@shotpad.cn');
         assert.deepStrictEqual(segs, [
             { text: '账户欠费 20 积分，', paused: false },
             { text: '已暂停生成', paused: true },
-            { text: '，请联系 support@novai.site', paused: false },
+            { text: '，请联系 support@shotpad.cn', paused: false },
         ]);
-        const disputeSegs = helpers.splitPauseHighlight('账户有拒付，请联系 NOVAI');
+        const disputeSegs = helpers.splitPauseHighlight('账户有拒付，请联系 Shotpad');
         assert.deepStrictEqual(disputeSegs, [
-            { text: '账户有拒付，请联系 NOVAI', paused: false },
+            { text: '账户有拒付，请联系 Shotpad', paused: false },
         ]);
     });
 
@@ -348,7 +348,7 @@ async function main() {
 
     await check('CreditBar 六态按钮与浮层文案对齐定稿', () => {
         assert.ok(creditBarTsx.includes('已暂停生成'), '欠费态含「已暂停生成」');
-        assert.ok(creditBarTsx.includes('账户有拒付，请联系 NOVAI'), '拒付态含定稿原话');
+        assert.ok(creditBarTsx.includes('账户有拒付，请联系 Shotpad'), '拒付态含定稿原话');
         assert.ok(creditBarTsx.includes('自带 Key'), '自带 Key 态含「自带 Key」');
         assert.ok(creditBarTsx.includes('登录'), '未登录态含「登录」');
     });
@@ -373,7 +373,7 @@ async function main() {
         assert.ok(rechargeVue.includes('付完会自动到账，用手机支付宝扫码也可以，不用着急。'), '等待页说明应为定稿');
         assert.ok(!rechargeVue.includes('rc-timer') && !rechargeVue.includes('countdownText'), '等待页不再显示倒计时数字');
         assert.ok(!rechargeVue.includes('3 分钟'), '充值页不得残留 3 分钟文案');
-        assert.ok(rechargeVue.includes('付款后 5 分钟仍未到账，把订单号发到 support@novai.site'), '等待页帮助区应是 5 分钟中性文案');
+        assert.ok(rechargeVue.includes('付款后 5 分钟仍未到账，把订单号发到 support@shotpad.cn'), '等待页帮助区应是 5 分钟中性文案');
         assert.ok(rechargeVue.includes('支持支付宝、Visa、Mastercard 付款 · 美元结算，由 Creem 安全收款'), '档位页应有支付方式说明');
         assert.strictEqual((rechargeVue.match(/由 Creem 安全收款/g) || []).length, 1, '由 Creem 安全收款只应出现一次，不能与下方说明重复');
         assert.ok(rechargeVue.includes('formatCnyReference(pack.amountUsd)'), '每张卡应取人民币参考价');

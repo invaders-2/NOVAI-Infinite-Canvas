@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-appRegistry.py —— NOVAI 内核的 App 注册表与能力总线后端（T01 + T02 骨架）。
+appRegistry.py —— Shotpad 内核的 App 注册表与能力总线后端（T01 + T02 骨架）。
 
 职责边界
 --------

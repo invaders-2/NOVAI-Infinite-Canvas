@@ -38,7 +38,7 @@ CANVAS_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 MAX_UPLOAD_BYTES_ENV = "NOVAI_CANVAS_UPLOAD_MAX_BYTES"
 DEFAULT_MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 
-MSG_LOGIN_REQUIRED = "请先登录 NOVAI 账号"
+MSG_LOGIN_REQUIRED = "请先登录 Shotpad 账号"
 MSG_MISSING = "云端副本不存在或已过期，请重新上传"
 MSG_CHECKSUM = "云端画布包校验失败，请重新上传"
 MSG_RESTORE_FAILED = "恢复失败，云端副本仍在，可重试"

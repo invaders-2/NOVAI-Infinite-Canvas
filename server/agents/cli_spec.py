@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI CLI 命令表（唯一真相源）。
+"""Shotpad CLI 命令表（唯一真相源）。
 
 命令由现有工具集派生：画布工具来自 main.py 的 AGENT_TOOLS，文件工具来自
 server/agents/tools.py 的 AGENT_FILE_TOOLS。这里刻意不 import main——main 是单体，

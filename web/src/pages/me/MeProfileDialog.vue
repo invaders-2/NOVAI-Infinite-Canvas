@@ -58,7 +58,7 @@ const profession = ref(String(storedProfile.profession || ''));
 const saving = ref(false);
 const avatarOpen = ref(false);
 
-// 登录 NOVAI 云账号后，昵称/头像走云端；未登录维持本地 /api/lan/me
+// 登录 Shotpad 云账号后，昵称/头像走云端；未登录维持本地 /api/lan/me
 const cloudLoggedIn = computed(() => !!cloud.loggedIn);
 const cloudProfile = ref(null);
 const cloudLoading = ref(false);
@@ -69,7 +69,7 @@ const avatarText = computed(() => {
     return [...(nickname.value.trim() || '我')][0];
 });
 const emailText = computed(() => (cloudLoggedIn.value ? String(cloud.email || '') : ''));
-const emailNote = computed(() => (cloudLoggedIn.value ? '用于登录，暂不支持在此修改。' : '登录 NOVAI 账号后显示登录邮箱'));
+const emailNote = computed(() => (cloudLoggedIn.value ? '用于登录，暂不支持在此修改。' : '登录 Shotpad 账号后显示登录邮箱'));
 const countryOptions = computed(() => {
     const names = REGIONS.map(region => region.name);
     return country.value && !names.includes(country.value) ? [country.value].concat(names) : names;

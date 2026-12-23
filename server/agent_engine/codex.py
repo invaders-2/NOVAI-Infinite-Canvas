@@ -63,7 +63,7 @@ _TOOL_ITEM_TYPES = ("commandExecution", "mcpToolCall", "fileChange", "dynamicToo
 # 与 CODEX_HOME 无关）。本机 222 条技能远超 2% 上下文预算，日志报
 # 「Exceeded skills context budget ...」，gpt-5.4-mini 在这份长提示下只回计划、不发
 # function_call（实测 0 工具调用，见 _dev-super-assistant/evidence/交付三-2-收尾-1128/model-filter）。
-# NOVAI 的技能只走 MCP（mcp_servers.novai），Codex 自带的那套对所有模型一律关掉：
+# Shotpad 的技能只走 MCP（mcp_servers.novai），Codex 自带的那套对所有模型一律关掉：
 # 1) CODEX_HOME 隔离，用户 ~/.codex/skills 不会读；config.toml 里写死
 #    [skills] include_instructions = false（见 config.render_config）；
 # 2) thread/start / thread/resume 再显式覆盖一次 config，保证每个运行都带上，不依赖
@@ -424,7 +424,7 @@ class CodexEngine(AgentEngine):
         return ""
 
     def _handle_limit_signal(self, detail: Any, origin: str = "") -> str:
-        """把上游 400 限额响应转成 NOVAI 自己的收尾；返回命中的类型（空串 = 不处理）。
+        """把上游 400 限额响应转成 Shotpad 自己的收尾；返回命中的类型（空串 = 不处理）。
 
         - model：进现有「到边界了，要不要继续」确认链（APPROVAL_REQUEST kind=limit），
           不判失败；同意后 _calls_cap 变大，manager 的模型上限跟着变大。
@@ -559,7 +559,7 @@ class CodexEngine(AgentEngine):
         except OSError as exc:
             self._log("准备 CODEX_HOME 失败（%s）：%s" % (self.codex_home, exc))
             raise EngineUnavailable("codex_home_failed",
-                                    "准备 NOVAI agent 数据目录失败（%s）：%s"
+                                    "准备 Shotpad agent 数据目录失败（%s）：%s"
                                     % (self.codex_home, exc))
         os.makedirs(self.codex_home, exist_ok=True)
         try:
@@ -604,12 +604,12 @@ class CodexEngine(AgentEngine):
             return
         if self.restarts >= self._max_restarts:
             self._push([EngineEvent(ERROR, {
-                "message": "NOVAI 进程反复退出（已重启 %d 次），本次运行结束。stderr：%s"
+                "message": "Shotpad 进程反复退出（已重启 %d 次），本次运行结束。stderr：%s"
                            % (self.restarts, " | ".join(self._stderr_tail[-3:])),
                 "code": "codex_crashed"}),
                 EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
                                    "steps_executed": self._state.steps_executed, "rounds": 1,
-                                   "message": "NOVAI 进程反复退出，本次运行没有完成。",
+                                   "message": "Shotpad 进程反复退出，本次运行没有完成。",
                                    "failures": ["codex_crashed"], "changes": {}})])
             return
         self.restarts += 1
@@ -823,7 +823,7 @@ class CodexEngine(AgentEngine):
             await self._write({"id": request_id, "result": {"action": "decline"}})
             return
         self._push([EngineEvent(THOUGHT, {
-            "text": "NOVAI 请求了暂不支持的处理（%s），已拒绝。" % method, "kind": "warning"})])
+            "text": "Shotpad 请求了暂不支持的处理（%s），已拒绝。" % method, "kind": "warning"})])
         await self._write({"id": request_id, "error": {"code": -32601, "message": "method not supported"}})
 
     def _schedule_approval_timeout(self, key: str) -> None:
@@ -855,7 +855,7 @@ class CodexEngine(AgentEngine):
 
     def _thread_params(self) -> Dict[str, Any]:
         # Codex 默认的 baseInstructions 是「编码代理」口吻，模型会去翻仓库、只描述不动手；
-        # NOVAI 的场景是画布助手，用 prompt.render_agents_md 的正文覆盖 base instructions
+        # Shotpad 的场景是画布助手，用 prompt.render_agents_md 的正文覆盖 base instructions
         # （这是提示词唯一的入口；CODEX_HOME/AGENTS.md 保持空文件，不再重复注入）。
         # D6：弱模型多加载一层补丁（别偷懒 / 别只交计划），强模型只有基础规则
         from server.agent_engine import multi_agent as _multi_agent
@@ -864,7 +864,7 @@ class CodexEngine(AgentEngine):
             strong=self.spec.model_tier == "strong",
             multi_agent=enabled_now, role=str(self.spec.role or ""),
             single=bool(enabled_now and not str(self.spec.role or "")))
-        developer = ("你现在在 NOVAI 画布助手里工作。用户在画布上让你做的事，"
+        developer = ("你现在在 Shotpad 画布助手里工作。用户在画布上让你做的事，"
                      "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
                      "不要只描述打算怎么做。\n"
                      "本次运行的第一条用户消息开头有一段「授权文件夹清单」"
@@ -907,7 +907,7 @@ class CodexEngine(AgentEngine):
         return params
 
     def _autonomy_block(self) -> str:
-        return ("###### 系统注入 · 本次运行自治档（不是用户消息，由 NOVAI 在本次运行开始时写入）\n"
+        return ("###### 系统注入 · 本次运行自治档（不是用户消息，由 Shotpad 在本次运行开始时写入）\n"
                 + engine_prompt.autonomy_notice(self.spec.autonomy) + "\n"
                 "###### 系统注入结束")
 
@@ -916,7 +916,7 @@ class CodexEngine(AgentEngine):
         canvas_id = str(self.spec.canvas_id or "").strip()
         if not canvas_id:
             return ""
-        return ("###### 系统注入 · 当前画布 id（不是用户消息，由 NOVAI 在本次运行开始时写入）\n"
+        return ("###### 系统注入 · 当前画布 id（不是用户消息，由 Shotpad 在本次运行开始时写入）\n"
                 "当前画布 id：%s\n"
                 "novai_* 工具不传 canvas_id 时默认就是这张画布。\n"
                 "###### 系统注入结束" % canvas_id)
@@ -947,7 +947,7 @@ class CodexEngine(AgentEngine):
         return resolved
 
     def _rebuild_block(self) -> str:
-        """A4：thread/resume 失败时，用 NOVAI 自己存的线程记录重建上下文（新线程的第一轮带上）。
+        """A4：thread/resume 失败时，用 Shotpad 自己存的线程记录重建上下文（新线程的第一轮带上）。
 
         会话摘要 + 摘要之后按预算选的最近消息（超出预算的条数如实说明，可用 recall 工具检索）；
         画布记忆由 _memory_prefix 单独加在后面。"""
@@ -958,7 +958,7 @@ class CodexEngine(AgentEngine):
         recent = list(picked.get("recent") or [])
         if not summary and not recent:
             return ""
-        lines = ["###### 系统注入 · 原会话无法恢复，已按 NOVAI 记录重建上下文（不是用户消息）"]
+        lines = ["###### 系统注入 · 原会话无法恢复，已按 Shotpad 记录重建上下文（不是用户消息）"]
         if summary:
             lines.append("【这段对话之前的摘要】\n" + summary)
         if recent:
@@ -1008,7 +1008,7 @@ class CodexEngine(AgentEngine):
         except Exception as exc:
             await self._shutdown_process()
             raise EngineUnavailable("codex_handshake_failed",
-                                    "NOVAI 引擎握手失败：%s" % (exc,))
+                                    "Shotpad 引擎握手失败：%s" % (exc,))
         try:
             thread_id = ""
             if self.thread_id:
@@ -1017,9 +1017,9 @@ class CodexEngine(AgentEngine):
                     self._new_thread = False
                     self._memory_injected = True
                 except Exception as exc:
-                    # A4：resume 失败不静默开新线程——用 NOVAI 自己存的会话记录重建上下文，
+                    # A4：resume 失败不静默开新线程——用 Shotpad 自己存的会话记录重建上下文，
                     # 作为新线程的第一轮注入（manager 之后会把新的 codex thread id 写回 store）。
-                    self._log("[engine] thread/resume 失败，按 NOVAI 记录重建：%r" % (exc,))
+                    self._log("[engine] thread/resume 失败，按 Shotpad 记录重建：%r" % (exc,))
                     self._new_thread = True
                     self._memory_injected = False
                     self._rebuild_pending = True
@@ -1037,7 +1037,7 @@ class CodexEngine(AgentEngine):
             raise
         except Exception as exc:
             await self._shutdown_process()
-            raise EngineUnavailable("codex_thread_failed", "创建 NOVAI 会话失败：%s" % (exc,))
+            raise EngineUnavailable("codex_thread_failed", "创建 Shotpad 会话失败：%s" % (exc,))
 
     async def resume_thread(self, spec: ThreadSpec, thread_id: str) -> str:
         self.spec = spec or self.spec
@@ -1048,7 +1048,7 @@ class CodexEngine(AgentEngine):
         if thread_id:
             self.thread_id = str(thread_id)
         if not self.thread_id:
-            raise EngineUnavailable("codex_thread_failed", "没有可用的 NOVAI 会话")
+            raise EngineUnavailable("codex_thread_failed", "没有可用的 Shotpad 会话")
         body = str(text or "")
         prefix = []
         if not self._autonomy_injected:
@@ -1060,7 +1060,7 @@ class CodexEngine(AgentEngine):
         if inject_manifest:
             prefix.append(self._manifest_block)
         # A3/A4：新会话第一轮、或 resume 失败重建的第一轮，在文件夹清单之后带上画布记忆；
-        # resume 失败时先用 NOVAI 记录重建「摘要 + 最近对话」，再补画布记忆。
+        # resume 失败时先用 Shotpad 记录重建「摘要 + 最近对话」，再补画布记忆。
         if not self._memory_injected:
             rebuild = self._rebuild_block() if self._rebuild_pending else ""
             if rebuild:
@@ -1080,7 +1080,7 @@ class CodexEngine(AgentEngine):
         if self.spec.skill_brief:
             prefix.append(str(self.spec.skill_brief))
         if prefix:
-            # 只拼这次运行的第一条 user input：后面插话 / 续跑不再重复，也不改 NOVAI 线程里存的用户原话。
+            # 只拼这次运行的第一条 user input：后面插话 / 续跑不再重复，也不改 Shotpad 线程里存的用户原话。
             body = "\n\n".join(prefix + [body])
         params = {
             "threadId": self.thread_id,
@@ -1138,7 +1138,7 @@ class CodexEngine(AgentEngine):
                 await asyncio.wait_for(self._turn_completed.wait(), timeout=TURN_INTERRUPT_TIMEOUT)
             except asyncio.TimeoutError:
                 self.turn_active = False
-                self._push_done("stopped", "已停止（NOVAI 没有在 15 秒内确认中断）。")
+                self._push_done("stopped", "已停止（Shotpad 没有在 15 秒内确认中断）。")
         elif not message:
             self._push_done("stopped", "已停止。")
         if message and not self._closing:
@@ -1251,7 +1251,7 @@ class CodexEngine(AgentEngine):
             self._limit_watch_task.cancel()
         for future in list(self._pending.values()):
             if not future.done():
-                future.set_exception(EngineUnavailable("codex_closed", "NOVAI 会话已关闭"))
+                future.set_exception(EngineUnavailable("codex_closed", "Shotpad 会话已关闭"))
         self._pending.clear()
         await self._shutdown_process()
         self._cleanup_mcp_env()
@@ -1263,7 +1263,7 @@ class CodexEngine(AgentEngine):
             if self._closing or self._closed:
                 return
             self._push([EngineEvent(THOUGHT, {
-                "text": "NOVAI 进程异常退出，正在自动重启…", "kind": "warning"})])
+                "text": "Shotpad 进程异常退出，正在自动重启…", "kind": "warning"})])
             try:
                 await asyncio.sleep(RESTART_DELAY)
                 await self._shutdown_process()
@@ -1279,7 +1279,7 @@ class CodexEngine(AgentEngine):
                 if not resumed:
                     await self._thread_start()
                     # 换了新 thread，模型上下文是空的：下一轮要重新带上授权文件夹清单与自治档，
-                    # 并按 NOVAI 记录重建上下文（A4）。
+                    # 并按 Shotpad 记录重建上下文（A4）。
                     self._manifest_injected = False
                     self._autonomy_injected = False
                     self._new_thread = True
@@ -1287,24 +1287,24 @@ class CodexEngine(AgentEngine):
                     self._rebuild_pending = True
                 self._startup_complete = True
                 self._push([EngineEvent(WORKER, {
-                    "id": "codex-engine", "title": "NOVAI 引擎", "status": "running",
+                    "id": "codex-engine", "title": "Shotpad 引擎", "status": "running",
                     "line": "进程已重启，会话已恢复"})])
             except Exception as exc:
                 self._push([EngineEvent(ERROR, {
-                    "message": "NOVAI 进程重启失败：%s" % exc, "code": "codex_restart_failed"}),
+                    "message": "Shotpad 进程重启失败：%s" % exc, "code": "codex_restart_failed"}),
                     EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
                                        "steps_executed": self._state.steps_executed, "rounds": 1,
-                                       "message": "NOVAI 进程重启失败，本次运行没有完成。",
+                                       "message": "Shotpad 进程重启失败，本次运行没有完成。",
                                        "failures": ["codex_restart_failed"], "changes": {}})])
                 return
             if self.turn_active:
                 self.turn_active = False
                 self._push([EngineEvent(ERROR, {
-                    "message": "NOVAI 进程异常退出，当前这一轮已中断；会话已恢复，"
+                    "message": "Shotpad 进程异常退出，当前这一轮已中断；会话已恢复，"
                                "可以重新发一条消息继续。", "code": "engine_restarted"}),
                     EngineEvent(DONE, {"run_id": self.spec.run_id, "status": "failed",
                                        "steps_executed": self._state.steps_executed, "rounds": 1,
-                                       "message": "NOVAI 进程异常退出，已自动重启并恢复会话；这一轮没有完成。",
+                                       "message": "Shotpad 进程异常退出，已自动重启并恢复会话；这一轮没有完成。",
                                        "failures": ["engine_restarted"], "changes": {}})])
 
     # ── 状态 ──────────────────────────────────────────────────────────────

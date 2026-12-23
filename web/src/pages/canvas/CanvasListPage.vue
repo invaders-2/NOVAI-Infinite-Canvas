@@ -218,7 +218,7 @@ async function submitJoin() {
     } catch (e) {
         const status = Number(String(e && e.message || '').replace('HTTP ', '')) || 0;
         if (status === 401) openCloudLogin();
-        joinError.value = status === 401 ? '请先登录 NOVAI 账号'
+        joinError.value = status === 401 ? '请先登录 Shotpad 账号'
             : status === 404 || status === 410 ? '邀请已过期或被撤销'
                 : status === 403 ? '你已被移出协作'
                     : status === 409 ? '对方已结束协作'
@@ -740,13 +740,13 @@ function askUploadCloud(c) {
     closeMenus();
     ensureCloudLogin().then(ok => {
         if (!ok) {
-            toast('请先登录 NOVAI 账号');
+            toast('请先登录 Shotpad 账号');
             openCloudLogin();
             return;
         }
         confirm.value = {
             title: '上传「' + (c.title || '未命名画布') + '」到云端？',
-            desc: '会把这张画布用到的图片 / 视频素材一起打包上传，体积大时需要等一会儿。上传后可在另一台电脑登录 NOVAI 恢复。',
+            desc: '会把这张画布用到的图片 / 视频素材一起打包上传，体积大时需要等一会儿。上传后可在另一台电脑登录 Shotpad 恢复。',
             ok: '上传',
             run: async () => {
                 uploadBusy.value = c.id;

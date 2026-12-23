@@ -1,6 +1,6 @@
-# NOVAI 桌面客户端 (Electron)
+# Shotpad 桌面客户端 (Electron)
 
-用 **Electron** 封装 NOVAI 无限画布，产出可在 Windows / macOS / Linux 分发的可安装包。
+用 **Electron** 封装 Shotpad 无限画布，产出可在 Windows / macOS / Linux 分发的可安装包。
 Electron 启动时拉起项目自带的 **FastAPI 后端**（main.py），以本地页面渲染 —— 与网页版功能一致，
 并通过 **pywebview 兼容桥** 让前端**零改动**获得完整的桌面能力（原生对话框 / 窗口控制 / 托盘 / 数据目录）。
 

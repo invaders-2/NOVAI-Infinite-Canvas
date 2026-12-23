@@ -884,7 +884,7 @@ export function LanChatHost() {
         const code = String(result.data?.code || "");
         notify(code === "room_closed" ? "对方已结束协作"
           : code === "not_member" || result.status === 403 ? "你已被移出协作"
-            : result.status === 401 ? "请先登录 NOVAI 账号"
+            : result.status === 401 ? "请先登录 Shotpad 账号"
               : result.status === 404 || result.status === 410 || /invite_/.test(code) ? "邀请已过期或被撤销"
                 : result.status === 409 ? "对方已结束协作"
                   : result.error || "加入协作失败，请稍后重试");
@@ -1081,8 +1081,8 @@ export function LanChatHost() {
     const parsed = parseFriendCode(codeDraft);
     if (!parsed) {
       setLan({ error: snap.cloud
-        ? "好友码格式不对：云端好友码形如 NOVAI-123456"
-        : "好友码格式不对：应为 6 位数字 ID（如 483920），或旧的 NOVAI-IP:端口-口令" });
+        ? "好友码格式不对：云端好友码形如 Shotpad-123456"
+        : "好友码格式不对：应为 6 位数字 ID（如 483920），或旧的 Shotpad-IP:端口-口令" });
       return;
     }
     setLan({ sending: true, error: "", notice: "" });
@@ -1166,7 +1166,7 @@ export function LanChatHost() {
 
   const copyCode = () => void copyValue(
     snap.me?.friend_code || "",
-    snap.cloud ? "NOVAI 好友码已复制，发给对方即可加你" : "6 位数字好友码已复制，发给对方即可加你",
+    snap.cloud ? "Shotpad 好友码已复制，发给对方即可加你" : "6 位数字好友码已复制，发给对方即可加你",
     "[data-lan-code]",
   );
   const copyDirectCode = () => void copyValue(snap.me?.direct_code || "", "直连好友码已复制，发给对方粘贴即可", "[data-lan-direct-code]");
@@ -1225,7 +1225,7 @@ export function LanChatHost() {
       <span className="lan-friend-main">
         <span className="lan-friend-name">{friend.nickname}</span>
         <span className="lan-friend-status">
-          {friend.code ? <span className="lan-friend-code">{friend.code.startsWith("NOVAI-") ? friend.code : "#" + friend.code}</span> : null}
+          {friend.code ? <span className="lan-friend-code">{/^(?:Shotpad|NOVAI)-/.test(friend.code) ? friend.code : "#" + friend.code}</span> : null}
           <span className="lan-friend-sub">{friendStatusLabel(friend)}</span>
         </span>
       </span>
@@ -1247,7 +1247,7 @@ export function LanChatHost() {
                 : snap.view === "add" ? "加好友"
                   : snap.view === "me" ? "我的资料"
                     : "好友"}
-              {snap.view === "chat" ? <small className={active?.online ? "on" : ""}>{active?.code ? (active.code.startsWith("NOVAI-") ? active.code : "#" + active.code) + " · " : ""}{friendStatusLabel(active)}</small>
+              {snap.view === "chat" ? <small className={active?.online ? "on" : ""}>{active?.code ? (/^(?:Shotpad|NOVAI)-/.test(active.code) ? active.code : "#" + active.code) + " · " : ""}{friendStatusLabel(active)}</small>
                 : snap.view === "list" ? <small>{(snap.cloud ? "云端" : "局域网") + " · " + onlineCount(snap.friends) + "/" + snap.friends.length + " 在线"}</small> : null}
             </span>
             {snap.view === "chat" ? (
@@ -1291,7 +1291,7 @@ export function LanChatHost() {
                 <div className="lan-empty">
                   <span className="lan-empty-ic"><Icon name="user" /></span>
                   <b>还没有好友</b>
-                  <span>{snap.cloud ? "把 NOVAI 好友码发给对方，对方同意后就能聊天、发画布分享。" : "和对方各自打开 NOVAI，交换 6 位数字好友 ID 就能聊天、发画布。"}</span>
+                  <span>{snap.cloud ? "把 Shotpad 好友码发给对方，对方同意后就能聊天、发画布分享。" : "和对方各自打开 Shotpad，交换 6 位数字好友 ID 就能聊天、发画布。"}</span>
                   <button className="lan-btn pri" onClick={() => setLan({ view: "add" })}>用好友码加好友</button>
                 </div>
               )}
@@ -1435,9 +1435,9 @@ export function LanChatHost() {
           {snap.view === "add" ? (
             <div className="lan-body" data-lan-view="add">
               <div className="lan-hint">{snap.cloud
-                ? "让对方在「好友 → 我的资料」里复制 NOVAI 好友码（NOVAI-123456），粘贴到这里即可发送好友申请。"
-                : "让对方在「好友 → 我的资料」里复制 6 位数字好友码（如 483920），粘贴到这里。两台电脑要在同一个局域网。自动发现不到时，可以让对方发「直连好友码」（NOVAI-IP:端口-口令），整串粘贴进来。"}</div>
-              <input className="lan-input" data-lan-code-input autoFocus value={codeDraft} placeholder={snap.cloud ? "NOVAI-123456" : "123456"}
+                ? "让对方在「好友 → 我的资料」里复制 Shotpad 好友码（Shotpad-123456），粘贴到这里即可发送好友申请。"
+                : "让对方在「好友 → 我的资料」里复制 6 位数字好友码（如 483920），粘贴到这里。两台电脑要在同一个局域网。自动发现不到时，可以让对方发「直连好友码」（Shotpad-IP:端口-口令），整串粘贴进来。"}</div>
+              <input className="lan-input" data-lan-code-input autoFocus value={codeDraft} placeholder={snap.cloud ? "Shotpad-123456" : "123456"}
                 onChange={(e) => { setCodeDraft(e.target.value); if (snap.error) setLan({ error: "" }); }}
                 onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") void addFriend(); }} />
               <div className="lan-foot">
@@ -1488,7 +1488,7 @@ export function LanChatHost() {
                     <button className="lan-btn" data-lan-copy onClick={() => void copyCode()}><Icon name="copy" size="xs" />复制</button>
                   </div>
                   <div className="lan-hint">{snap.cloud
-                    ? "把上面的 NOVAI 好友码发给对方，对方加你（或你加对方）并同意后，就能聊天、发画布分享。云端好友跨网络可用。"
+                    ? "把上面的 Shotpad 好友码发给对方，对方加你（或你加对方）并同意后，就能聊天、发画布分享。云端好友跨网络可用。"
                     : "同一局域网内会自动发现对方；把上面的 6 位数字好友码发给对方，对方加你之后两边互相可见。"}</div>
                   {!snap.cloud ? (
                     <>

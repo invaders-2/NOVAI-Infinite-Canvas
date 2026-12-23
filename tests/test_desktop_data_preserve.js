@@ -120,7 +120,7 @@ ok(installer.includes("PRESERVE_DIRS = ('data', 'output', 'assets', 'API')"), '�
 ok(installer.includes("PRESERVE_FILES = ('history.json',)"), '有保护文件清单');
 ok(installer.includes('item not in PRESERVE_DIRS'), '覆盖安装不再 rmtree 用户目录');
 ok(installer.includes('item in PRESERVE_FILES'), '覆盖安装不覆盖已有的 history.json');
-ok(installer.includes('NOVAI-data-keep') && installer.includes('set "KEEP='), '卸载脚本有暂存目录');
+ok(installer.includes('Shotpad-data-keep') && installer.includes('set "KEEP='), '卸载脚本有暂存目录');
 ok(installer.includes('move /y') && installer.includes('rmdir /s /q "{INSTALL_DIR}"'),
    '卸载脚本先挪出数据再删程序文件');
 ok((installer.match(/move \/y/g) || []).length >= 4, '卸载脚本把数据挪回安装目录');

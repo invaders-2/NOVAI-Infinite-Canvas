@@ -1,11 +1,11 @@
 #!/bin/bash
-# NOVAI 一键启动脚本（macOS）
+# Shotpad 一键启动脚本（macOS）
 # 双击运行即可自动安装依赖并启动服务
 
 cd "$(dirname "$0")"
 
 echo "============================================"
-echo "  NOVAI - AI 创作工具"
+echo "  Shotpad - AI 创作工具"
 echo "============================================"
 echo ""
 
@@ -93,9 +93,9 @@ if [ -n "$OLD_PID" ]; then
     fi
 fi
 
-echo "[NOVAI] 正在启动服务..."
-echo "[NOVAI] 访问地址: http://127.0.0.1:$PORT/"
-echo "[NOVAI] 按 Ctrl+C 停止服务"
+echo "[Shotpad] 正在启动服务..."
+echo "[Shotpad] 访问地址: http://127.0.0.1:$PORT/"
+echo "[Shotpad] 按 Ctrl+C 停止服务"
 echo ""
 
 # 延迟打开浏览器
@@ -105,5 +105,5 @@ echo ""
 $PYEXE main.py
 
 echo ""
-echo "[NOVAI] 服务已停止"
+echo "[Shotpad] 服务已停止"
 read -p "按回车退出..."

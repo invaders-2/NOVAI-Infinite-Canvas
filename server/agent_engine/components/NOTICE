@@ -1,4 +1,4 @@
-NOVAI agent 组件 第三方开源声明
+Shotpad agent 组件 第三方开源声明
 ================================
 
 This distribution may include the Codex CLI (codex app-server), developed by
@@ -9,6 +9,6 @@ License text:     novai-agent-LICENSE.txt（THIRD_PARTY_NOTICES/，与本 NOTICE
 
 Copyright notices of the upstream project are retained in its source
 distribution; this NOTICE applies to the component bundle downloaded by
-NOVAI at runtime, not to NOVAI itself.
+Shotpad at runtime, not to Shotpad itself.
 
-NOVAI does not modify the Codex binary.
+Shotpad does not modify the Codex binary.

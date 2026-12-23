@@ -9,7 +9,7 @@
   CODEX_HOME 仍然共享，thread/resume 才能在下次运行接上同一个 Codex thread。
 - 子进程的 HOME 也隔离到 <CODEX_HOME>/home（Windows 还有 USERPROFILE），里面放一个空的
   .agents/skills：Codex 0.139 会扫用户 home 下的 ~/.agents/skills，隔离后只可能看到我们自己的
-  技能目录（本来就是空的——NOVAI 技能只走 MCP）；thread/resume 靠 CODEX_HOME，不受 HOME 影响。
+  技能目录（本来就是空的——Shotpad 技能只走 MCP）；thread/resume 靠 CODEX_HOME，不受 HOME 影响。
 - AGENTS.md 不再承载提示词：提示词正文只走 thread/start 的 baseInstructions（prompt.py）。
   这里只把它写成空文件，把老版本写进去的正文覆盖掉——Codex 仍会读这个路径，
   空文件既不会报错，也不会退回内置的「编码代理」提示词（baseInstructions 已经覆盖）。
@@ -55,7 +55,7 @@ MCP_ENV_NAMES = (
 )
 
 # app-server 只拿这一个变量：MCP launcher 用它找到每运行的 env 文件。
-# 名字刻意不含 NOVAI / KEY / TOKEN / SECRET，避免 shell_environment_policy 失效时把配置名带进命令。
+# 名字刻意不含 Shotpad / KEY / TOKEN / SECRET，避免 shell_environment_policy 失效时把配置名带进命令。
 MCP_ENV_VAR = "MCP_ENV_FILE"
 # MCP args 里的引擎标记：stdio_entry 靠它区分「引擎子进程」和「人手动调试」，
 # 引擎模式缺 NOVAI_BASE_URL / 令牌 / run id 时直接退 78，不许退回默认 3000。
@@ -279,7 +279,7 @@ def _render_user_mcp_servers(servers: Optional[List[Dict[str, Any]]]) -> List[st
         lines.append("startup_timeout_sec = 30")
         if timeout > 0:
             lines.append("tool_timeout_sec = %d" % int(timeout))
-        # 与 [mcp_servers.novai] 同口径：工具默认可用、不逐次弹审批（NOVAI 自己的闸门在工具侧）
+        # 与 [mcp_servers.novai] 同口径：工具默认可用、不逐次弹审批（Shotpad 自己的闸门在工具侧）
         lines.append("default_tools_enabled = true")
         lines.append("default_tools_approval_mode = \"approve\"")
     return lines
@@ -304,7 +304,7 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
     env_names = list(mcp_env_names or [MCP_ENV_VAR])
     env_toml = "[" + ", ".join(_toml_string(item) for item in env_names) + "]"
     lines = [
-        "# NOVAI 超级助手专用 Codex 配置（自动生成，请勿手改）",
+        "# Shotpad 超级助手专用配置（自动生成，请勿手改）",
         "# 只影响 <NOVAI_DATA_DIR>/agent_home，不读写 ~/.codex。",
         "model_provider = \"novai\"",
         "check_for_update_on_startup = false",
@@ -313,29 +313,29 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "model_reasoning_summary = \"auto\"",
         "model_supports_reasoning_summaries = true",
         "",
-        "# Codex 自带的技能一律不注入（NOVAI 技能只走 MCP）：0.139 会把 skills 清单写进",
+        "# 新版助手自带的技能一律不注入（Shotpad 技能只走 MCP）：0.139 会把 skills 清单写进",
         "# developer 消息，来源含 CODEX_HOME/skills、用户 home 的 ~/.agents/skills 和工作区",
         "# .agents/skills；技能多时报 Exceeded skills context budget 并挤掉工具调用。",
         "[skills]",
         "include_instructions = false",
         "",
         # 0.139 启动 app-server 时会去 chatgpt.com / github.com 拉 featured / curated 插件清单
-        # （本机代理实测每个 app-server 启动 4 次 CONNECT）；NOVAI 的工具全走 MCP，不需要也不该发这些请求。
+        # （本机代理实测每个 app-server 启动 4 次 CONNECT）；Shotpad 的工具全走 MCP，不需要也不该发这些请求。
         # 键名在 0.139.0 的二进制里核过（[features] plugins），关掉后同一实测 0 次外连。
         "[features]",
         "plugins = false",
-        # Codex 自带的子 agent 一律关闭：NOVAI 的多 agent 只走 novai_dispatch_worker。
+        # Codex 自带的子 agent 一律关闭：Shotpad 的多 agent 只走 novai_dispatch_worker。
         # 键名在 0.139.0 二进制里核过：feature 列表含 multi_agent / multi_agent_v2，
         # 并有 features.multi_agent_v2.* 的错误文案；两个键都显式关。
         "multi_agent = false",
         "multi_agent_v2 = false",
         # Codex 自带的 goal 三件（get_goal / create_goal / update_goal）不用：画布助手的目标
-        # 由 NOVAI 自己的计划 / 任务清单承担。键名在 0.139.0 核过：codex features list 有
+        # 由 Shotpad 自己的计划 / 任务清单承担。键名在 0.139.0 核过：codex features list 有
         # goals（stable）；真机 mock 抓包确认关掉后模型可见工具里没有这三个。
         "goals = false",
         "",
         "[model_providers.novai]",
-        "name = \"NOVAI\"",
+        "name = \"Shotpad\"",
         "base_url = %s" % _toml_string(base + "/v1"),
         "wire_api = \"responses\"",
         # 令牌绝不写进 config.toml：Codex 0.139 会把 ModelProviderInfo（含 http_headers 里的
@@ -365,7 +365,7 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
     except (TypeError, ValueError):
         compact_at = 0
     # 自定义供应商的模型不在 Codex 内置元数据里：不写窗口，压缩时机就由 Codex 的 fallback
-    # 元数据决定。调用方没算窗口时按 NOVAI 预算同一份口径保守估 128k
+    # 元数据决定。调用方没算窗口时按 Shotpad 预算同一份口径保守估 128k
     # （context_engine.CONTEXT_ESTIMATE_DEFAULT），别让窗口留空。
     if model and window <= 0:
         window = int(engine_context.CONTEXT_ESTIMATE_DEFAULT)
@@ -380,7 +380,7 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
     lines.extend(_render_user_mcp_servers(user_mcp_servers))
     lines.extend([
         "",
-        "# 命令（shell）里不能看到 NOVAI_* / 各类密钥。即使 Codex 0.139 的 exec 路径",
+        "# 命令（shell）里不能看到 NOVAI_* / 各类密钥。即使新版助手 0.139 的 exec 路径",
         "# 忽略本策略，app-server env 里也不放 NOVAI_*（MCP 走 MCP_ENV_FILE launcher）。",
         "[shell_environment_policy]",
         "inherit = \"core\"",

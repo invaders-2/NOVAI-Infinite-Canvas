@@ -56,7 +56,7 @@ export function ProtoIcon({ name, small, spin, className }: { name: ProtoIconNam
     return <svg className={"ap2-pi" + (small ? " is-s" : "") + (spin ? " is-spin" : "") + (className ? " " + className : "")} viewBox="0 0 24 24" aria-hidden="true" dangerouslySetInnerHTML={{ __html: P_ICON[name] }} />;
 }
 const Spin = () => <ProtoIcon name="spin" spin />;
-/** 思考中的图标：用 NOVAI 自己的助手头像（黑盘双眼）的 thinking 状态，代替转圈（用户 11-29 选 G 方案） */
+/** 思考中的图标：用 Shotpad 自己的助手头像（黑盘双眼）的 thinking 状态，代替转圈（用户 11-29 选 G 方案） */
 const ThinkOrb = () => <BeatAvatar size={16} state="thinking" followPointer={false} glow={0.55} className="ap-pol-orb" />;
 /** 定稿里有的图标用定稿路径，没有的（搜索 / 修改 / 跳过 / 反思）回落到项目 Icon */
 function Glyph({ name }: { name: string }) {

@@ -509,7 +509,7 @@
 .cn-root #agent.ap2-agent .ap2-trc-chainhd > .ap2-trc-line { flex: 0 1 auto !important; width: auto !important; min-width: 0; }
 .cn-root #agent.ap2-agent .ap2-trc-chainhd > .ap2-trc-caret { display: none; }
 
-/* ── 思考中 = G 方案（11-29 用户选）：NOVAI 头像 thinking 状态 + 慢扫光 + 计时，不再有转圈和骨架条 ── */
+/* ── 思考中 = G 方案（11-29 用户选）：Shotpad 头像 thinking 状态 + 慢扫光 + 计时，不再有转圈和骨架条 ── */
 .cn-root #agent.ap2-agent .ap-pol-orb { flex: none; display: block; }
 .cn-root #agent.ap2-agent .ap2-trc-title.ap-pol-shimmer.is-slow { animation-duration: 2.2s; }
 .cn-root #agent.ap2-agent .ap2-trc-line[data-status="running"] .ap-pol-timer,

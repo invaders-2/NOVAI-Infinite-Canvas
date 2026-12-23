@@ -65,7 +65,7 @@ export async function answerStorageOffer(choice) {
             const moved = (data.migrated && data.migrated.files) || 0;
             const bytes = (data.migrated && data.migrated.bytes) || 0;
             storageOffer.message = '已复制 ' + moved + ' 个文件（' + humanBytes(bytes) + '）到安装目录。'
-                + '旧数据仍保留在 ' + (data.old_root || '原位置') + '，确认没问题后可以自己删。重启 NOVAI 后生效。';
+                + '旧数据仍保留在 ' + (data.old_root || '原位置') + '，确认没问题后可以自己删。重启 Shotpad 后生效。';
             storageOffer.phase = 'done';
         } else {
             storageOffer.message = data.message || '';

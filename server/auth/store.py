@@ -665,7 +665,7 @@ def purge_account(user_id: int, username: str, canvas_ids: Optional[List[str]] =
 
 
 def register_open(username: str, password_hash: str, now: int, first_user_role: str = "admin") -> Dict[str, Any]:
-    """不需要邀请码的注册：库里还没有任何用户时，第一个账号直接是管理员（本机第一个人管这台 NOVAI）；
+    """不需要邀请码的注册：库里还没有任何用户时，第一个账号直接是管理员（本机第一个人管这台 Shotpad）；
     数用户和建用户放在同一事务里，两个人同时抢第一个注册也只会有一个管理员。"""
     conn = connect()
     user_id = 0

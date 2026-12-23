@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NOVAI MCP 文档</title>
+<title>Shotpad MCP 文档</title>
 <style>
 :root {
     --bg: #fafafa; --solid: #ffffff; --fill-1: rgba(0,0,0,.035); --fill-2: rgba(0,0,0,.065);
@@ -80,17 +80,17 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
 <body>
 <main class="page">
     <header class="hero">
-        <img src="/static/images/logo.svg" alt="NOVAI">
+        <img src="/static/images/logo.svg" alt="Shotpad">
         <div>
-            <h1>NOVAI MCP 文档</h1>
-            <p>让 Claude、Codex、WorkBuddy、Kimi Code、Hermes、DSH 等外部 Agent 通过 MCP 调用 NOVAI 的画布工具。</p>
+            <h1>Shotpad MCP 文档</h1>
+            <p>让 Claude、Codex、WorkBuddy、Kimi Code、Hermes、DSH 等外部 Agent 通过 MCP 调用 Shotpad 的画布工具。</p>
         </div>
         <button type="button" class="theme-btn" id="themeBtn">切换主题</button>
     </header>
 
     <section class="card" id="installLine" hidden>
         <h2>已安装的客户端可以一键接入</h2>
-        <p class="muted">检测到本机已安装的客户端后，点一下就能写入 NOVAI MCP 配置，重启客户端生效。</p>
+        <p class="muted">检测到本机已安装的客户端后，点一下就能写入 Shotpad MCP 配置，重启客户端生效。</p>
         <div class="install-list" id="installList"></div>
         <p class="hint">DSH 目前只支持复制配置；未列出的客户端可复制下方的 stdio 配置手动接入。</p>
         <p class="hint install-status" id="installStatus" hidden></p>
@@ -98,13 +98,13 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
 
     <section class="card">
         <h2>这是什么</h2>
-        <p>NOVAI 提供一个 MCP Server（源码版入口 <span class="inline-code">novai_mcp_server.py</span>；安装版由主程序 <span class="inline-code">--mcp</span> 模式直接提供），外部 Agent 通过 stdio 或 Streamable HTTP 连接它，就能列出画布、新建/更新/删除节点、触发生图。</p>
-        <p class="muted">方向是「外部 Agent → NOVAI」。反向的「NOVAI 调用外部 MCP 工具」在设置页的 MCP 区块配置，两者互不影响。</p>
+        <p>Shotpad 提供一个 MCP Server（源码版入口 <span class="inline-code">novai_mcp_server.py</span>；安装版由主程序 <span class="inline-code">--mcp</span> 模式直接提供），外部 Agent 通过 stdio 或 Streamable HTTP 连接它，就能列出画布、新建/更新/删除节点、触发生图。</p>
+        <p class="muted">方向是「外部 Agent → Shotpad」。反向的「Shotpad 调用外部 MCP 工具」在设置页的 MCP 区块配置，两者互不影响。</p>
     </section>
 
     <section class="card">
         <div class="code-head"><h2>stdio 配置（推荐）</h2><button type="button" class="copy-btn" id="copyConfig">复制配置</button></div>
-        <p>把下面的配置粘到客户端的 MCP 配置文件中，然后重启客户端。命令来自当前运行中的 NOVAI，端口与路径自动生成，不需要手填。</p>
+        <p>把下面的配置粘到客户端的 MCP 配置文件中，然后重启客户端。命令来自当前运行中的 Shotpad，端口与路径自动生成，不需要手填。</p>
         <pre id="stdioConfig">正在读取本机配置…</pre>
         <p class="hint" id="configError" hidden></p>
     </section>
@@ -133,7 +133,7 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
 
     <section class="card">
         <h2>安全提示</h2>
-        <p class="notice">该进程以你的系统用户权限在本机运行；它能做什么，取决于该用户在 NOVAI 里的权限。不要把带权限的 NOVAI 地址暴露给不可信客户端。</p>
+        <p class="notice">该进程以你的系统用户权限在本机运行；它能做什么，取决于该用户在 Shotpad 里的权限。不要把带权限的 Shotpad 地址暴露给不可信客户端。</p>
         <ul class="list">
             <li><span class="inline-code">NOVAI_BASE_URL</span> 建议只指向本机 <span class="inline-code">127.0.0.1</span> 或 <span class="inline-code">localhost</span>。</li>
             <li><span class="inline-code">NOVAI_API_TOKEN</span> 通过环境变量传入，不写进仓库文件。</li>
@@ -144,7 +144,7 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
     <section class="card">
         <h2>故障排查</h2>
         <div class="grid2">
-            <div><h3>连不上 NOVAI</h3><p>NOVAI 没启动或端口不对。先 <span class="inline-code">curl http://127.0.0.1:&lt;端口&gt;/api/canvases</span> 确认。</p></div>
+            <div><h3>连不上 Shotpad</h3><p>Shotpad 没启动或端口不对。先 <span class="inline-code">curl http://127.0.0.1:&lt;端口&gt;/api/canvases</span> 确认。</p></div>
             <div><h3>HTTP 401</h3><p>需要登录态但没给或给错 <span class="inline-code">NOVAI_API_TOKEN</span>。</p></div>
             <div><h3>GET /mcp 405</h3><p>HTTP 传输不支持服务端推送流，改用 POST。</p></div>
             <div><h3>-32601 / -32700</h3><p>方法名不在 initialize / tools/list / tools/call / ping 内，或请求体不是合法 JSON。</p></div>
@@ -156,8 +156,8 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
     <section class="card">
         <h2>两个方向的区别</h2>
         <div class="grid2">
-            <div><h3>MCP Server（本页）</h3><p>外部 Agent → NOVAI。入口是 <span class="inline-code">novai_mcp_server.py</span>（源码版）或主程序 <span class="inline-code">--mcp</span>（安装版），NOVAI 是被调用方。</p></div>
-            <div><h3>MCP Client（设置页）</h3><p>NOVAI → 外部工具。配置在 <span class="inline-code">data/mcp_servers.json</span>，需要 <span class="inline-code">NOVAI_MCP_ENABLED=1</span>，把外部工具并进画布助手。</p></div>
+            <div><h3>MCP Server（本页）</h3><p>外部 Agent → Shotpad。入口是 <span class="inline-code">novai_mcp_server.py</span>（源码版）或主程序 <span class="inline-code">--mcp</span>（安装版），Shotpad 是被调用方。</p></div>
+            <div><h3>MCP Client（设置页）</h3><p>Shotpad → 外部工具。配置在 <span class="inline-code">data/mcp_servers.json</span>，需要 <span class="inline-code">NOVAI_MCP_ENABLED=1</span>，把外部工具并进画布助手。</p></div>
         </div>
     </section>
     <p class="hint" id="docsPath"></p>
@@ -206,7 +206,7 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
     }).catch(function(e){
         document.getElementById('stdioConfig').textContent = '无法读取本机 MCP 配置：' + (e && e.message || '网络错误');
         document.getElementById('httpUrl').textContent = '无法读取本机 MCP 配置';
-        var err = document.getElementById('configError'); if(err){ err.hidden=false; err.textContent='请确认 NOVAI 已启动，再刷新本页。'; }
+        var err = document.getElementById('configError'); if(err){ err.hidden=false; err.textContent='请确认 Shotpad 已启动，再刷新本页。'; }
     });
 
     var installLine = document.getElementById('installLine');
@@ -276,7 +276,7 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
             var hint = document.createElement('p');
             hint.className = 'hint';
             hint.textContent = done
-                ? '已接入 NOVAI MCP'
+                ? '已接入 Shotpad MCP'
                 : (stale ? '配置指向旧地址 ' + (item.configured_base_url || '') + '，建议更新' : (item.kind === 'cli' ? '写入后重启终端生效' : '写入后重启客户端生效'));
             text.appendChild(title);
             text.appendChild(hint);

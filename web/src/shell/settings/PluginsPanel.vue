@@ -1,5 +1,5 @@
 <script setup>
-// 设置 → 插件：NOVAI 内置的联网搜索开关 + 原 MCP 服务面板（插件 = 画布助手能调用的外部工具）
+// 设置 → 插件：Shotpad 内置的联网搜索开关 + 原 MCP 服务面板（插件 = 画布助手能调用的外部工具）
 import { ref, onMounted } from 'vue';
 import SetCard from './SetCard.vue';
 import SetRow from './SetRow.vue';

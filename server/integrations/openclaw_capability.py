@@ -132,7 +132,7 @@ def bridge_input_images(run_id: str, files: List[Dict[str, Any]],
 
 
 def backend_name() -> str:
-    """NOVAI_CAPABILITY_BACKEND=openclaw|local，默认 openclaw；local 才走原 NOVAI 循环。"""
+    """NOVAI_CAPABILITY_BACKEND=openclaw|local，默认 openclaw；local 才走原 Shotpad 循环。"""
     value = _env("NOVAI_CAPABILITY_BACKEND", "openclaw").lower()
     return value if value in ("openclaw", "local") else "openclaw"
 
@@ -188,7 +188,7 @@ def prepare_table_sidecars(run_id: str, files: List[Dict[str, Any]]) -> List[Dic
     """把上传的 xlsx/csv 转成同目录 CSV 文本，供 OpenClaw 的 read 工具直接读取。
 
     OpenClaw 的 read 工具实测读不了 xlsx（二进制）；exec+openpyxl 可以，但依赖模型
-    自己写对 python。这里由 NOVAI 先转好 CSV，保证数据一定能进到会话里。
+    自己写对 python。这里由 Shotpad 先转好 CSV，保证数据一定能进到会话里。
     代价：多存一份纯文本、公式/样式/合并单元格丢失，多工作表拆成多个文件。
     """
     uploads_dir = store.run_uploads_dir(run_id)
@@ -247,7 +247,7 @@ def _uploaded_images(run_id: str, files: List[Dict[str, Any]]) -> List[Dict[str,
 
 
 def _wants_generated_image(cap: Dict[str, Any], params: Dict[str, Any]) -> bool:
-    """要不要由 NOVAI 侧先生成图片：交付物含 image，或用户显式给了 image_prompt。"""
+    """要不要由 Shotpad 侧先生成图片：交付物含 image，或用户显式给了 image_prompt。"""
     if (params or {}).get("generate_image") is False:
         return False
     if str((params or {}).get("image_prompt") or "").strip():
@@ -292,14 +292,14 @@ def _image_prompt_text(cap: Dict[str, Any], params: Dict[str, Any]) -> str:
 async def _image_phase(run_id: str, cap: Dict[str, Any], files: List[Dict[str, Any]],
                        params: Dict[str, Any], emit: Callable[[str, Dict[str, Any]], None],
                        start_index: int = 0):
-    """NOVAI 侧执行生图：复用 main.py 的 capability_generate_image（既有生图链路）。
+    """Shotpad 侧执行生图：复用 main.py 的 capability_generate_image（既有生图链路）。
 
     实测（OpenClaw 2026.6.9 + 本机网关）：tools.invoke 确实能调到 OpenClaw 自带的
     image_generate（image_generate action=list 返回 google/gemini-3.1-flash-image-preview 已配置）。
     但它用的是 OpenClaw 自己的 providers/密钥（agents.defaults.imageGenerationModel 那一套），
-    与「复用 NOVAI 生图链路 / data/api_providers.json 的 image_models」相冲突，也无法把 NOVAI
-    的 provider 配置透给 OpenClaw。所以这里选「NOVAI 侧执行生图、再把产物路径喂回会话」：
-    provider/model/尺寸全部走 NOVAI 配置，产物直接落 run 产物目录并登记为受控产物。
+    与「复用 Shotpad 生图链路 / data/api_providers.json 的 image_models」相冲突，也无法把 Shotpad
+    的 provider 配置透给 OpenClaw。所以这里选「Shotpad 侧执行生图、再把产物路径喂回会话」：
+    provider/model/尺寸全部走 Shotpad 配置，产物直接落 run 产物目录并登记为受控产物。
     失败一律抛出并让本次 run 明确失败，不静默降级。
     """
     if not _wants_generated_image(cap, params):
@@ -324,7 +324,7 @@ async def _image_phase(run_id: str, cap: Dict[str, Any], files: List[Dict[str, A
         cap_name = str(cap.get("name") or cap.get("id") or "")
         args = {"prompt": prompt, "size": size, "ratio": ratio, "reference_images": refs,
                 "provider": provider, "model": model, "count": 1}
-        description = "NOVAI 生图链路生成图片（%s，第 %d/%d 张，参考图 %d 张）" % (
+        description = "Shotpad 生图链路生成图片（%s，第 %d/%d 张，参考图 %d 张）" % (
             cap_name, seq + 1, count, len(refs))
         try:
             result = await generator({
@@ -372,7 +372,7 @@ def _files_block(run_id: str, files: List[Dict[str, Any]],
     tables = [f for f in files if f not in images and f not in videos]
     lines = []
     if videos:
-        lines.append("本次上传的视频文件已由 NOVAI 解析（元数据 / 关键帧 / 口播转写见后面「已解析的视频输入」块），"
+        lines.append("本次上传的视频文件已由 Shotpad 解析（元数据 / 关键帧 / 口播转写见后面「已解析的视频输入」块），"
                      "不要用 read 工具直接读视频二进制。")
     if images:
         lines.append("本次上传的图片（绝对路径，可作为参考图；用 read 工具直接读取图片查看；"
@@ -393,7 +393,7 @@ def _files_block(run_id: str, files: List[Dict[str, Any]],
             lines.append("- %s（%s 字节，字段 name=%s）" % (path, item.get("size"), item.get("name")))
     readable = [s for s in sidecars if not s.get("error")]
     if readable:
-        lines.append("已由 NOVAI 转好的表格文本（CSV，直接用 read 工具读这些路径）：")
+        lines.append("已由 Shotpad 转好的表格文本（CSV，直接用 read 工具读这些路径）：")
         for item in readable:
             lines.append("- %s（来源 %s，工作表 %s，%s 行）"
                          % (item["path"], item["source"], item["sheet"], item.get("rows")))
@@ -450,8 +450,8 @@ def build_instruction(cap: Dict[str, Any], run_id: str, files: List[Dict[str, An
     report_block = input_sources.render_report_block(report_sources or [])
     video_block = video_sources.render_video_block(video_sources_data or {}, media)
     parts: List[str] = []
-    parts.append("【NOVAI 能力运行 · OpenClaw 执行器】")
-    parts.append("你正在 NOVAI 的一次能力运行里执行任务，必须用真实工具完成，不要只回文字。")
+    parts.append("【Shotpad 能力运行 · OpenClaw 执行器】")
+    parts.append("你正在 Shotpad 的一次能力运行里执行任务，必须用真实工具完成，不要只回文字。")
     parts.append("")
     parts.append("## 执行纪律（最高优先级，必须遵守）")
     parts.append("1. 只能用真实的工具调用来完成任务；禁止用文字、计划、伪代码或示例代码代替工具调用。")
@@ -468,7 +468,7 @@ def build_instruction(cap: Dict[str, Any], run_id: str, files: List[Dict[str, An
     elif files:
         parts.append("6. 第一步必须立刻用 read 工具读取输入文件，不要先做别的、不要先回复文字。")
     elif report_block or video_block:
-        parts.append("6. 本次报告/视频内容已由 NOVAI 解析并贴在下面；直接从按技能说明写交付文件开始，"
+        parts.append("6. 本次报告/视频内容已由 Shotpad 解析并贴在下面；直接从按技能说明写交付文件开始，"
                      "不要再下载同一链接、不要重复解析。")
     parts.append("")
     parts.append("## 能力定义")
@@ -482,7 +482,7 @@ def build_instruction(cap: Dict[str, Any], run_id: str, files: List[Dict[str, An
     parts.append(_files_block(run_id, files, sidecars, media))
     if generated_images:
         parts.append("")
-        parts.append("已由 NOVAI 生图链路生成并落在产物目录的图片（这些就是交付物/配图，直接使用，不要再自己生成图片）：")
+        parts.append("已由 Shotpad 生图链路生成并落在产物目录的图片（这些就是交付物/配图，直接使用，不要再自己生成图片）：")
         for item in generated_images:
             parts.append("- %s（%s 字节，受控下载 URL %s）"
                          % (item.get("path"), item.get("bytes"), item.get("url")))
@@ -500,7 +500,7 @@ def build_instruction(cap: Dict[str, Any], run_id: str, files: List[Dict[str, An
         parts.append("")
         parts.append(video_block)
     parts.append("")
-    parts.append("## 工具映射（本会话没有 NOVAI 的文件工具，按下面的真实工具做）")
+    parts.append("## 工具映射（本会话没有 Shotpad 的文件工具，按下面的真实工具做）")
     parts.append("- 读表格（原技能里的 read_table）：用 read 工具读取上面列出的 CSV 文本路径；"
                  "如果 CSV 不存在，用 exec 调 /usr/bin/python3 + openpyxl 读原始 xlsx。")
     parts.append("- 写报告（原技能里的 write_html_report）：用 write 工具把完整 HTML（含 <html> 结构）"
@@ -509,11 +509,11 @@ def build_instruction(cap: Dict[str, Any], run_id: str, files: List[Dict[str, An
     parts.append("- 抓网址：用 browser 工具（action=open 打开、action=snapshot 读取页面结构、"
                  "必要时 action=act 点击/输入）。原技能说明里「不使用浏览器插件」在本次运行不适用，"
                  "只要有网址就必须用 browser 抓取，不得凭猜测编造。")
-    parts.append("- 生图：本会话没有生图工具；需要用图时直接用上面「已由 NOVAI 生成的图片」，"
+    parts.append("- 生图：本会话没有生图工具；需要用图时直接用上面「已由 Shotpad 生成的图片」，"
                  "既不要编造图片路径，也不要用 exec 调外部生图服务。")
-    parts.append("- 报告链接 / 报告文件：NOVAI 已把真实内容解析并贴在「已解析的报告链接 / 报告文件内容」块里；"
+    parts.append("- 报告链接 / 报告文件：Shotpad 已把真实内容解析并贴在「已解析的报告链接 / 报告文件内容」块里；"
                  "直接据此策划，不要再抓同一链接，也不要把没贴出来的内容当成已知。")
-    parts.append("- 视频：关键帧是 NOVAI 用 ffmpeg 抽出的真实图片，已复制到 OpenClaw 允许目录，"
+    parts.append("- 视频：关键帧是 Shotpad 用 ffmpeg 抽出的真实图片，已复制到 OpenClaw 允许目录，"
                  "用 read 工具查看（不要用 image 工具：它依赖 OpenClaw 图像描述模型，"
                  "本机未配置可用的 provider/key，每次调用会超时 60 秒）；"
                  "路径一律用上面列出的绝对路径，禁止编造；"
@@ -687,9 +687,9 @@ def capability_mode() -> str:
     """NOVAI_CAPABILITY_OPENCLAW_MODE=agent|orchestrated。
 
     - agent（默认）：把能力定义交给 OpenClaw 会话，由模型自己决定并调用工具（browser/read/write）。
-    - orchestrated：模型不会自行调用工具时，由 NOVAI 明确驱动 OpenClaw 的 browser 抓取，
+    - orchestrated：模型不会自行调用工具时，由 Shotpad 明确驱动 OpenClaw 的 browser 抓取，
       再把抓到的真实内容交给 OpenClaw 会话模型生成报告。两种模式都由 OpenClaw 执行，
-      都不会回落到 NOVAI 本地循环（那是 NOVAI_CAPABILITY_BACKEND=local 的职责）。
+      都不会回落到 Shotpad 本地循环（那是 NOVAI_CAPABILITY_BACKEND=local 的职责）。
     """
     value = _env("NOVAI_CAPABILITY_OPENCLAW_MODE", "agent").lower()
     return value if value in ("agent", "orchestrated") else "agent"
@@ -812,7 +812,7 @@ def _orchestrated_prompt(cap: Dict[str, Any], scraped: List[str], table_text: st
     parts.append("【很重要】本次只需要你在回复里直接输出一份完整 HTML 报告；不要调用任何工具，"
                  "本会话没有 write_html_report / write_xlsx / read_table 这些工具。")
     parts.append("")
-    parts.append("你是 NOVAI 能力「%s」的执行者。" % (cap.get("name") or cap.get("id")))
+    parts.append("你是 Shotpad 能力「%s」的执行者。" % (cap.get("name") or cap.get("id")))
     parts.append("下面是本次运行拿到的真实数据，请据此完成分析。")
     params_text = _params_block(params)
     if params_text:
@@ -831,7 +831,7 @@ def _orchestrated_prompt(cap: Dict[str, Any], scraped: List[str], table_text: st
     if video_block:
         parts.append(video_block)
     if generated_images:
-        parts.append("已由 NOVAI 生图链路生成并落在产物目录的图片（可直接引用这些绝对路径作为配图）：")
+        parts.append("已由 Shotpad 生图链路生成并落在产物目录的图片（可直接引用这些绝对路径作为配图）：")
         for item in generated_images:
             parts.append("- %s（%s 字节）" % (item.get("path"), item.get("bytes")))
     parts.append("")
@@ -850,7 +850,7 @@ async def run_orchestrated(run_id: str, cap: Dict[str, Any], files: List[Dict[st
                            params: Dict[str, Any],
                            emit: Callable[[str, Dict[str, Any]], None],
                            settings: Any, model: str) -> None:
-    """编排模式：NOVAI 驱动 OpenClaw browser 抓取 → OpenClaw 会话模型出报告。"""
+    """编排模式：Shotpad 驱动 OpenClaw browser 抓取 → OpenClaw 会话模型出报告。"""
     cap_id = str(cap.get("id") or "")
     cap_name = str(cap.get("name") or cap_id)
     output_dir = store.run_output_dir(run_id)
@@ -1015,7 +1015,7 @@ async def run(run_id: str, cap: Dict[str, Any], record: Dict[str, Any],
     store.update_run(run_id, backend="openclaw", model=model or "",
                      provider="openclaw", status="running")
 
-    # 生图能力：先由 NOVAI 侧用既有生图链路真实出图，再把产物路径喂给 OpenClaw 会话
+    # 生图能力：先由 Shotpad 侧用既有生图链路真实出图，再把产物路径喂给 OpenClaw 会话
     try:
         generated_images, image_index = await _image_phase(run_id, cap, files, params, emit)
     except OpenClawError as exc:
@@ -1096,11 +1096,11 @@ async def run(run_id: str, cap: Dict[str, Any], record: Dict[str, Any],
                                          "自动重连重试（第 %d 次，runId=%s）。"
                                          % (idle_exc, attempts, run_id)})
     except OpenClawError as exc:
-        # 生图能力：NOVAI 侧已经用既有生图链路产出交付图，此时 OpenClaw 会话模型这一步
+        # 生图能力：Shotpad 侧已经用既有生图链路产出交付图，此时 OpenClaw 会话模型这一步
         # 失败不应把整次运行判死；产物照常登记，失败原因写进 message（不静默）。
         artifacts = collect_artifacts(run_id)
         if artifacts:
-            message = ("NOVAI 生图链路已产出 %d 个交付文件；"
+            message = ("Shotpad 生图链路已产出 %d 个交付文件；"
                        "OpenClaw 会话模型这一步失败：%s" % (len(artifacts), exc))
             store.update_run(run_id, status="ok", message=message, error="",
                              steps_executed=mapper.steps_executed, rounds=rounds,

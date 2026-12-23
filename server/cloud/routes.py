@@ -563,7 +563,7 @@ async def cloud_charges(limit: int = client.DEFAULT_LIMIT):
 async def cloud_quote(request: Request):
     """预估积分：只有积分模式且已登录才有意义，其它情况回 404 让前端整块隐藏。"""
     if not account.is_credits_mode() or not account.token():
-        return _fail(CloudError(404, "cloud_quote_unavailable", "当前不在 NOVAI 积分模式"))
+        return _fail(CloudError(404, "cloud_quote_unavailable", "当前不在 Shotpad 积分模式"))
     params: Dict[str, Any] = {}
     for key in QUOTE_KEYS:
         value = request.query_params.get(key)
@@ -866,7 +866,7 @@ async def cloud_set_mode(payload: ModeRequest):
         return _fail(CloudError(400, "invalid_mode", "模式只能是 credits 或 own_key"))
     if value == account.MODE_CREDITS:
         if not account.token():
-            return _fail(CloudError(400, "cloud_login_required", "请先登录 NOVAI 账号再切到积分模式"))
+            return _fail(CloudError(400, "cloud_login_required", "请先登录 Shotpad 账号再切到积分模式"))
         if not account.configured():
             return _fail(CloudError(503, "cloud_not_configured", client.MSG_NOT_CONFIGURED))
     try:

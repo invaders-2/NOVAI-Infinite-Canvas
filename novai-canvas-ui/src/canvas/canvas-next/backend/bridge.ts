@@ -1,5 +1,5 @@
 /**
- * 真后端：桌面版 NOVAI。画布作为 ReactIsland 嵌入 React 外壳，window.novai.canvas / model
+ * 真后端：桌面版 Shotpad。画布作为 ReactIsland 嵌入 React 外壳，window.novai.canvas / model
  * 由宿主 preload 直接提供，命令全部由现有主进程实现：
  *
  *   canvas/models                 模型清单（configId / remoteModelId / displayName / providerName / capabilities / status）
@@ -500,7 +500,7 @@ export function createBridgeBackend(): CanvasBackend {
     const c = canvasOf(W * 1.5 * s, H * 1.5 * s); c.getContext("2d")!.drawImage(im, W * .25 * s, H * .25 * s, W * s, H * s); return c.toDataURL("image/png");
   }
   const dirText = (x: number, y: number) => `${y < .34 ? "上" : y > .66 ? "下" : ""}${x < .34 ? "左" : x > .66 ? "右" : ""}` || "正面";
-  /** 遮罩说明（和 NOVAI 适配器 novaiBackend.ts 逐字一致）：发的是黑底透明洞遮罩，说明必须同款 */
+  /** 遮罩说明（和 Shotpad 适配器 novaiBackend.ts 逐字一致）：发的是黑底透明洞遮罩，说明必须同款 */
   const maskNote = (text: string) => {
     const body = text.replace(/[。.]+$/, "");
     return (body ? body + "。" : "") + MASK_SENTENCE;
@@ -525,7 +525,7 @@ export function createBridgeBackend(): CanvasBackend {
       case "enhance": return { mode: "prompt", prompt: `把这张图高清增强为 2 倍分辨率：提升清晰度和细节，去除噪点和压缩痕迹，内容、构图、颜色完全不变${extra}`, source, inputs: [] };
       // 生成模型大多输不出透明通道（会画一张假棋盘格）：让它换成纯绿背景，回来后本地抠成真透明
       case "cutout": return { mode: "prompt", prompt: `把画面主体完整保留、原样不动，背景全部换成纯绿色（#00FF00），绿色均匀平整，没有渐变、阴影、倒影和纹理，主体边缘干净清晰${extra}`, source, inputs: [] };
-      // 白膜三档（提示词和 NOVAI 适配器 novaiBackend.ts 逐字一致）：
+      // 白膜三档（提示词和 Shotpad 适配器 novaiBackend.ts 逐字一致）：
       //   人台 —— 人物 + 场景统一转成白色石膏人台（服装展示）；
       //   白模 —— 商品保留外形与机位，抹掉细节和颜色，做成未上色的石膏粗模（商品白膜）；
       //   清场 —— 商品连同它的接触投影一起移除，补全背景，只留干净场景（商品图换品前用）。

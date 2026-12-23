@@ -29,7 +29,7 @@ function helperPaths(userData) {
 // （不改内部可执行文件名：改 bundle 内容会破坏 ad-hoc 签名，Apple Silicon 会直接 SIGKILL）。
 function runtimeExecutable(platform, runtimeDir, execPath) {
     if (platform === 'darwin') {
-        const base = path.basename(String(execPath || 'NOVAI'));
+        const base = path.basename(String(execPath || 'Shotpad'));
         return path.join(runtimeDir, RUNTIME_APP_NAME, 'Contents', 'MacOS', base);
     }
     return path.join(runtimeDir, RUNTIME_EXE_NAME);
@@ -124,7 +124,7 @@ function prepareWindowsRuntime(options) {
     };
     const items = core.windowsRuntimePlan({
         installDir,
-        exeName: path.basename(String(opts.execPath || 'NOVAI.exe')),
+        exeName: path.basename(String(opts.execPath || 'Shotpad.exe')),
         topLevel: readdir(installDir),
         resources: readdir(path.join(installDir, 'resources')),
         locales: readdir(path.join(installDir, 'locales')),

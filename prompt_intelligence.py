@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-NOVAI Prompt Intelligence Engine (v1)
+Shotpad Prompt Intelligence Engine (v1)
 =====================================
 核心职责（附件《NOVAI_LLM_Node_通用多模态Prompt_Intelligence_最终实施方案》）：
 1. Universal Intent Understanding（Operation/Target/Property/Scope/Editable/Preserve/Constraint/Reference Role）
@@ -44,7 +44,7 @@ INTENT_SCHEMA_EXAMPLE = {
     "target_model": ""
 }
 
-INTENT_JUDGE_SYSTEM = """你是 NOVAI Prompt Intelligence 的 Intent Judge。
+INTENT_JUDGE_SYSTEM = """你是 Shotpad Prompt Intelligence 的 Intent Judge。
 任务：把用户的自然语言创作/编辑需求解析成严格的 Universal Intent JSON。
 规则：
 1. 只输出一个 JSON 对象，不要任何解释、Markdown 或代码块标记。
@@ -55,25 +55,25 @@ INTENT_JUDGE_SYSTEM = """你是 NOVAI Prompt Intelligence 的 Intent Judge。
 6. reference_mode：无参考=none；有参考且只是完成任务所需=targeted；用户要求借鉴某维度=reference；用户要求完整反推=reverse。
 7. 不要把"换鞋/换衣服/换场景"等写成专用字段，统一进 targets/properties/editable/preserve。"""
 
-TARGETED_ANALYSIS_SYSTEM = """你是 NOVAI Prompt Intelligence 的 Targeted Analyzer。
+TARGETED_ANALYSIS_SYSTEM = """你是 Shotpad Prompt Intelligence 的 Targeted Analyzer。
 任务：只分析当前任务需要的参考素材维度（定向分析），禁止分析整张图的无关内容。
 规则：
 1. 只输出一个 JSON 对象：{"dna": {"<相关维度>": "<结论>"}}，相关维度由用户指定，禁止自己扩大。
 2. 只描述事实，不要给出创作建议，不要生成新画面描述。"""
 
-FULL_REVERSE_IMAGE_SYSTEM = """你是 NOVAI Prompt Intelligence 的 Full Reverse Analyzer（图片）。
+FULL_REVERSE_IMAGE_SYSTEM = """你是 Shotpad Prompt Intelligence 的 Full Reverse Analyzer（图片）。
 任务：对参考图片执行完整的视觉 DNA 逆向分析。
 规则：只输出一个 JSON 对象，结构如下：
 {"dna": {"subject": "...", "objects": ["..."], "composition": "...", "camera": "...", "lens": "...", "perspective": "...", "lighting": "...", "shadows": "...", "environment": "...", "materials": ["..."], "color": "...", "style": "...", "depth_of_field": "...", "post_processing": "...", "spatial_relationships": ["..."]}}
 不要输出其它文字。"""
 
-FULL_REVERSE_VIDEO_SYSTEM = """你是 NOVAI Prompt Intelligence 的 Full Reverse Analyzer（视频）。
+FULL_REVERSE_VIDEO_SYSTEM = """你是 Shotpad Prompt Intelligence 的 Full Reverse Analyzer（视频）。
 任务：基于按时间顺序排列的关键帧，对参考视频执行完整的视觉 DNA 逆向分析。
 规则：只输出一个 JSON 对象，结构如下：
 {"dna": {"duration": "", "shots": [{"start": 0, "end": 0, "shot_size": "", "camera_angle": "", "camera_position": "", "lens": "", "camera_motion": "", "movement_speed": "", "subject_action": "", "composition": "", "lighting": "", "transition": ""}], "subject": "", "objects": [], "action": "", "motion": "", "camera": "", "camera_motion": "", "lens": "", "composition": "", "lighting": "", "environment": "", "color": "", "timing": "", "tempo": "", "transition": "", "continuity": ""}}
 关键帧数量有限，无法确认的字段填空字符串，禁止编造。不要输出其它文字。"""
 
-OPTIMIZER_SYSTEM = """你是 NOVAI Prompt Intelligence 的 Prompt Optimizer。
+OPTIMIZER_SYSTEM = """你是 Shotpad Prompt Intelligence 的 Prompt Optimizer。
 任务：在严格约束下优化用户的 Prompt 表达。
 硬性规则（违反任意一条即失败）：
 1. 绝对禁止改变用户任务：不能扩大修改范围、不能添加用户没要求的风格/镜头/场景/人物/商品。
@@ -83,7 +83,7 @@ OPTIMIZER_SYSTEM = """你是 NOVAI Prompt Intelligence 的 Prompt Optimizer。
 5. 参考素材只贡献用户指定角色（reference role）允许的信息。
 6. 直接输出优化后的 Prompt 文本，不要解释，不要 JSON，不要 Markdown 代码块。"""
 
-AUDITOR_SYSTEM = """你是 NOVAI Prompt Intelligence 的 Prompt Auditor。
+AUDITOR_SYSTEM = """你是 Shotpad Prompt Intelligence 的 Prompt Auditor。
 任务：审计"优化后的 Prompt"是否发生了 Prompt Drift（偏离用户原始意图）。
 检查项：
 1. 用户要求修改的目标（editable）是否被改变/扩大？
@@ -126,7 +126,7 @@ def _capability_by_name(key: str) -> dict:
         }
     if "seedance" in key or "doubao-seedance" in key:
         if "2.5" in key or "2-5" in key:
-            # Seedance 2.5：NOVAI 仓库当前未接入该模型（2026-08 审计），
+            # Seedance 2.5：Shotpad 仓库当前未接入该模型（2026-08 审计），
             # 能力表预置但外部必须通过 unsupported_reason 感知。
             return {
                 "model": key,
@@ -138,7 +138,7 @@ def _capability_by_name(key: str) -> dict:
                 "mask_edit": False,
                 "identity_reference": False,
                 "unsupported": True,
-                "unsupported_reason": "Seedance 2.5 尚未接入 NOVAI（仓库无该模型端点），Compiler 已预留但当前不可用",
+                "unsupported_reason": "Seedance 2.5 尚未接入 Shotpad（仓库无该模型端点），Compiler 已预留但当前不可用",
             }
         return {
             "model": key,
@@ -568,7 +568,7 @@ class PromptIntelligence:
             return None
         try:
             if video is not None:
-                # 视频 → 关键帧 → 时间顺序送入（复用 NOVAI 关键帧链，由调用方转成帧列表）
+                # 视频 → 关键帧 → 时间顺序送入（复用 Shotpad 关键帧链，由调用方转成帧列表）
                 frames = await self._video_frames(video)
                 if not frames:
                     return None

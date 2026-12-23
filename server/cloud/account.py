@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI 云账号的本地状态：令牌 + 模式 + 网关地址。
+"""Shotpad 云账号的本地状态：令牌 + 模式 + 网关地址。
 
 令牌文件 DATA_DIR/cloud_account.json：
     {base_url, token, email, user_id, saved_at}
@@ -9,7 +9,7 @@
 - 不打日志、不下发前端（前端只拿 logged_in / email / balance）。
 
 模式文件 DATA_DIR/cloud_mode.json：{"mode": "credits" | "own_key"}。
-credits = 走 NOVAI 积分（网关）；own_key = 用户自己的平台 Key。没令牌时 mode 一律按 own_key 生效。
+credits = 走 Shotpad 积分（网关）；own_key = 用户自己的平台 Key。没令牌时 mode 一律按 own_key 生效。
 
 服务器配置文件 DATA_DIR/cloud_server.json：{"base_url": "https://..."}，用户自己填的网关地址；
 和令牌文件分开，退出登录 / 令牌过期都不会把它删掉。
@@ -26,7 +26,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 CLOUD_PROVIDER_ID = "novai-cloud"
-CLOUD_PROVIDER_NAME = "NOVAI 积分"
+CLOUD_PROVIDER_NAME = "Shotpad 积分"
 CLOUD_PROTOCOL = "apimart"
 MODE_CREDITS = "credits"
 MODE_OWN_KEY = "own_key"
@@ -37,11 +37,11 @@ SERVER_FILE_NAME = "cloud_server.json"
 ACCOUNT_FILE_MODE = 0o600
 MAX_BASE_URL_LENGTH = 300
 BASE_URL_ENV = "NOVAI_CLOUD_BASE_URL"
-# 正式商业客户端默认连 NOVAI 云网关；本机调试/自建仍可用环境变量或登录时保存的地址覆盖。
-DEFAULT_BASE_URL = "https://api.novai.site"
-# 旧域名停用后，令牌/本地记录里存的仍是 api.novai.club，读出来时统一迁移到新域名
-LEGACY_BASE_HOSTS = ("api.novai.club",)
-PRIMARY_BASE_HOST = "api.novai.site"
+# 正式商业客户端默认连 Shotpad 云网关；本机调试/自建仍可用环境变量或登录时保存的地址覆盖。
+DEFAULT_BASE_URL = "https://api.shotpad.cn"
+# 旧域名（api.novai.club / api.novai.site）下已保存的令牌与记录，读出来时统一迁移到新域名
+LEGACY_BASE_HOSTS = ("api.novai.club", "api.novai.site")
+PRIMARY_BASE_HOST = "api.shotpad.cn"
 USD_PER_CREDIT = 0.01
 
 _LOCK = threading.Lock()

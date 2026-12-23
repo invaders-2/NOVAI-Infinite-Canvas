@@ -1,7 +1,7 @@
 /**
  * Suno 高级参数面板（caps.suno_controls 才显示）。按参考图：分组标题 + 中文标签；
  * 权重滑块一行（标签 0 — 滑条 — 1 [数字] ×）；参数多时才用「更多」折叠。
- * 弹窗位置/动效仍走 NOVAI 的 param-pop，不自己定位。
+ * 弹窗位置/动效仍走 Shotpad 的 param-pop，不自己定位。
  */
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { genOf, type AudioParams, type ModelSpec } from "../model";

@@ -13,7 +13,7 @@
     log(text)
 
 选择规则（2026-12-03 软回退）：
-- 默认内置（legacy）：走 NOVAI 自己的工具协议，不发 engine_fallback；
+- 默认内置（legacy）：走 Shotpad 自己的工具协议，不发 engine_fallback；
 - NOVAI_AGENT_ENGINE=codex -> 才启用 Codex：找不到程序 / 没模型 / 没令牌 / 启动失败 /
   握手失败 -> 发一条 engine_fallback{reason,detail} 后用内置循环把这次运行跑完；
 - NOVAI_AGENT_ENGINE=legacy 或其它未识别的值 -> 内置（等价默认，代码与组件都保留，可逆）；
@@ -231,7 +231,7 @@ def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     argv = codex_argv()
     if not argv:
         return {"available": False, "requested": ENGINE_CODEX, "reason": "codex_not_found",
-                "detail": "找不到 NOVAI 引擎程序（可用 NOVAI_CODEX_BIN 指定，"
+                "detail": "找不到 Shotpad 引擎程序（可用 NOVAI_CODEX_BIN 指定，"
                           "或由安装包自带 / 在线升级组件提供）"}
     if req is not None:
         provider, model = _model_of(req)
@@ -247,11 +247,11 @@ def availability(req: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
                 token = ""
         if not token:
             return {"available": False, "requested": ENGINE_CODEX, "reason": "local_token_missing",
-                    "detail": "本机令牌没有初始化，NOVAI 子进程无法回调服务"}
+                    "detail": "本机令牌没有初始化，Shotpad 子进程无法回调服务"}
     return {"available": True, "requested": ENGINE_CODEX, "reason": "", "detail": "", "argv": argv}
 
 
-FOLDER_DATA_ROOT_REJECTED = ("授权文件夹不能是 NOVAI 数据目录、不能包含数据目录、也不能在数据目录里面："
+FOLDER_DATA_ROOT_REJECTED = ("授权文件夹不能是 Shotpad 数据目录、不能包含数据目录、也不能在数据目录里面："
                             "%s（数据目录：%s）")
 
 
@@ -892,7 +892,7 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         folders=[folder],
         model=_model_id(provider, model),
         provider=provider,
-        # D1：NOVAI 档位 -> Codex ReasoningEffort（模型在真值源里没有档位时留空，不发字段）
+        # D1：Shotpad 档位 -> Codex ReasoningEffort（模型在真值源里没有档位时留空，不发字段）
         effort=engine_thinking.codex_effort(model, think_level),
         # D2：Codex 只能发自己的枚举，原始档位另走 /v1/responses 的请求头，转换层优先用它
         think_level=think_level,
@@ -916,7 +916,7 @@ def build_spec(req: Dict[str, Any], folder: str) -> ThreadSpec:
         auto_compact_model=str((req or {}).get("auto_compact_model") or "").strip(),
         # A3：新会话第一轮要注入的画布记忆（空串 = 不注入，含「智能记忆」关闭）
         memory_block=str((req or {}).get("memory_block") or ""),
-        # A4：resume 失败时按 NOVAI 自己的线程记录重建上下文
+        # A4：resume 失败时按 Shotpad 自己的线程记录重建上下文
         thread_summary=str((req or {}).get("thread_summary") or ""),
         summary_upto=_int_of((req or {}).get("summary_upto")),
         # A5：每轮拼在用户输入前面的焦点 / 技能段
@@ -1151,8 +1151,8 @@ def status() -> Dict[str, Any]:
             "available": True,
             "by_default": requested_engine() == ENGINE_LEGACY and not chosen_explicitly,
             "codex_only": ["tool_approval", "interrupt_with_message", "thread_resume"],
-            "note": ("旧版助手走 NOVAI 自己的工具协议：不提供逐条工具审批、引擎层插话"
-                     "（运行中用 /api/agent/runs/{run_id}/steer）和 Codex 会话恢复；"
+            "note": ("旧版助手走 Shotpad 自己的工具协议：不提供逐条工具审批、引擎层插话"
+                     "（运行中用 /api/agent/runs/{run_id}/steer）和新版助手会话恢复；"
                      "多 agent、技能闸门与媒体代理照常。"),
         },
         "codex": {
@@ -1535,7 +1535,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         register_run_facts(run_id, [folder], spec)
         registered = True
         runner = {"run_id": run_id, "canvas_id": spec.canvas_id, "engine": engine,
-                  # runner["thread_id"] 是引擎会话 id；写 NOVAI 线程要用这个
+                  # runner["thread_id"] 是引擎会话 id；写 Shotpad 线程要用这个
                   "novai_thread_id": spec.thread_id,
                   "bus": bus, "started_at": time.time(), "thread_id": thread_id,
                   "interrupt_task": None, "reclaimed": False, "secrets": secrets,
@@ -1578,7 +1578,7 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         _publish(bus, "run_start", start_payload)
         _publish(bus, "budget_usage", dict(_budget_usage(run_id, engine), stage="start",
                                            limits=start_payload["limits"]))
-        # 用户消息先写 NOVAI 线程：刷新页面后这一轮还在
+        # 用户消息先写 Shotpad 线程：刷新页面后这一轮还在
         runner["thread_user_appended"] = bool(_dep_call(
             "thread_append", spec.canvas_id,
             # 和老路径一致：存给人看的那句（thread_text，技能记号留在原位），没有才退回发给模型的 instruction
@@ -1720,9 +1720,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         flush_stream(MESSAGE_DELTA)
         flush_stream(REASONING_DELTA)
         if not finished and not (runner or {}).get("reclaimed"):
-            _publish(bus, ERROR, {"message": "NOVAI 会话没有给出完成事件就结束了",
+            _publish(bus, ERROR, {"message": "Shotpad 会话没有给出完成事件就结束了",
                                   "code": "codex_no_done"})
-            publish_done(_done_payload(req, "failed", "NOVAI 会话意外结束，本次运行没有完成。",
+            publish_done(_done_payload(req, "failed", "Shotpad 会话意外结束，本次运行没有完成。",
                                         engine.steps_executed))
     except asyncio.CancelledError:
         if runner is not None:
@@ -1733,9 +1733,9 @@ async def _drive_run_inner(req: Dict[str, Any], bus: Any,
         raise
     except Exception as exc:
         stop_children(run_id, "failed")
-        _publish(bus, ERROR, {"message": "NOVAI 引擎异常：%s: %s" % (type(exc).__name__, exc),
+        _publish(bus, ERROR, {"message": "Shotpad 引擎异常：%s: %s" % (type(exc).__name__, exc),
                               "code": "codex_engine_exception"})
-        publish_done(_done_payload(req, "failed", "NOVAI 引擎异常，本次运行没有完成：%s" % exc,
+        publish_done(_done_payload(req, "failed", "Shotpad 引擎异常，本次运行没有完成：%s" % exc,
                                    engine.steps_executed))
     finally:
         # 结束 / 取消 / 异常 / 超时 / 回落 legacy 都走这里。
@@ -1884,7 +1884,7 @@ async def approval(run_id: str, approval_id: str, allow: bool, amount: int = 0) 
 
 
 def _persist_steer(runner: Dict[str, Any], run_id: str, text: str) -> None:
-    """运行中补充也写进 NOVAI 线程（origin=steer）：刷新页面后这条补充还在，排在本轮回复之前。"""
+    """运行中补充也写进 Shotpad 线程（origin=steer）：刷新页面后这条补充还在，排在本轮回复之前。"""
     try:
         _dep_call("thread_append", runner.get("canvas_id") or "",
                   [{"role": "user", "text": text, "run_id": run_id, "origin": "steer"}],
@@ -1949,7 +1949,7 @@ async def sweep_once() -> List[str]:
         reclaimed.append(run_id)
         _publish(runner.get("bus"), DONE, {
             "run_id": run_id, "status": "stopped", "steps_executed": 0, "rounds": 0,
-            "message": "空闲超过 %d 分钟，已回收 NOVAI 会话。" % max(1, int(limit // 60)),
+            "message": "空闲超过 %d 分钟，已回收 Shotpad 会话。" % max(1, int(limit // 60)),
             "model_calls": int(runner.get("model_calls") or 0),
             "failures": [], "changes": {}})
         _close_bus(runner.get("bus"))
@@ -2009,7 +2009,7 @@ async def _sweeper_loop() -> None:
                     await asyncio.to_thread(engine_config.harden_runtime_permissions,
                                             str(_dep("data_root") or ""))
                 except Exception as exc:
-                    _log("[engine] 收紧 Codex 运行产物权限失败：%r" % (exc,))
+                    _log("[engine] 收紧新版助手运行产物权限失败：%r" % (exc,))
         except asyncio.CancelledError:
             return
         except Exception as exc:

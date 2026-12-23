@@ -63,7 +63,7 @@ module.exports = async function afterSign(context) {
     if (context.electronPlatformName !== 'darwin' && context.electronPlatformName !== 'mas') return;
 
     const productFilename = context.packager && context.packager.appInfo
-        ? context.packager.appInfo.productFilename : 'NOVAI';
+        ? context.packager.appInfo.productFilename : 'Shotpad';
     const appPath = path.join(context.appOutDir, productFilename + '.app');
     if (!fs.existsSync(appPath)) {
         console.warn('[notarize] 找不到 .app，跳过公证：' + appPath);

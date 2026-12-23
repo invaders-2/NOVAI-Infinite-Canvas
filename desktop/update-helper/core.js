@@ -128,7 +128,7 @@ const PHASE_TEXT = {
     preparing: { title: '正在安装更新', message: '正在准备安装包。' },
     replacing: { title: '正在安装更新', message: '正在替换程序文件，请不要关闭窗口。' },
     verifying: { title: '正在校验更新', message: '校验安装结果，马上就好。' },
-    done: { title: '更新已完成', message: '安装完成，正在打开 NOVAI。' },
+    done: { title: '更新已完成', message: '安装完成，正在打开 Shotpad。' },
     error: { title: '更新没有完成，已回到上一版本', message: '' },
 };
 
@@ -332,7 +332,7 @@ function windowsRuntimePlan(options) {
     const locales = Array.isArray(opts.locales) ? opts.locales : [];
     const items = [];
 
-    const exeName = String(opts.exeName || 'NOVAI.exe');
+    const exeName = String(opts.exeName || 'Shotpad.exe');
     if (exeName) {
         items.push({ from: path.join(installDir, exeName), to: 'NOVAI-Updater.exe', mode: 'copy' });
     }

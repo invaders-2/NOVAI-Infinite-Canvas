@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """云端好友（网关 /v1/friends、/v1/presence）的本机代理。
 
-    GET    /api/cloud/friends/code                    我的云端好友码（NOVAI-xxxxxx）
+    GET    /api/cloud/friends/code                    我的云端好友码（Shotpad-xxxxxx）
     GET    /api/cloud/friends                         好友列表 + 未读总数
     POST   /api/cloud/friends  {code}                 加好友（直接成为好友或 pending 申请）
     GET    /api/cloud/friends/requests                收到的 / 发出的好友申请
@@ -41,7 +41,7 @@ from server.cloud.isolation import require_host_owner
 from server.cloud.routes import drop_session
 
 router = APIRouter(prefix="/api/cloud", dependencies=[Depends(require_host_owner)])
-MSG_LOGIN_REQUIRED = "请先登录 NOVAI 账号"
+MSG_LOGIN_REQUIRED = "请先登录 Shotpad 账号"
 MAX_MEDIA_BYTES = 1024 * 1024 * 1024
 MEDIA_ALLOWED_EXACT = ("video/mp4", "video/webm", "application/pdf", "text/plain",
                        "application/zip")
@@ -94,7 +94,7 @@ def _friend_item(item: Any) -> Dict[str, Any]:
         "user_id": user_id,
         "code": code,
         "friend_code": code,
-        "nickname": str(data.get("nickname") or "NOVAI 用户"),
+        "nickname": str(data.get("nickname") or "Shotpad 用户"),
         "avatar": str(data.get("avatar") or ""),
         "online": bool(data.get("online")),
         "unread": unread,

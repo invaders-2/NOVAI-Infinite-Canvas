@@ -1,5 +1,5 @@
 // 社区前端公共件：接口封装 + 类型标签 + 时间 / 体积 / 计数格式化。
-// 登录 NOVAI 云账号后走云端社区 /api/cloud/community/*（全站共享、先审后发）；
+// 登录 Shotpad 云账号后走云端社区 /api/cloud/community/*（全站共享、先审后发）；
 // 未登录保持局域网版 /api/community/*（开源版行为不变）。
 import { cloud, loadCloud } from './cloud.js';
 
@@ -85,7 +85,7 @@ export function localCommunityApi(path, options = {}) {
     return requestCommunity(LAN_PREFIX, path, options, false);
 }
 
-/** 401：需要登录 NOVAI 账号（页面据此显示登录引导，而不是报错闪白）。 */
+/** 401：需要登录 Shotpad 账号（页面据此显示登录引导，而不是报错闪白）。 */
 export function needsCloudLogin(error) {
     return !!(error && error.status === 401 && error.cloud === true);
 }

@@ -241,7 +241,7 @@ function assertPackedCodex(context) {
             + electronPlatformName + ' arch=' + archName(context) + '（context.arch=' + context.arch + '）');
     }
     const productFilename = context.packager && context.packager.appInfo
-        ? context.packager.appInfo.productFilename : 'NOVAI';
+        ? context.packager.appInfo.productFilename : 'Shotpad';
     const resourcesDir = electronPlatformName === 'darwin' || electronPlatformName === 'mas'
         ? path.join(context.appOutDir, productFilename + '.app', 'Contents', 'Resources')
         : path.join(context.appOutDir, 'resources');
@@ -283,7 +283,7 @@ function main(argv) {
     if (opts.help) {
         console.log('用法：node scripts/verify-codex-bundle.js --platform <darwin-arm64|darwin-x64|win32-x64>'
             + ' --dir release/mac-arm64（或 --resources <资源目录>）'
-            + '\n      传统安装包传安装目录：--dir dist-desktop（Windows）/ --dir dist-desktop（含 NOVAI.app 的 mac）');
+            + '\n      传统安装包传安装目录：--dir dist-desktop（Windows）/ --dir dist-desktop（含 Shotpad.app 的 mac）');
         return 0;
     }
     // 省略平台时按本机判定（与 prepare-codex 同一映射）：CI 上构建出的就是本机平台那一份。

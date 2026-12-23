@@ -1,5 +1,5 @@
 /**
- * 素材库抽屉：NOVAI 全局素材（画布 / 本地 / 资产库 / 提示词），文件管理器式布局。
+ * 素材库抽屉：Shotpad 全局素材（画布 / 本地 / 资产库 / 提示词），文件管理器式布局。
  * 首屏只渲染 60 条，缩略图走 media-preview + lazy，滚到底再增加。
  */
 import { hostRoot } from "../../../novaiBridgeRoot";

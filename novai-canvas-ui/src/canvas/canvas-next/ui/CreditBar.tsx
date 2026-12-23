@@ -1,5 +1,5 @@
 /**
- * 画布右上角 NOVAI 积分入口与磨砂浮层（对标 design/canvas.html）。
+ * 画布右上角 Shotpad 积分入口与磨砂浮层（对标 design/canvas.html）。
  * 6 种状态：normal / low / arrears / dispute / guest / byok。
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -84,7 +84,7 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
   const isByok = viewState === "byok";
   const isPausedState = viewState === "arrears" || viewState === "dispute";
   const isLow = viewState === "low";
-  const tip = isGuest ? "登录 NOVAI" : isByok ? "自带 Key" : "NOVAI 积分";
+  const tip = isGuest ? "登录 Shotpad" : isByok ? "自带 Key" : "Shotpad 积分";
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -135,7 +135,7 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
   const handleSwitchToCredits = async () => {
     const ok = await switchToCreditsMode();
     if (ok) {
-      onToast?.("已切到 NOVAI 积分");
+      onToast?.("已切到 Shotpad 积分");
       setOpen(false);
     } else {
       onToast?.("切换失败，请稍后重试");
@@ -146,10 +146,10 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
 
   const arrearsNote =
     viewState === "dispute"
-      ? "账户有拒付，请联系 NOVAI"
+      ? "账户有拒付，请联系 Shotpad"
       : account.balance < 0
-        ? `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@novai.site`
-        : "账户已暂停生成，请联系 support@novai.site";
+        ? `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@shotpad.cn`
+        : "账户已暂停生成，请联系 support@shotpad.cn";
 
   const popover = (
     <div
@@ -158,11 +158,11 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
       className={"cn-credit-pop" + (open ? " is-open" : "")}
       data-credit-state={viewState}
       role="dialog"
-      aria-label="NOVAI 积分"
+      aria-label="Shotpad 积分"
       aria-hidden={!open}
       style={pos ? { top: pos.top, left: pos.left, right: "auto" } : undefined}
     >
-      <h3>NOVAI 积分</h3>
+      <h3>Shotpad 积分</h3>
 
       {isGuest ? (
         <>
@@ -175,7 +175,7 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
               openShellLogin();
             }}
           >
-            登录 NOVAI
+            登录 Shotpad
           </button>
         </>
       ) : isByok ? (
@@ -187,7 +187,7 @@ export function CreditBar({ onToast }: { onToast?: (msg: string) => void }) {
             disabled={account.switching}
             onClick={() => void handleSwitchToCredits()}
           >
-            {account.switching ? "切换中…" : "切到 NOVAI 积分"}
+            {account.switching ? "切换中…" : "切到 Shotpad 积分"}
           </button>
         </>
       ) : (

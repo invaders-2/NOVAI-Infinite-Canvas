@@ -107,7 +107,7 @@ async function psPost(path: string, canvasId: string, nodeId: string): Promise<P
     const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     const message = typeof data.message === "string" ? data.message : typeof data.detail === "string" ? data.detail : "";
     return { ok: response.ok && data.ok === true, message, url: typeof data.url === "string" ? data.url : undefined, width: Number(data.width) || undefined, height: Number(data.height) || undefined };
-  } catch (error) { return { ok: false, message: "连接不上 NOVAI 服务：" + (error instanceof Error ? error.message : "未知错误") }; }
+  } catch (error) { return { ok: false, message: "连接不上 Shotpad 服务：" + (error instanceof Error ? error.message : "未知错误") }; }
 }
 
 /** 取回 PS 修改：仿 extractCurrentVersion 造一个新图片节点（原节点不动），只带这一版 */

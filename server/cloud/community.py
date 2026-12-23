@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """云端社区的本机代理：/api/cloud/community/*。
 
-前端只连本机，令牌只在本机后端；未登录 NOVAI 账号时一律 401，前端据此显示登录引导。
+前端只连本机，令牌只在本机后端；未登录 Shotpad 账号时一律 401，前端据此显示登录引导。
 
     GET    /config                                      云端存储模式 / 包与封面大小上限
     GET    /feed?kind=&category=&page=&limit=&sort=&q=   作品流（已审核的公开作品）
@@ -61,7 +61,7 @@ MAX_EXTRACT_BYTES = 1024 * 1024 * 1024
 MAX_EXTRACT_FILES = 5000
 MAX_PROFILE_COVER_BYTES = 2 * 1024 * 1024
 CACHE_DIR_NAME = "cloud_community"
-MSG_LOGIN_REQUIRED = "请先登录 NOVAI 账号"
+MSG_LOGIN_REQUIRED = "请先登录 Shotpad 账号"
 
 
 # ---------------------------------------------------------------- 基础

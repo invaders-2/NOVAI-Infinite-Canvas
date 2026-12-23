@@ -1,6 +1,6 @@
-# 积分制后端（NOVAI Credits）
+# 积分制后端（Shotpad Credits）
 
-一句话：**1 NOVAI 积分 = 1 APIMart Credit = $0.1 成本**；生成前按 APIMart 价目表预扣，
+一句话：**1 Shotpad 积分 = 1 APIMart Credit = $0.1 成本**；生成前按 APIMart 价目表预扣，
 完成后按上游实际成本（有就按实际、没有就按估价）多退少补，失败/取消全额退款。
 
 ## 1. 价目来源与文件

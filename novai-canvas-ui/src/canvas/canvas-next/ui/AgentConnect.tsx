@@ -20,13 +20,13 @@ type AgentId = "claude" | "codex" | "workbuddy" | "kimi" | "hermes" | "dsh" | "m
 type AgentMeta = { id: AgentId; name: string; kind: "desktop" | "cli"; title: string; desc: string };
 
 const AGENTS: AgentMeta[] = [
-  { id: "claude", name: "Claude", kind: "desktop", title: "在 Claude 里继续这个项目", desc: "打开 Claude 并预填一段提示词，通过 MCP 把它连到 NOVAI 并交接当前项目。首次使用时 Claude 会引导你添加连接器。" },
-  { id: "codex", name: "GPT CLI", kind: "cli", title: "在 GPT CLI 里继续这个项目", desc: "把 NOVAI MCP 写进 GPT CLI 的配置，在终端里用画布工具继续当前项目。" },
-  { id: "workbuddy", name: "WorkBuddy", kind: "desktop", title: "在 WorkBuddy 里继续这个项目", desc: "一键把 NOVAI MCP 写进 WorkBuddy 的 MCP 配置，重启 WorkBuddy 后就能在对话里使用画布工具。" },
-  { id: "kimi", name: "Kimi Code", kind: "cli", title: "在 Kimi Code 里继续这个项目", desc: "把 NOVAI MCP 写进 Kimi Code 的 MCP 配置，重启 Kimi Code 后就能在终端里调用画布工具。" },
-  { id: "hermes", name: "Hermes", kind: "cli", title: "在 Hermes 里继续这个项目", desc: "把 NOVAI MCP 写进 Hermes 的 MCP 配置，重启 Hermes 后就能在终端里调用画布工具。" },
+  { id: "claude", name: "Claude", kind: "desktop", title: "在 Claude 里继续这个项目", desc: "打开 Claude 并预填一段提示词，通过 MCP 把它连到 Shotpad 并交接当前项目。首次使用时 Claude 会引导你添加连接器。" },
+  { id: "codex", name: "GPT CLI", kind: "cli", title: "在 GPT CLI 里继续这个项目", desc: "把 Shotpad MCP 写进 GPT CLI 的配置，在终端里用画布工具继续当前项目。" },
+  { id: "workbuddy", name: "WorkBuddy", kind: "desktop", title: "在 WorkBuddy 里继续这个项目", desc: "一键把 Shotpad MCP 写进 WorkBuddy 的 MCP 配置，重启 WorkBuddy 后就能在对话里使用画布工具。" },
+  { id: "kimi", name: "Kimi Code", kind: "cli", title: "在 Kimi Code 里继续这个项目", desc: "把 Shotpad MCP 写进 Kimi Code 的 MCP 配置，重启 Kimi Code 后就能在终端里调用画布工具。" },
+  { id: "hermes", name: "Hermes", kind: "cli", title: "在 Hermes 里继续这个项目", desc: "把 Shotpad MCP 写进 Hermes 的 MCP 配置，重启 Hermes 后就能在终端里调用画布工具。" },
   { id: "dsh", name: "DSH", kind: "desktop", title: "在 DSH 里继续这个项目", desc: "DSH 需要手动粘贴 MCP 配置：复制后加到 DSH 的 MCP 设置里，重启 DSH 生效。" },
-  { id: "more", name: "更多 Agent", kind: "desktop", title: "在其他 Agent 里继续这个项目", desc: "复制 NOVAI MCP 配置，粘贴到任意支持 MCP 的 Agent 中即可使用画布工具。" },
+  { id: "more", name: "更多 Agent", kind: "desktop", title: "在其他 Agent 里继续这个项目", desc: "复制 Shotpad MCP 配置，粘贴到任意支持 MCP 的 Agent 中即可使用画布工具。" },
 ];
 
 const AGENT_BY_ID = Object.fromEntries(AGENTS.map((a) => [a.id, a])) as Record<AgentId, AgentMeta>;
@@ -142,12 +142,12 @@ function promptOf(ctl: Ctl, info: ConnectInfo | null): string {
   const name = String(ctl.store.state?.name || "").trim() || "未命名画布";
   const canvasId = String(ctl.store.state?.canvasId || "").trim() || "未知";
   const base = String(info?.base_url || "").replace(/\/$/, "");
-  return "请通过 MCP 连接 NOVAI 画布，继续当前项目。\n"
+  return "请通过 MCP 连接 Shotpad 画布，继续当前项目。\n"
     + "当前画布：「" + name + "」（id：" + canvasId + "）\n"
     + "服务器名：novai-canvas\n"
     + "stdio 命令：" + (serverCommand(info) || "配置未生成") + "\n"
     + "base_url：" + base + "\n"
-    + "要求：先列出可用的画布工具再动手。如果 NOVAI 工具没出现，先停下让我重启 Claude；连接后把这张画布当当前项目，先读结构再继续。\n"
+    + "要求：先列出可用的画布工具再动手。如果 Shotpad 工具没出现，先停下让我重启 Claude；连接后把这张画布当当前项目，先读结构再继续。\n"
     + "接入指南：" + (base || "") + "/static/help/mcp.html";
 }
 
@@ -165,11 +165,11 @@ function AgentMark({ id, size }: { id: AgentId; size?: number }) {
   return <span className="ac-mark ac-mark-more" style={box}><Icon name="grid" /></span>;
 }
 
-/** 「更多 Agent」hero 的一排 App 图标：中间 NOVAI 最大最亮，两侧略小并轻微旋转 / 上下错位 */
+/** 「更多 Agent」hero 的一排 App 图标：中间 Shotpad 最大最亮，两侧略小并轻微旋转 / 上下错位 */
 const LINEUP: Array<{ key: string; agent?: AgentId; label: string; size: number; radius: number; tilt: number; dy: number }> = [
   { key: "claude", agent: "claude", label: "Claude", size: 58, radius: 17, tilt: -4, dy: 7 },
   { key: "workbuddy", agent: "workbuddy", label: "WorkBuddy", size: 66, radius: 18, tilt: 3, dy: -5 },
-  { key: "novai", label: "NOVAI", size: 78, radius: 20, tilt: 0, dy: -13 },
+  { key: "novai", label: "Shotpad", size: 78, radius: 20, tilt: 0, dy: -13 },
   { key: "codex", agent: "codex", label: "GPT CLI", size: 66, radius: 18, tilt: -3, dy: -5 },
   { key: "kimi", agent: "kimi", label: "Kimi", size: 58, radius: 17, tilt: 4, dy: 7 },
 ];
@@ -183,7 +183,7 @@ function AgentLineup() {
           style={{ width: item.size, height: item.size, borderRadius: item.radius, ["--ac-tilt" as string]: item.tilt + "deg", ["--ac-dy" as string]: item.dy + "px" }}>
           {item.agent
             ? <AgentMark id={item.agent} size={Math.round(item.size * 0.56)} />
-            : <img className="ac-novai ac-app-logo" src="/static/images/logo.svg" alt="NOVAI" draggable={false} style={{ width: Math.round(item.size * 0.56), height: Math.round(item.size * 0.56) }} />}
+            : <img className="ac-novai ac-app-logo" src="/static/images/logo.svg" alt="Shotpad" draggable={false} style={{ width: Math.round(item.size * 0.56), height: Math.round(item.size * 0.56) }} />}
         </span>
       ))}
     </div>
@@ -219,7 +219,7 @@ function AgentConnect({ ctl, close }: { ctl: Ctl; close: () => void }) {
       setInfo(null);
       const msg = messageOf(infoResult.reason);
       setLoadError(msg);
-      store.toast("读取 MCP 连接信息失败：" + msg + "，请确认 NOVAI 后端已启动", 5200);
+      store.toast("读取 MCP 连接信息失败：" + msg + "，请确认 Shotpad 后端已启动", 5200);
     }
     if (agentsResult.status === "fulfilled") {
       setStates(normalizeAgents(agentsResult.value?.agents));
@@ -427,7 +427,7 @@ function AgentConnect({ ctl, close }: { ctl: Ctl; close: () => void }) {
           <div className="ac-state">
             <b>读取 MCP 连接信息失败</b>
             <p>{loadError}</p>
-            <p className="ac-hint">请确认 NOVAI 后端已启动，然后重试。</p>
+            <p className="ac-hint">请确认 Shotpad 后端已启动，然后重试。</p>
             <button type="button" className="ac-btn ghost" onClick={() => { void load(); }}>重试</button>
           </div>
         ) : (
@@ -443,7 +443,7 @@ function AgentConnect({ ctl, close }: { ctl: Ctl; close: () => void }) {
               <div className="ac-hero is-lineup"><AgentLineup /></div>
             ) : (
               <div className="ac-hero">
-                <img className="ac-novai" src="/static/images/logo.svg" alt="NOVAI" width={52} height={52} draggable={false} />
+                <img className="ac-novai" src="/static/images/logo.svg" alt="Shotpad" width={52} height={52} draggable={false} />
                 <span className="ac-arrow" aria-hidden="true">
                   <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M4 12h16" /><path d="m8 8-4 4 4 4" /><path d="m16 8 4 4-4 4" />

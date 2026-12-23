@@ -26,12 +26,12 @@ export function parseModelHealthRow(raw: unknown): TaskModelHealth | null {
 }
 
 /** 旧存档（第三十四轮之前）里的失败消息正文就是引擎原文：
- *  以「NOVAI 运行失败：」开头，或者带 stream disconnected / HTTP 4xx-5xx + JSON。
+ *  以「Shotpad 运行失败：」开头，或者带 stream disconnected / HTTP 4xx-5xx + JSON。
  *  这种消息**不改存档**，只在显示时换成一句人话 + 把原文放进折叠区。 */
 export function legacyFailureText(text: unknown): { sentence: string; detail: string } | null {
     const raw = String(text || "");
     if (!raw.trim()) return null;
-    const marked = /(?:^|\n)\s*NOVAI 运行失败[：:]/.test(raw)
+    const marked = /(?:^|\n)\s*Shotpad 运行失败[：:]/.test(raw)
         || /stream disconnected before completion/i.test(raw);
     const looksRaw = /HTTP\s*[45]\d\d/i.test(raw) && /[{}]/.test(raw);
     if (!marked && !looksRaw) return null;

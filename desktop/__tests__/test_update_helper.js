@@ -336,14 +336,14 @@ test('mac .app 复制：cp -c 克隆失败回退 fs.cp', () => {
 test('Windows 运行时计划：exe 改名、拒收主应用 app.asar/backend、dll 走复制', () => {
     const items = core.windowsRuntimePlan({
         installDir: 'C:\\NOVAI',
-        exeName: 'NOVAI.exe',
-        topLevel: ['NOVAI.exe', 'ffmpeg.dll', 'resources.pak', 'LICENSE', 'novai-electron.log', 'unins000.exe'],
+        exeName: 'Shotpad.exe',
+        topLevel: ['Shotpad.exe', 'ffmpeg.dll', 'resources.pak', 'LICENSE', 'novai-electron.log', 'unins000.exe'],
         resources: ['app.asar', 'app.asar.unpacked', 'app', 'backend', 'app-update.yml', 'icons'],
         locales: ['en-US.pak', 'zh-CN.pak'],
     });
     const names = items.map((item) => item.to);
     assert.ok(names.includes('NOVAI-Updater.exe'), 'exe 必须改名成异名，NSIS 的 taskkill 打不到');
-    assert.ok(!names.includes('NOVAI.exe'));
+    assert.ok(!names.includes('Shotpad.exe'));
     assert.ok(!names.includes(path.join('resources', 'app.asar')), '不能带主应用代码');
     assert.ok(!names.includes(path.join('resources', 'backend')), 'backend 对 helper 没用');
     assert.ok(!names.includes(path.join('resources', 'app')), '主应用的 resources/app 不能被带进副本');
@@ -409,7 +409,7 @@ test('运行时准备失败：不是从 .app 里跑（mac）时给出可读错�
 test('运行时准备失败：Windows 安装目录里没有 Electron 文件时不抛', () => {
     const userData = tmpDir('novai-runtime-win');
     const installDir = tmpDir('novai-win-install');
-    const result = host.ensureHelperRuntime({ platform: 'win32', execPath: path.join(installDir, 'NOVAI.exe'), userData });
+    const result = host.ensureHelperRuntime({ platform: 'win32', execPath: path.join(installDir, 'Shotpad.exe'), userData });
     assert.equal(result.ok, false);
     assert.match(result.error, /运行时/);
 });

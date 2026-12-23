@@ -17,7 +17,7 @@ const ITEMS = [
     { id: 'canvas', i18n: 'nav.canvas', label: '智能画布', name: 'canvas' },
     { id: 'asset-manager', i18n: 'nav.assetManager', label: '素材库', name: 'library' },
 ];
-const LOGO = 'M869.44,200.5L494.98,39.39c-98.45-42.36-208.12,29.86-208.12,137.03v14.48l82.33,35.42v-56.49c0-52.07,53.28-87.15,101.11-66.57l356.27,153.28c16.53,7.11,16.53,30.54,0,37.67l-48.96,21.05c-84.31,36.27-179.84,36.27-264.15,0l-267.88-115.26c-99.7-42.89-210.74,30.23-210.74,138.74v323.08c0,68.38,40.7,130.21,103.52,157.23l384.4,165.37c99.82,42.94,211.01-30.26,211.01-138.93v-2.62l-82.33-35.42v33.92c0,58.62-59.98,98.12-113.84,74.95l-345.18-148.51c-14.35-6.18-14.35-26.53,0-32.7l76.43-32.95c64.04-27.6,136.62-27.63,200.69-.07l278.94,120.01c113.84,48.98,240.66-34.51,240.66-158.45v-281.37c0-79.07-47.06-150.55-119.71-181.8ZM906.83,663.69c0,71.74-73.39,120.06-139.28,91.72l-33.77-14.53-82.33-35.42-155.17-66.76c-77.12-33.18-127.09-109.07-127.09-193.03v-91.04l-82.33-35.42v175.86c0,75.82-45.13,144.37-114.77,174.34l-24.08,10.36c-14.59,6.28-30.84-4.42-30.84-20.3v-326.53c0-53.75,54.99-89.95,104.37-68.7l298.17,128.27c79.94,34.39,131.73,113.06,131.73,200.08v85.91l82.33,35.42v-168.65c0-82.93,49.36-157.9,125.54-190.66l13.46-5.8c16.11-6.94,34.06,4.89,34.06,22.41v292.46Z';
+const LOGO = 'M400.50 561.63C339.13 543.89 298.49 529.41 288.95 521.87C277.25 512.62 273.94 503.88 273.25 480.39C272.67 460.92 273.88 452.50 278.62 443.03C284.23 431.81 290.90 426.93 310.50 419.70C336.73 410.03 386.31 394.02 405.36 389.08C428.81 382.99 441.98 386.19 451.55 400.31C463.64 418.15 469.20 469.81 463.46 510.97C460.22 534.18 454.73 549.24 446.50 557.52C440.24 563.81 436.00 565.43 425.00 565.71C416.37 565.94 414.13 565.57 400.50 561.63Z';
 
 const collapsing = ref(false);
 const hasUpdate = computed(() => { void state.remoteVersion; void state.version; return checkHasUpdate(); });
@@ -36,8 +36,8 @@ function openVersion() { emit('open-update'); }
 <template>
     <aside class="sidebar" :class="{ 'is-pinned': state.pinned, 'is-collapsing': collapsing }" @mouseenter="pauseScale()" @mouseleave="pauseScale()">
         <button class="logo-text" type="button" :title="state.pinned ? '收起导航栏' : '固定导航栏'" :aria-pressed="state.pinned" @click="togglePin">
-            <svg class="sidebar-logo-img" viewBox="0 0 1024 1024" aria-hidden="true"><path fill="currentColor" :d="LOGO" /></svg>
-            <span class="logo-text-label">NOVAI</span>
+            <svg class="sidebar-logo-img" viewBox="261 368 216 216" aria-hidden="true"><path fill="currentColor" :d="LOGO" /></svg>
+            <span class="logo-text-label">Shotpad</span>
         </button>
 
         <nav aria-label="主导航">

@@ -156,7 +156,7 @@ function ShareMenuBody({ ctl, close, initialView = "menu" }: { ctl: Ctl; close: 
       title: canvasName || "",
     });
     if (!sent) {
-      ctl.store.toast("发布要在 NOVAI 主界面里操作");
+      ctl.store.toast("发布要在 Shotpad 主界面里操作");
       return;
     }
     close();
@@ -186,7 +186,7 @@ function ShareMenuBody({ ctl, close, initialView = "menu" }: { ctl: Ctl; close: 
   const item = published.item;
   const openCollab = () => {
     if (logged === false) {
-      ctl.store.toast("请先登录 NOVAI 账号");
+      ctl.store.toast("请先登录 Shotpad 账号");
       openShellLogin();
       return;
     }
@@ -555,7 +555,7 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
       focusReconcileRef.current = true;
       ctl.store.toast(current ? "已核对：当前分享链接已同步" : "已核对：当前没有生效的分享");
     } catch {
-      setError("核对失败：连不上 NOVAI 服务，旧链接记录仍保留，稍后重试");
+      setError("核对失败：连不上 Shotpad 服务，旧链接记录仍保留，稍后重试");
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -716,7 +716,7 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
         ctl.store.toast("已撤销分享，之前的链接立即失效");
       }
     } catch {
-      setError("撤销分享失败：连不上 NOVAI 服务，链接可能仍然有效，可以再试一次");
+      setError("撤销分享失败：连不上 Shotpad 服务，链接可能仍然有效，可以再试一次");
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -750,7 +750,7 @@ function ShareSettings({ ctl, close, back }: { ctl: Ctl; close: () => void; back
       <button className="ib" style={{ width: 22, height: 22 }} aria-label="返回" onClick={back}><Icon name="back" size="s" /></button>
       分享链接 · {cloud ? "云端" : "局域网"}
     </div>
-    <div className="nshare-hint" style={{ paddingTop: 2 }}>{canvasName || "这张画布"} · {cloud ? "生成云端只读分享，登录 NOVAI 的用户可打开" : "同一局域网内可直接打开，不上公网"}</div>
+    <div className="nshare-hint" style={{ paddingTop: 2 }}>{canvasName || "这张画布"} · {cloud ? "生成云端只读分享，登录 Shotpad 的用户可打开" : "同一局域网内可直接打开，不上公网"}</div>
     <div className="nshare-row">
       <span>权限</span>
       <div className="seg">
@@ -830,7 +830,7 @@ function OpenByLink({ ctl, close, back }: { ctl: Ctl; close: () => void; back: (
       <button className="ib" style={{ width: 22, height: 22 }} aria-label="返回" onClick={back}><Icon name="back" size="s" /></button>
       打开分享链接
     </div>
-    <input className="nshare-input" data-share-input autoFocus value={value} placeholder="粘贴分享链接，例如 https://api.novai.site/s/… 或 novai://share/…" onChange={(e) => { setValue(e.target.value); setError(""); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") open(); }} />
+    <input className="nshare-input" data-share-input autoFocus value={value} placeholder="粘贴分享链接，例如 https://api.shotpad.cn/s/… 或 novai://share/…" onChange={(e) => { setValue(e.target.value); setError(""); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") open(); }} />
     {error ? <div className="nshare-err" role="alert">{error}</div> : null}
     <div className="nshare-hint">只读预览，不会改动对方的画布；有克隆权限时可把节点放进当前画布。</div>
     <div className="nshare-foot">

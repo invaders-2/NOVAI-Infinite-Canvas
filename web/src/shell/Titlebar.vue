@@ -210,7 +210,7 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 
 <template>
     <header class="tb" :class="'is-' + kind" @mousedown="dragStart">
-        <div v-if="kind !== 'mac'" class="tb-brand"><NvLogo /><span>NOVAI</span></div>
+        <div v-if="kind !== 'mac'" class="tb-brand"><NvLogo /><span>Shotpad</span></div>
         <GooeyNav :items="navItems" :active="state.active" @select="go" />
         <div class="tb-actions">
             <template v-if="kind === 'windows'">
@@ -227,14 +227,14 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
             </button>
             <div ref="creditWrapRef" class="tb-credit-wrap" @mouseenter="onCreditEnter" @mouseleave="onCreditLeave">
                 <button type="button" class="tb-btn tb-credit-btn" :class="{ 'is-open': creditPopOpen }"
-                    title="NOVAI 积分" aria-label="NOVAI 积分" :aria-expanded="creditPopOpen"
+                    title="Shotpad 积分" aria-label="Shotpad 积分" :aria-expanded="creditPopOpen"
                     @click="onCreditClick">
                     <NvIcon name="coins" />
                     <i v-if="hasWarnDot" class="tb-warn-dot" aria-hidden="true"></i>
                 </button>
                 <Transition name="tb-pop">
-                    <div v-if="creditPopOpen" class="tb-pop" role="dialog" aria-label="NOVAI 积分余额">
-                        <div class="tb-pop-eyebrow">NOVAI 积分</div>
+                    <div v-if="creditPopOpen" class="tb-pop" role="dialog" aria-label="Shotpad 积分余额">
+                        <div class="tb-pop-eyebrow">Shotpad 积分</div>
 
                         <template v-if="cloud.loggedIn">
                             <p v-if="debtMessage" class="tb-pop-debt" role="alert">

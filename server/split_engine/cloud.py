@@ -42,7 +42,7 @@ BEGIN_TIMEOUT = 20
 CHAT_TIMEOUT = 120
 EDITS_TIMEOUT = 180
 FINISH_TIMEOUT = 10
-MSG_INSUFFICIENT = "积分不足，请在「我的 → NOVAI 积分」充值后重试"
+MSG_INSUFFICIENT = "积分不足，请在「我的 → Shotpad 积分」充值后重试"
 
 
 class SplitCloudError(Exception):
@@ -159,10 +159,10 @@ def _split_error(status: int, payload: Any, fallback: str) -> SplitCloudError:
                 text = "%s：当前余额 %s 积分" % (MSG_INSUFFICIENT, extra["balance"])
         return SplitCloudError(402, code or "INSUFFICIENT_CREDITS", text, extra)
     if status == 401:
-        return SplitCloudError(401, code or "CLOUD_SESSION_EXPIRED", "登录已过期，请重新登录 NOVAI 账号")
+        return SplitCloudError(401, code or "CLOUD_SESSION_EXPIRED", "登录已过期，请重新登录 Shotpad 账号")
     if status == 404:
-        return SplitCloudError(404, code or "cloud_not_found", detail or "NOVAI 云服务没有这个接口")
-    return SplitCloudError(status or 502, code or "cloud_error", detail or "NOVAI 云服务暂时不可用，请稍后重试")
+        return SplitCloudError(404, code or "cloud_not_found", detail or "Shotpad 云服务没有这个接口")
+    return SplitCloudError(status or 502, code or "cloud_error", detail or "Shotpad 云服务暂时不可用，请稍后重试")
 
 
 def begin_split(
@@ -181,7 +181,7 @@ def begin_split(
     base = _gateway()
     token = _token()
     if not base or not token:
-        raise SplitCloudError(401, "CLOUD_NOT_LOGGED_IN", "还没有登录 NOVAI 账号")
+        raise SplitCloudError(401, "CLOUD_NOT_LOGGED_IN", "还没有登录 Shotpad 账号")
     body: Dict[str, Any] = {
         "width": int(width),
         "height": int(height),
@@ -207,15 +207,15 @@ def begin_split(
             timeout=BEGIN_TIMEOUT,
         )
     except requests.RequestException as exc:
-        raise SplitCloudError(503, "cloud_unreachable", "连不上 NOVAI 云服务（%s）" % type(exc).__name__)
+        raise SplitCloudError(503, "cloud_unreachable", "连不上 Shotpad 云服务（%s）" % type(exc).__name__)
     payload = _safe_json(response)
     if response.status_code == 404:
         return None
     if response.status_code >= 400:
-        raise _split_error(response.status_code, payload, "NOVAI 云服务暂时不可用，请稍后重试")
+        raise _split_error(response.status_code, payload, "Shotpad 云服务暂时不可用，请稍后重试")
     bundle_id = str(payload.get("bundle_id") or "").strip()
     if not bundle_id:
-        raise SplitCloudError(502, "split_bundle_invalid", "NOVAI 云服务没有返回拆解单号")
+        raise SplitCloudError(502, "split_bundle_invalid", "Shotpad 云服务没有返回拆解单号")
     result = {
         "bundle_id": bundle_id,
         "vision_model": str(payload.get("vision_model") or "").strip(),
@@ -349,7 +349,7 @@ def chat_completion(
         except Exception:  # noqa: BLE001 - 可选模块缺失不影响调用
             pass
     if not url:
-        raise SplitCloudError(503, "cloud_unreachable", "连不上 NOVAI 云服务")
+        raise SplitCloudError(503, "cloud_unreachable", "连不上 Shotpad 云服务")
     body = {
         "model": model,
         "temperature": 0.2,
@@ -617,7 +617,7 @@ def _erase_error(exc: Any) -> "SplitCloudError":
     if status == 402:
         return SplitCloudError(402, "INSUFFICIENT_CREDITS", message or MSG_INSUFFICIENT)
     if status == 401:
-        return SplitCloudError(401, "CLOUD_SESSION_EXPIRED", "登录已过期，请重新登录 NOVAI 账号")
+        return SplitCloudError(401, "CLOUD_SESSION_EXPIRED", "登录已过期，请重新登录 Shotpad 账号")
     if status in (400, 404, 422):
         return SplitCloudError(400, "ERASE_UPSTREAM_REJECTED", "擦字请求被图片服务拒绝：%s" % message[:160])
     return SplitCloudError(502, "ERASE_UPSTREAM_FAILED", message[:200])
@@ -640,7 +640,7 @@ def redraw_region(
         base = _gateway()
         key = _token()
         if not (base and key):
-            raise SplitCloudError(401, "CLOUD_NOT_LOGGED_IN", "还没有登录 NOVAI 账号")
+            raise SplitCloudError(401, "CLOUD_NOT_LOGGED_IN", "还没有登录 Shotpad 账号")
     else:
         from . import providers
 

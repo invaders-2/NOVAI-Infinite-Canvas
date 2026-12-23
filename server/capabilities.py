@@ -8,7 +8,7 @@ capabilities.py —— novai-app/v1 契约的数据模型层。
 
 Python 版本约束
 --------------
-NOVAI 在 macOS 上用 /usr/bin/python3（**3.9.6**）启动，PEP 604 的 `X | Y` 语法要 3.10+，
+Shotpad 在 macOS 上用 /usr/bin/python3（**3.9.6**）启动，PEP 604 的 `X | Y` 语法要 3.10+，
 写在注解里会在 import 期直接抛 TypeError。故一律用 Optional / Union / Dict / List。
 """
 from __future__ import annotations
@@ -39,13 +39,13 @@ class HandlerType(str, Enum):
     SKILL = "skill"                      # 本地脚本
 
 
-# v1.2 C12：MCP tool annotations → NOVAI 风险五级 的默认推断。
-# MCP 只有「提示位」没有强制分级，NOVAI 借此给未显式声明 risk 的能力一个合理默认值；
+# v1.2 C12：MCP tool annotations → Shotpad 风险五级 的默认推断。
+# MCP 只有「提示位」没有强制分级，Shotpad 借此给未显式声明 risk 的能力一个合理默认值；
 # manifest 里显式写的 risk 优先。强制拦截始终在内核侧执行。
 
 
 def infer_risk(annotations: Optional[Dict[str, Any]]) -> str:
-    """MCP tool annotations → NOVAI 风险五级默认推断，返回字符串。
+    """MCP tool annotations → Shotpad 风险五级默认推断，返回字符串。
 
     映射（与任务规范 T01/T02 一致）：
         readOnlyHint:true    → "read"

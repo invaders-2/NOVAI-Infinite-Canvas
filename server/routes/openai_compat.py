@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""OpenAI 兼容模型端点：让 OpenClaw（或任何 OpenAI 客户端）把 NOVAI 当供应商用。
+"""OpenAI 兼容模型端点：让 OpenClaw（或任何 OpenAI 客户端）把 Shotpad 当供应商用。
 
     GET  /v1/models
     POST /v1/chat/completions          （stream 与非 stream）
@@ -64,7 +64,7 @@ def _check_auth(authorization: str, request: Optional[Request] = None) -> None:
 def _load_providers() -> List[Dict[str, Any]]:
     loader = deps.get("load_api_providers")
     if loader is None:
-        raise HTTPException(status_code=503, detail="NOVAI provider 模块未初始化")
+        raise HTTPException(status_code=503, detail="Shotpad provider 模块未初始化")
     providers = loader()
     return [p for p in providers if isinstance(p, dict)]
 
@@ -97,13 +97,13 @@ def _default_provider_id(providers: List[Dict[str, Any]]) -> str:
         except Exception as exc:
             raise HTTPException(
                 status_code=503,
-                detail="无法确定 NOVAI 默认平台：读取项目首选平台失败（%s）。请设置 NOVAI_MODEL_DEFAULT_PROVIDER。" % exc,
+                detail="无法确定 Shotpad 默认平台：读取项目首选平台失败（%s）。请设置 NOVAI_MODEL_DEFAULT_PROVIDER。" % exc,
             ) from exc
         if resolved:
             return resolved
     raise HTTPException(
         status_code=503,
-        detail="未指定 NOVAI 默认平台：请设置 NOVAI_MODEL_DEFAULT_PROVIDER=<平台 id>，"
+        detail="未指定 Shotpad 默认平台：请设置 NOVAI_MODEL_DEFAULT_PROVIDER=<平台 id>，"
                "或在 API 设置里把某个平台勾选为首选（primary）；也可以直接用 <平台>/<模型> 指定模型。",
     )
 
@@ -115,7 +115,7 @@ def _resolve_target(model: str) -> Tuple[str, str]:
     """
     providers = _usable_providers()
     if not providers:
-        raise HTTPException(status_code=503, detail="没有可用的 NOVAI 聊天平台（需已配置密钥与 chat_models）")
+        raise HTTPException(status_code=503, detail="没有可用的 Shotpad 聊天平台（需已配置密钥与 chat_models）")
     ids = [str(p.get("id")) for p in providers]
     raw = str(model or "").strip()
     provider_id = ""
@@ -132,7 +132,7 @@ def _resolve_target(model: str) -> Tuple[str, str]:
     if provider_id not in ids:
         raise HTTPException(
             status_code=404,
-            detail="未知的 NOVAI 模型：%s（解析到的平台「%s」不在可用平台里；可用平台：%s）"
+            detail="未知的 Shotpad 模型：%s（解析到的平台「%s」不在可用平台里；可用平台：%s）"
                    % (raw or "(empty)", provider_id, "、".join(ids)),
         )
     return provider_id, model_id
@@ -168,13 +168,13 @@ def _resolve_protocol(provider_id: str, model_id: str = "") -> str:
 def _resolve_upstream(provider_id: str, model_id: str) -> Tuple[str, Dict[str, str], str]:
     resolver = deps.get("resolve_chat_provider")
     if resolver is None:
-        raise HTTPException(status_code=503, detail="NOVAI provider 解析未初始化")
+        raise HTTPException(status_code=503, detail="Shotpad provider 解析未初始化")
     try:
         base, headers, model = resolver(provider_id, model_id, "")
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=400, detail="解析 NOVAI 上游平台失败：%s" % exc) from exc
+        raise HTTPException(status_code=400, detail="解析 Shotpad 上游平台失败：%s" % exc) from exc
     return base, headers, model
 
 

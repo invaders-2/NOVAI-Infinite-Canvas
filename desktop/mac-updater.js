@@ -173,11 +173,12 @@ function findAppBundleInDir(dir) {
     }
 }
 
-// 版本号兜底：NOVAI-2.0.3-arm64-mac.zip → 2.0.3（测试钩子只给 zip 时用）。
+// 版本号兜底：Shotpad-2.0.3-arm64-mac.zip → 2.0.3（测试钩子只给 zip 时用）。
 function versionFromZipName(zipPath) {
     const name = path.basename(String(zipPath || ''));
-    if (!/^NOVAI-.*-mac\.zip$/i.test(name)) return '';
-    const core = name.replace(/^NOVAI-/i, '').replace(/-mac\.zip$/i, '').replace(/-(?:arm64|x64|universal)$/i, '');
+    // 兼容旧版本用过的 NOVAI- 前缀 zip：老更新包仍能识别版本
+    if (!/^(?:Shotpad|NOVAI)-.*-mac\.zip$/i.test(name)) return '';
+    const core = name.replace(/^(?:Shotpad|NOVAI)-/i, '').replace(/-mac\.zip$/i, '').replace(/-(?:arm64|x64|universal)$/i, '');
     return /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(core) ? core : '';
 }
 
@@ -200,7 +201,7 @@ function buildInstallScript(opts) {
     const waitAttempts = waitSeconds * 2;
     const scriptLines = [
         '#!/bin/sh',
-        '# NOVAI macOS 自替换安装脚本（由主进程生成，请勿手动执行）',
+        '# Shotpad macOS 自替换安装脚本（由主进程生成，请勿手动执行）',
         'set -u',
         'PID=' + pid,
         'WAIT_ATTEMPTS=' + waitAttempts,
@@ -213,7 +214,7 @@ function buildInstallScript(opts) {
         'log() { printf \'[%s] %s\\n\' "$(date \'+%Y-%m-%d %H:%M:%S\')" "$*" >> "$LOG" 2>/dev/null || true; }',
         'log "install start: pid=$PID target=$TARGET"',
         '',
-        '# 1) 等当前 NOVAI 进程退出（每 0.5s 探一次，最多 WAIT_ATTEMPTS 次）',
+        '# 1) 等当前 Shotpad 进程退出（每 0.5s 探一次，最多 WAIT_ATTEMPTS 次）',
         'i=0',
         'while kill -0 "$PID" 2>/dev/null; do',
         '    i=$((i + 1))',

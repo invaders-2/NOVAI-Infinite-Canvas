@@ -46,7 +46,7 @@ onBeforeUnmount(() => {
                 </header>
                 <div class="sm-b">
                     <template v-if="storageOffer.phase === 'done'">
-                        <p class="msg done"><span class="dot ok"></span>迁移完成，重启 NOVAI 后生效。</p>
+                        <p class="msg done"><span class="dot ok"></span>迁移完成，重启 Shotpad 后生效。</p>
                         <p class="note">{{ storageOffer.message }}</p>
                     </template>
                     <template v-else>
@@ -65,7 +65,7 @@ onBeforeUnmount(() => {
                                 <span class="v">{{ files }} 个文件 · {{ sizeText }}</span>
                             </div>
                         </div>
-                        <p v-if="migrating" class="msg"><span class="dot"></span>正在复制数据，数据多时可能需要几分钟，请不要关掉 NOVAI。</p>
+                        <p v-if="migrating" class="msg"><span class="dot"></span>正在复制数据，数据多时可能需要几分钟，请不要关掉 Shotpad。</p>
                         <p v-else-if="storageOffer.phase === 'error'" class="msg bad"><span class="dot bad"></span>{{ storageOffer.error }}</p>
                         <p v-else class="note">默认不迁：点「保持原位」或关闭这个提示，数据继续留在现在的位置，之后不再询问。</p>
                     </template>

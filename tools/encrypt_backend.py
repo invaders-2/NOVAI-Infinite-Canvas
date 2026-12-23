@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NOVAI 后端加密构建：用 PyArmor 加密 Python 代码，再和静态资源组装成安装包用的 backend 目录。
+"""Shotpad 后端加密构建：用 PyArmor 加密 Python 代码，再和静态资源组装成安装包用的 backend 目录。
 
 仓库根执行：
     python3 tools/encrypt_backend.py                    # 加密到 desktop/resources/backend
@@ -309,7 +309,7 @@ def dir_size(path):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="用 PyArmor 加密 NOVAI 后端并组装安装包用的 backend 目录")
+    parser = argparse.ArgumentParser(description="用 PyArmor 加密 Shotpad 后端并组装安装包用的 backend 目录")
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="输出目录（默认 desktop/resources/backend）")
     parser.add_argument("--plain", action="store_true", help="不加密，仅按同一布局复制明文源码（内部测试/开源构建）")
     parser.add_argument("--python", default=os.environ.get("NOVAI_PYARMOR_PYTHON") or sys.executable,
@@ -338,7 +338,7 @@ def main(argv=None):
         runtime_dir.mkdir(parents=True, exist_ok=True)
         # 用非隐藏占位文件：electron-builder 的 extraResources 默认会过滤点文件，
         # 只有 .gitkeep 时目录不会被复制进安装包（实测）。
-        (runtime_dir / "README.txt").write_text("NOVAI runtime dir\n", encoding="utf-8")
+        (runtime_dir / "README.txt").write_text("Shotpad runtime dir\n", encoding="utf-8")
 
     pyarmor = {"version": "none", "license": "none"}
     runtime_name = ""

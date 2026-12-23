@@ -80,7 +80,7 @@ const FAQS = [
     },
     {
         q: '充值后多久到账？',
-        a: 'Creem 支付成功后通常几秒钟自动到账，不需要刷新页面。付款后 5 分钟仍未到账，把订单号发到 support@novai.site 处理。',
+        a: 'Creem 支付成功后通常几秒钟自动到账，不需要刷新页面。付款后 5 分钟仍未到账，把订单号发到 support@shotpad.cn 处理。',
     },
     {
         q: '支持哪些支付方式？',
@@ -341,7 +341,7 @@ function onRefundClick() {
     if (refundUrl.value) {
         openExternal(refundUrl.value);
     } else {
-        toast('积分售出后不支持退款；重复扣款或未到账请联系 support@novai.site');
+        toast('积分售出后不支持退款；重复扣款或未到账请联系 support@shotpad.cn');
     }
 }
 
@@ -446,7 +446,7 @@ function startOrderPolling(order) {
         },
         onUnauthorized: () => {
             flowState.value = '';
-            toast('登录已过期，请重新登录 NOVAI 账号', { danger: true });
+            toast('登录已过期，请重新登录 Shotpad 账号', { danger: true });
             openCloudLogin();
         },
     });
@@ -486,7 +486,7 @@ async function buyPack(pack) {
     } catch (e) {
         if (liveOrderRequestId !== requestId) return;
         if (e && e.status === 401) {
-            toast('登录已过期，请重新登录 NOVAI 账号', { danger: true });
+            toast('登录已过期，请重新登录 Shotpad 账号', { danger: true });
             openCloudLogin();
         } else {
             buyError.value = String((e && e.message) || '创建订单失败，请稍后重试');
@@ -589,7 +589,7 @@ onBeforeUnmount(() => {
                     </template>
                     <template v-else>
                         登录后即可购买并使用云端积分 ·
-                        <button type="button" class="rc-inline-link" @click="openCloudLogin">登录 NOVAI</button>
+                        <button type="button" class="rc-inline-link" @click="openCloudLogin">登录 Shotpad</button>
                     </template>
                 </p>
                 <p v-if="debtLine" class="rc-debt" role="alert">{{ debtLine }}</p>
@@ -797,10 +797,10 @@ onBeforeUnmount(() => {
                     <div class="rc-contact">
                         <div class="rc-cleft">
                             <span class="rc-clbl">联系支持</span>
-                            <span class="rc-cmail">support@novai.site</span>
+                            <span class="rc-cmail">support@shotpad.cn</span>
                         </div>
                         <div class="rc-cright">
-                            <button type="button" class="rc-copy-btn" @click="copyText('support@novai.site', '已复制邮箱')">
+                            <button type="button" class="rc-copy-btn" @click="copyText('support@shotpad.cn', '已复制邮箱')">
                                 <NvIcon name="copy" /><span>复制</span>
                             </button>
                             <button type="button" class="rc-note-link" @click="onRefundClick">退款政策</button>
@@ -823,7 +823,7 @@ onBeforeUnmount(() => {
                 <div v-if="helpShown" class="rc-flow-help">
                     <span>订单号 <b class="mono">{{ activeOrder.orderId || '—' }}</b></span>
                     <button v-if="activeOrder.orderId" type="button" class="rc-inline-link" @click="copyText(activeOrder.orderId, '已复制订单号')">复制</button>
-                    <p>付款后 5 分钟仍未到账，把订单号发到 support@novai.site</p>
+                    <p>付款后 5 分钟仍未到账，把订单号发到 support@shotpad.cn</p>
                     <p class="rc-flow-tip">支付宝被拒：付海外商户时会从绑定的银行卡扣款，部分银行卡不支持境外交易。在支付宝付款页换一张支持境外交易的银行卡或信用卡再付即可，已失败的那次不会扣钱。</p>
                 </div>
                 <button type="button" class="rc-flow-back" @click="exitFlow">返回档位</button>

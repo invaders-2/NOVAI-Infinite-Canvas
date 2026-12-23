@@ -1,4 +1,4 @@
-/* NOVAI 画布权限弹窗（M3）
+/* Shotpad 画布权限弹窗（M3）
  *
  * 由 canvas-list.html 的「…」菜单调用：window.NOVAI_CANVAS_PERMS.open(canvas)
  * 数据接口：GET/POST /api/canvases/{id}/permissions|members

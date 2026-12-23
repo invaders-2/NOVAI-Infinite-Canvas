@@ -51,7 +51,7 @@ from server.community import packager
 from server.routes import canvas_share as lan_share
 
 router = APIRouter(prefix="/api/cloud", dependencies=[Depends(require_host_owner)])
-MSG_LOGIN_REQUIRED = "请先登录 NOVAI 账号"
+MSG_LOGIN_REQUIRED = "请先登录 Shotpad 账号"
 SHARE_SCHEMA = "novai-cloud-share/1"
 TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_PACKAGE_BYTES = 1024 * 1024 * 1024
@@ -103,7 +103,7 @@ def _fail(error: CloudError) -> JSONResponse:
     return JSONResponse(status_code=error.status_code, content=error.payload())
 
 
-MSG_FRIENDS_ONLY = "这是「仅好友」分享：在分享者的电脑上无法确认好友身份，请在你自己的 NOVAI 里登录后打开"
+MSG_FRIENDS_ONLY = "这是「仅好友」分享：在分享者的电脑上无法确认好友身份，请在你自己的 Shotpad 里登录后打开"
 
 
 def _require_share_permission(permission: Any) -> None:

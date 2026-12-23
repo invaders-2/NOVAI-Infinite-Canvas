@@ -43,7 +43,7 @@ const blocked = computed(() => {
 const blockedText = computed(() => {
     const value = info.value;
     if (!value) return '';
-    return value.blockedDetail || value.blockedCode || '当前账号暂不能申请注销，请联系 NOVAI 支持';
+    return value.blockedDetail || value.blockedCode || '当前账号暂不能申请注销，请联系 Shotpad 支持';
 });
 const pending = computed(() => !!(info.value && info.value.status === 'pending'));
 const forfeitText = computed(() => deletionForfeitText(info.value ? info.value.totalBalance : 0));

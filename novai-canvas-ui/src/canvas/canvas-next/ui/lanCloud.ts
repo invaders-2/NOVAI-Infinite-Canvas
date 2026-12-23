@@ -1,5 +1,5 @@
 /**
- * 画布内好友聊天的云端数据层（登录 NOVAI 云账号时用）。
+ * 画布内好友聊天的云端数据层（登录 Shotpad 云账号时用）。
  * 全部走本机代理 /api/cloud/friends/*；未登录时 LanChat 继续用 /api/lan/*。
  *
  * 与局域网版的字段对齐：
@@ -56,8 +56,8 @@ if (typeof window !== "undefined") {
 
 function cloudError(status: number, detail?: string): string {
   const text = String(detail || "").trim();
-  if (status === 0) return "连不上本机的 NOVAI 服务，确认后端还在运行。";
-  if (status === 401) return text || "登录已过期，请重新登录 NOVAI 账号。";
+  if (status === 0) return "连不上本机的 Shotpad 服务，确认后端还在运行。";
+  if (status === 401) return text || "登录已过期，请重新登录 Shotpad 账号。";
   if (text) return text;
   if (status === 403) return "你们还不是好友，先加好友再聊天。";
   if (status === 404) return "好友不存在，可能已经被删除。";
@@ -118,7 +118,7 @@ export async function refreshCloudSession(force = false): Promise<CloudSession> 
     ]);
     const profileData = profile.ok && profile.data?.profile ? profile.data.profile : {};
     const friendCode = code.ok ? text(code.data?.friend_code) : "";
-    const nickname = text(profileData.nickname) || text(meResult.data?.email) || "NOVAI 用户";
+    const nickname = text(profileData.nickname) || text(meResult.data?.email) || "Shotpad 用户";
     const avatar = text(profileData.avatar);
     session = {
       loggedIn: true,
@@ -147,7 +147,7 @@ export function normalizeCloudFriend(raw: any): LanFriend {
   return {
     id,
     code: text(raw?.friend_code ?? raw?.code),
-    nickname: text(raw?.nickname) || "NOVAI 用户",
+    nickname: text(raw?.nickname) || "Shotpad 用户",
     avatar: text(raw?.avatar),
     base_url: "",
     online: !!raw?.online,
@@ -160,7 +160,7 @@ export function normalizeCloudFriend(raw: any): LanFriend {
 function normalizePeer(raw: any): LanFriendRequestPeer {
   return {
     id: text(raw?.id ?? raw?.user_id),
-    nickname: text(raw?.nickname) || "NOVAI 用户",
+    nickname: text(raw?.nickname) || "Shotpad 用户",
     avatar: text(raw?.avatar),
     base_url: "",
     code: text(raw?.friend_code ?? raw?.code),

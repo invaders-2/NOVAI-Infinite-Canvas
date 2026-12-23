@@ -146,7 +146,7 @@ def _register_main_roots() -> None:
 
 
 def _modules() -> Dict[str, Any]:
-    """延迟加载轻量模块：numpy/scipy/Pillow 缺失时不影响 NOVAI 主服务启动。
+    """延迟加载轻量模块：numpy/scipy/Pillow 缺失时不影响 Shotpad 主服务启动。
 
     本地实现（抠图/OCR/补全）只在 engine.run 里按 SPLIT_ENGINE=local 才 import。"""
     from server.split_engine import cloud, config, engine, errors, export, image_io, jobs, providers, store
@@ -882,7 +882,7 @@ def _own_key_body(modules: Dict[str, Any]) -> Dict[str, Any]:
         "splitModel": str(stored.get("split_model") or config.own_key_split_model("")),
         "updatedAt": int(stored.get("updated_at") or 0),
         "reason": "" if available else str(own.get("reason")
-                                          or "拆分图层需要 NOVAI 积分，或一把能调该模型的生成服务 Key"),
+                                          or "拆分图层需要 Shotpad 积分，或一把能调该模型的生成服务 Key"),
     }
 
 
@@ -1008,7 +1008,7 @@ def _do_erase(modules: Dict[str, Any], payload: EraseRequest, request_base: str)
     model = config.split_image_model()
     mode = _erase_mode(modules, payload.mode or "")
     if mode == "credits" and not cloud.credits_ready():
-        raise split_error("CLOUD_NOT_LOGGED_IN", "积分模式需要先登录 NOVAI 账号", 401)
+        raise split_error("CLOUD_NOT_LOGGED_IN", "积分模式需要先登录 Shotpad 账号", 401)
     if mode == "own_key":
         own = modules["providers"].find_own_key(model)
         if not own.get("available"):
@@ -1083,7 +1083,7 @@ def erase_quote(mode: str = "", resolution: str = ""):
     if wanted == "credits":
         if not modules["cloud"].credits_ready():
             return {"ok": True, "available": False, "mode": "credits", "credits": None,
-                    "reason": "积分模式需要先登录 NOVAI 账号"}
+                    "reason": "积分模式需要先登录 Shotpad 账号"}
         return {"ok": True, "available": True, "mode": "credits",
                 "credits": modules["cloud"].quote_image_edit(model, res), "reason": ""}
     own = modules["providers"].find_own_key(model)

@@ -4,7 +4,7 @@
   "updates": [
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 1,
       "released_at": "2026-11-06",
       "summary": "新增 5 个模型（图像 4 / 视频 1）；音频侧 TTS(gpt-4o-mini-tts)、转写(whisper-1) 与 Lyria 3.5 需要专用接口/必填 version，暂不加入自动更新（REPORT A.4 保留记录）。同时新增模型目录 Schema 接口与 Idempotency-Key 支持；/v1/chat/completions 省略 stream 默认流式，/v1/messages 与 /v1/responses 响应不包 {code,data}。",
@@ -57,7 +57,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 2,
       "released_at": "2026-11-06",
       "summary": "模型参数更新（v2）：gpt-image-2.6 ext/flare/sunburst、gpt-image-2.5 flare/sunburst、muse-image-ext、muse-video-ext、seedance-2.5、minimax-h3-context-ir、midjourney 的比例/分辨率/质量/张数/时长/参考上限参数覆盖（midjourney 张数按「一次提交最多 4 张候选、取几张入画布」的 n_max 口径，速度三档）。应用后编辑器立即使用新参数，内置能力表不再需要改代码才生效。",
@@ -540,7 +540,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 3,
       "released_at": "2026-11-11",
       "summary": "新增 Seedream 5.5 图像模型（seedream-5-5）：1K/1.5K/2K 三档、auto + 10 个比例、n 只能 1、最多 10 张参考图（公网 URL 或 base64）、输出 png/jpeg；透明背景已支持（必须 PNG，生成时自动改格式），图层拆分（含 OCR）与精确像素尺寸编辑器暂无入口，只在本次更新包留档。",
@@ -635,7 +635,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 4,
       "released_at": "2026-11-13",
       "summary": "新增 10 个模型（图像 2 / 视频 8）：apimart-zoe、kling-v4、kling-v4-flash、gemini-omni-1.2-flash(-ext)、veo3.1-fast/quality/lite、minimax-h3-image(+highspeed)。协议侧新增统一视频入口 POST /v1/videos/generations 的 omni_reference_task_type（参考/编辑/延长路由）、首帧方式禁发画幅字段、nsfw_check（默认关）、模型参数契约接口。编辑器同步：这些模型的比例、分辨率、时长、张数、参考上限按文档写入能力表。",
@@ -784,7 +784,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 5,
       "released_at": "2026-11-18",
       "summary": "文档 2026-11-18 版增量：新增 13 个模型 ID（视频 1：seedance-2-5-flash；文本 12：gpt-6 系列 / gpt-5.4-5.6 / claude-opus-5）；协议侧新增 webhook HMAC 签名、上传保留期与超量计费、账户余额/用量/消费记录与定价接口、三种上下文缓存、Seedance 2.5 草稿模式、Midjourney 图生视频、Seedance 虚拟人资产；能力表补 seedance-2.5 的 4k、wan3.0 的 -1/21:9、gpt-image-2.6 的 svg.reasoning.effort 档位。",
@@ -940,7 +940,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 6,
       "released_at": "2026-11-25",
       "summary": "文档 2026-11-25 版增量：新增 4 个图像模型（kling-v4-image / kling-v4-long-image / mai-image-2.7 / mai-image-2.7-flash）；记录 apimart-zoe 文档声明参考上限 30/10/10 但能力表仍按上传队列 9/3/3（不放开）；veo3.1 ext 档按分辨率分档报价；协议侧补 webhook 密钥口径、任务查询 language、用量与请求日志参数、定价接口契约、上传配额响应头、Suno wav 端点弃用。价目新增 4 个模型并更新 veo3.1-quality-ext / -lite-ext 的三档价。",
@@ -1060,7 +1060,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 7,
       "released_at": "2026-11-25",
       "summary": "文档 2026-11-25 版增量（第二轮）：Seedance 2.5 草稿模式两段式落地（draft / draft_task_id，cap 字段 draft / draft_resolution=480p / draft_final_resolutions=[1080p,4k] / draft_expires_days=3）；上传固定 retention_days=3 并保留响应 bytes/retention_days/expires_at；seedance-2.5 参考上限按实际上传队列对齐 9/3/3（文档声明 30/10/10，未放开）；7 个「仅定价页 + 定价接口」证据的 chat 模型进内置清单（include_builtin=1 可见）；Midjourney 图生视频（i2v）落地为虚拟视频模型 midjourney-video：端点 POST /v1/midjourney/generations/video、只有图生视频（固定 FAST、约 5 秒、无文生视频），image_urls 或 task_id+index 二选一，motion/video_type/mj_batch/尾帧 end_url 按文档下发，end_url 自动升级 start_end_*，按 midjourney@video / @video-720p × batch_size 计费。；音频分类修正（2026-11-26）：上游 /v1/models?expand=category 实测 audio 共 5 个，补 gpt-audio-mini（tiered_token，音频对话走 /v1/chat/completions）；Lyria 3.5 是 flowmusic 的 version 取值，不是独立模型 ID。",
@@ -1181,7 +1181,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 8,
       "released_at": "2026-11-26",
       "summary": "文档 2026-11-26 增量：新增视频模型 magi-2（Sand AI，固定 1080p / 4–30 整秒 / 默认带声 / 参考上限按提交队列 9-3-3）。协议侧首次给 nsfw_check 落语义（默认 false，显式开才发）；omni_reference_task_type 取值域收窄到 auto|reference（edit/extend 直接 400）；图生视频不含 21:9、auto/省略跟随首帧；参考上限仍按我方通用分支 9/3/3 记（文档 10/5/5，U23 样本 +1）。196 个共有文档页正文 0 变化。",
@@ -1335,7 +1335,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 9,
       "released_at": "2026-11-27",
       "summary": "纠正历史覆盖：seedance-2.5 恢复 4k 与 30/10/10；apimart-zoe 参考上限 30/10/10（文档 L46346 / L46822–L46824 / L36104 等）。2026-11-27 起参考上限改为按能力表声明下发，本版本把 v2/v7 钉死的旧值改回，draft 四字段沿用 v7。",
@@ -1391,7 +1391,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 10,
       "released_at": "2026-11-27",
       "summary": "纠正 magi-2 参考上限：文档 L40786/L40796–L40806 为图 10/视频 5/音频 5，v8 曾按上传队列写 9/3/3，现已改为按能力表声明下发；另补回 midjourney 图片模型 mj.video（v2 覆盖整块替换 mj 时丢失，versions/speeds/hd 与代码表同值）；2026-12 文档对齐再补 Niji 8（version 写 niji 8）与 draft / qualities / raw_versions 契约。",
@@ -1538,7 +1538,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 11,
       "released_at": "2026-12-09",
       "summary": "新增图像模型 gemini-nano-banana-3（Nano Banana 3）：1K/2K/4K/8K 四档、14 种宽高比、image_urls 最多 14 张、n 1–4（8K 时只能 1 张），支持原生透明背景与接口原生 layer_decomposition（一次出「1 张不透明背景 + 多张透明前景」，同画布对齐）。",
@@ -1619,7 +1619,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 12,
       "released_at": "2026-12-15",
       "summary": "文档 2026-12-15 版增量：新增图像 nano-banana-3-ext（Nano Banana 3 Ext）与视频 happywan / happywan-prime、kling-v4.5-preview、pixverse-v7；Seedream 5.5 补上精确像素 4K（size=3840x2160 这类并省略 resolution，resolution=4K 会被上游 400）。另记录：音乐模型改为 ai-music（suno 仍是别名）并新增 v6.1/v6.1-wild 版本；新音频模型 seed-audio-1.5 走独立接口暂未接入；veo3.1-lite-ext 兼容别名；veo3.1 新增 enable_gif。",
@@ -2064,7 +2064,7 @@
     },
     {
       "provider_id": "apimart",
-      "name": "NOVAI",
+      "name": "Shotpad",
       "version": 13,
       "released_at": "2026-12-19",
       "summary": "文档 2026-12-19 版增量：新增视频 Seedance 2.6（720p/1080p/4K，4–30 秒或 -1，图30/视频10/音频10，omni_reference_task_type，无 draft）；HappyWan Prime 补 4K 与 dynamic_range=hdr（4K HDR）；Muse Image/Video 2.0 Ext 换新正式 ID（muse-image-2-ext / muse-video-2-ext，旧 ID 同参数兼容）。FlowMusic Lyria 4 子接口、PixVerse V7 纯音频 Fusion、Muse 多模态附件等只留档。",

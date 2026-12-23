@@ -1,4 +1,4 @@
-// NOVAI Desktop — Electron 主进程
+// Shotpad Desktop — Electron 主进程
 // 职责：
 //  1. 拉起 FastAPI 后端（python main.py 或 bundled 二进制）并等待端口就绪
 //  2. 创建窗口加载本地页面（无边框 + 系统托盘，对齐现有 pywebview 桌面版体验）
@@ -59,6 +59,29 @@ if (process.env.NOVAI_MAIN_LIB_ONLY === '1') {
   return;
 }
 
+// ---------- 老用户 userData 兼容（必须在 app.whenReady() 之前） ----------
+// productName 从 NOVAI 改成 Shotpad 后，Electron 默认 userData 会从 …/NOVAI 变成 …/Shotpad；
+// 旧目录有数据、新目录没初始化时继续用旧目录：cookies / localStorage 登录态、窗口状态、更新状态都自动继承。
+// 独立更新 helper 自己管理 userData，不走这一步。
+(function adoptLegacyUserDataDir() {
+  try {
+    if (process.argv.indexOf('--novai-helper') >= 0) return;
+    const compat = require('./user-data-compat');
+    const appDataDir = app.getPath('appData');
+    const plan = compat.planUserDataDir({
+      appDataDir: appDataDir,
+      currentDir: app.getPath('userData'),
+      legacyDir: path.join(appDataDir, 'NOVAI'),
+    });
+    if (plan.action === 'inherit-legacy') {
+      app.setPath('userData', plan.dir);
+      console.log('[boot] 沿用老 NOVAI 用户数据目录: ' + plan.dir);
+    }
+  } catch (err) {
+    console.log('[boot] userData 兼容检查失败（继续启动）: ' + ((err && err.message) || err));
+  }
+})();
+
 /** 版本文件路径（拿不到 userData 时返回空串，调用方直接跳过） */
 function httpCacheVersionFile() {
   try { return path.join(app.getPath('userData'), HTTP_CACHE_VERSION_FILE); } catch (_) { return ''; }
@@ -97,7 +120,7 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 
 // 后端端口：与正式版一致使用 3000（数据目录也相同，Electron 版就是正式版的桌面壳）。
-// 若 3000 上已有 NOVAI 后端在跑（正式版/网页版），直接复用而不重复启动；
+// 若 3000 上已有 Shotpad 后端在跑（正式版/网页版），直接复用而不重复启动；
 // 若被无关程序占用，resolvePort 自动顺延到 3001+。
 const DEFAULT_PORT = 3000;
 let backendProc = null;
@@ -196,8 +219,8 @@ function resolveBackendBinary() {
   if (app.isPackaged) {
     // 只检查 Resources/backend 下的 bundled 后端二进制。
     // 绝不能查 path.dirname(process.execPath)：那是 Electron 主程序自身所在目录，
-    // 里面有一个叫 NOVAI 的可执行文件（就是本 app），误查会导致“把自己当后端 spawn 自己”。
-    const binNames = process.platform === 'win32' ? ['NOVAI.exe', 'NOAI.exe'] : ['NOVAI', 'NOVAI.app'];
+    // 里面有一个叫 Shotpad 的可执行文件（就是本 app），误查会导致“把自己当后端 spawn 自己”。
+    const binNames = process.platform === 'win32' ? ['Shotpad.exe', 'NOVAI.exe', 'NOAI.exe'] : ['Shotpad', 'NOVAI', 'Shotpad.app', 'NOVAI.app'];
     const base = process.resourcesPath ? path.join(process.resourcesPath, 'backend') : null;
     if (!base) return null;
     for (const name of binNames) {
@@ -358,7 +381,7 @@ function installDirReadonly(dir) {
   return !dirWritable(dir);
 }
 
-// 用户目录里是否已经有 NOVAI 数据。信号宁宽勿窄：认成老用户最多继续用旧位置；
+// 用户目录里是否已经有 Shotpad 数据。信号宁宽勿窄：认成老用户最多继续用旧位置；
 // 认成新用户却把账号库/画布/素材切到安装目录，老用户看到的就是「数据全没了」。
 function userRootHasData(root) {
   if (!root) return false;
@@ -492,8 +515,8 @@ async function resolvePort(preferred) {
   return preferred;
 }
 
-// 判断指定端口上跑的是不是 NOVAI 后端（而非碰巧占端口的无关程序）。
-// 依据：/static/update-notes.json 是 NOVAI 特有的接口，返回含 version 字段的 JSON。
+// 判断指定端口上跑的是不是 Shotpad 后端（而非碰巧占端口的无关程序）。
+// 依据：/static/update-notes.json 是 Shotpad 特有的接口，返回含 version 字段的 JSON。
 function looksLikeNovaiBackend(port) {
   return new Promise((resolve) => {
     const req = http.get({ host: '127.0.0.1', port, path: '/static/update-notes.json', timeout: 1500 }, (res) => {
@@ -617,7 +640,7 @@ function startBackend(port) {
         : path.dirname(mainPy || ''),
       PYTHONUTF8: "1",
       PYTHONIOENCODING: "utf-8",
-      // 后端自带看门狗：壳一消失（强杀/崩溃/kill 漏掉）就自杀，Windows 上不会再留 NOVAI.exe。
+      // 后端自带看门狗：壳一消失（强杀/崩溃/kill 漏掉）就自杀，Windows 上不会再留 Shotpad.exe。
       NOVAI_PARENT_PID: String(process.pid),
     });
     // Win/Linux 安装根目录传给后端：新装且安装目录可写时数据根就是安装目录（程序装在哪，
@@ -720,7 +743,7 @@ function startBackend(port) {
         clog('boot', 'bundled 后端进程退出，code = ' + code + ', signal = ' + signal);
         if (backendStopExpected || isQuitting) return;
         if (app.isPackaged && code !== 0 && code !== null) {
-          dialog.showErrorBox("NOVAI 后端异常退出", "后端进程已退出（code " + code + "）。日志：" + (logFile || "") + (backendLog.length ? String.fromCharCode(10) + backendLog.slice(-12).join(String.fromCharCode(10)) : ""));
+          dialog.showErrorBox("Shotpad 后端异常退出", "后端进程已退出（code " + code + "）。日志：" + (logFile || "") + (backendLog.length ? String.fromCharCode(10) + backendLog.slice(-12).join(String.fromCharCode(10)) : ""));
         }
       });
       clog('boot', '启动 bundled 后端: ' + binary + ' port ' + port + ' dataDir ' + backendEnv.NOVAI_DATA_DIR);
@@ -750,7 +773,7 @@ function startBackend(port) {
         + (selected.bundled ? '（随包 Python 与加密后端版本不一致，属于安装包构建错误）' : '')
         + '。请安装 Python ' + requiredPython + ' 并 pip install -r requirements.txt，或用匹配的 Python 重新打包。';
       clog('boot', detail);
-      if (app.isPackaged) dialog.showErrorBox('NOVAI 后端无法启动', detail);
+      if (app.isPackaged) dialog.showErrorBox('Shotpad 后端无法启动', detail);
       return reject(new Error(detail));
     }
     if (encryptedBackend) backendEnv.NOVAI_BACKEND_ENCRYPTED = '1';
@@ -770,7 +793,7 @@ function startBackend(port) {
       clog('boot', '后端进程退出，code = ' + code + ', signal = ' + signal);
       if (backendStopExpected || isQuitting) return;
       if (app.isPackaged && code !== 0 && code !== null) {
-        dialog.showErrorBox('NOVAI 后端异常退出', 'Python 后端未能启动，请确认已安装 Python 3.10+ 及依赖。');
+        dialog.showErrorBox('Shotpad 后端异常退出', 'Python 后端未能启动，请确认已安装 Python 3.10+ 及依赖。');
       }
     });
     clog('boot', '启动 Python 后端: ' + pythonCmd + ' ' + mainPy + ' port ' + port + ' cwd ' + cwd + ' dataDir ' + backendEnv.NOVAI_DATA_DIR);
@@ -787,7 +810,7 @@ function killProcessTree(pid) {
   try {
     if (process.platform === 'win32') {
       // 必须同步：退出钩子里异步 spawn 的 taskkill 有可能在壳退出之后才轮到它，
-      // 一旦失败（权限/时序）就再没人收拾，任务管理器里就会一直挂着 NOVAI.exe。
+      // 一旦失败（权限/时序）就再没人收拾，任务管理器里就会一直挂着 Shotpad.exe。
       const result = spawnSync('taskkill', ['/F', '/T', '/PID', String(target)], { windowsHide: true, timeout: 8000 });
       if (result.error) clog('boot', 'taskkill ' + target + ' 失败: ' + (result.error.message || result.error));
       return !result.error;
@@ -899,7 +922,7 @@ function freeBackendPort(timeoutMs, portOverride) {
   });
 }
 
-// 安装新版前必须先让后端彻底退出，否则 Windows 安装程序覆盖 NOVAI.exe 会被占用中的文件挡住。
+// 安装新版前必须先让后端彻底退出，否则 Windows 安装程序覆盖 Shotpad.exe 会被占用中的文件挡住。
 function stopBackendForUpdate(timeoutMs) {
   const limit = timeoutMs || 15000;
   const stopOwnedProc = new Promise((resolve) => {
@@ -935,7 +958,7 @@ function stopBackendForUpdate(timeoutMs) {
 
 // 上一次运行被强杀 / 崩溃 / 更新异常时，自己 spawn 的后端可能还活着并占着端口。
 // 不清掉它，这一轮就会「复用」它：它不归本次进程所有，退出时也不杀，于是永远关不干净。
-// 只处理 pid 文件记着、且确实是该端口上的 NOVAI 后端 —— 用户自己起的服务（没有 pid 记录）一律不动。
+// 只处理 pid 文件记着、且确实是该端口上的 Shotpad 后端 —— 用户自己起的服务（没有 pid 记录）一律不动。
 function cleanupStaleBackend() {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') return resolve(false);
@@ -951,7 +974,7 @@ function cleanupStaleBackend() {
       }
       return looksLikeNovaiBackend(record.port).then((isNovai) => {
         if (!isNovai) {
-          clog('boot', '端口 ' + record.port + ' 上的服务不是 NOVAI 后端，保留不动');
+          clog('boot', '端口 ' + record.port + ' 上的服务不是 Shotpad 后端，保留不动');
           return resolve(false);
         }
         execFile('netstat', ['-ano'], { timeout: 5000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
@@ -1020,12 +1043,12 @@ function createTray() {
   }
   try {
     tray = new Tray(image);
-    tray.setToolTip('NOVAI — 无限画布');
+    tray.setToolTip('Shotpad — 无限画布');
     const menu = Menu.buildFromTemplate([
       { label: '显示主界面', click: () => { showMainWindow(); } },
       { type: 'separator' },
       {
-        label: '退出 NOVAI',
+        label: '退出 Shotpad',
         click: () => {
           isQuitting = true;
           app.quit();
@@ -3173,12 +3196,12 @@ function splitDownloadName(name) {
   return { base: match[1], ext: match[2] };
 }
 
-function sanitizeDownloadFilename(name, fallback = 'NOVAI-download') {
+function sanitizeDownloadFilename(name, fallback = 'Shotpad-download') {
   const scrub = (value) => String(value === undefined || value === null ? '' : value)
     .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
     .replace(/[. ]+$/, '');
   let text = scrub(name);
-  if (!text) text = scrub(fallback) || 'NOVAI-download';
+  if (!text) text = scrub(fallback) || 'Shotpad-download';
   let { base, ext } = splitDownloadName(text);
   // Windows 保留设备名忽略大小写与后缀（CON.mp4 / nul.png 都打不开）：命中就在主名前加下划线
   const deviceStem = base.split('.')[0].replace(/\s/g, '').toUpperCase();
@@ -3187,7 +3210,7 @@ function sanitizeDownloadFilename(name, fallback = 'NOVAI-download') {
   if (base.length > DOWNLOAD_MAX_BASENAME) {
     base = base.slice(0, DOWNLOAD_MAX_BASENAME).replace(/[. ]+$/, '');
   }
-  if (!base) base = 'NOVAI-download';
+  if (!base) base = 'Shotpad-download';
   return base + ext;
 }
 
@@ -3307,7 +3330,7 @@ function installDownloadHandler() {
   if (downloadHandlerInstalled) return;
   downloadHandlerInstalled = true;
   session.defaultSession.on('will-download', (event, item, webContents) => {
-    const safeName = sanitizeDownloadFilename(item.getFilename() || 'NOVAI-download');
+    const safeName = sanitizeDownloadFilename(item.getFilename() || 'Shotpad-download');
     // 每次下载都交给系统「另存为」：路径、覆盖确认、取消都由 macOS / Windows 原生面板决定，
     // 绝不静默写系统下载目录（2.0.27 就是静默落盘把系统另存为压掉了）。
     const defaultPath = buildSaveDialogDefaultPath(readLastDownloadDir(), safeName, safeDownloadsDir(), isDirWritable);
@@ -3735,7 +3758,7 @@ function notifyUpdateDownloaded(version) {
   const body = label + ' 已下载完成，退出应用后会自动安装；回到窗口点「立即重启」可以马上装。';
   try {
     if (Notification && typeof Notification.isSupported === 'function' && Notification.isSupported()) {
-      const notice = new Notification({ title: 'NOVAI 更新已就绪', body: body });
+      const notice = new Notification({ title: 'Shotpad 更新已就绪', body: body });
       notice.on('click', () => { showMainWindow(); });
       notice.show();
       clog('updater', '窗口不可见，已发送系统通知提示下载完成');
@@ -3746,7 +3769,7 @@ function notifyUpdateDownloaded(version) {
   }
   try {
     if (tray && process.platform === 'win32' && typeof tray.displayBalloon === 'function') {
-      tray.displayBalloon({ title: 'NOVAI 更新已就绪', content: body });
+      tray.displayBalloon({ title: 'Shotpad 更新已就绪', content: body });
     }
   } catch (_) {}
 }
@@ -4503,7 +4526,7 @@ function revealMainWindow() {
 // 更新镜像：魔搭国内下载快，先走魔搭，失败再回自建网关，最后 GitHub。
 // 产物由发布流程同步到魔搭 electron-release/ 与服务器 <DATA_DIR>/updates/。
 const MODELSCOPE_MIRROR_URL = 'https://modelscope.cn/models/bllack/NOVAI-releases/resolve/master/electron-release';
-const GATEWAY_MIRROR_URL = 'https://api.novai.site/updates';
+const GATEWAY_MIRROR_URL = 'https://api.shotpad.cn/updates';
 const UPDATE_MIRROR_OVERRIDE = process.env.NOVAI_UPDATE_MIRROR || '';
 const UPDATE_GITHUB_FEED = { provider: 'github', owner: 'invaders-2', repo: 'NOVAI-Infinite-Canvas' };
 
@@ -4832,7 +4855,7 @@ async function prepareMacZip(opts) {
   const zipUrl = String(options.zipUrl || '');
   const updatesDir = macUpdatesDir();
   fs.mkdirSync(updatesDir, { recursive: true });
-  const fileName = path.basename(new URL(zipUrl).pathname) || ('NOVAI-' + version + '-arm64-mac.zip');
+  const fileName = path.basename(new URL(zipUrl).pathname) || ('Shotpad-' + version + '-arm64-mac.zip');
   const zipPath = path.join(updatesDir, fileName);
   const expectedSha = String(options.sha512 || '');
   const expectedSize = Number(options.size) || 0;
@@ -5641,7 +5664,7 @@ function createWindow(url) {
   clog('win', '主窗口尺寸 ' + bounds.width + 'x' + bounds.height + ' @(' + bounds.x + ',' + bounds.y + ') min ' + bounds.minWidth + 'x' + bounds.minHeight + ' workArea=' + JSON.stringify(workArea));
   mainWindow = new BrowserWindow({
     ...bounds,
-    title: 'NOVAI — 无限画布',
+    title: 'Shotpad — 无限画布',
     backgroundColor: readWindowBg(),
     autoHideMenuBar: true,
     ...chrome,
@@ -5786,7 +5809,7 @@ if (process.platform === 'win32') {
 }
 
 // 独立更新窗口（helper）模式：便携运行时副本（或开发态 `electron . --novai-helper`）带着这个开关进来。
-// 必须在拿单实例锁之前分流：helper 要开自己的小窗口，既不能抢主应用的单实例锁，也不能把整个 NOVAI 再起一遍。
+// 必须在拿单实例锁之前分流：helper 要开自己的小窗口，既不能抢主应用的单实例锁，也不能把整个 Shotpad 再起一遍。
 const RUN_AS_UPDATE_HELPER = process.argv.indexOf('--novai-helper') >= 0;
 const gotLock = RUN_AS_UPDATE_HELPER ? true : app.requestSingleInstanceLock();
 if (RUN_AS_UPDATE_HELPER) {
@@ -5813,14 +5836,17 @@ if (RUN_AS_UPDATE_HELPER) {
     // 放在 dataDir 之后：whenReady 第一句保持 resolveDataDir（tests/test_window_bounds.js 的既有断言），
     // 且协议注册/首启参数解析本来就不依赖 dataDir。
     if (app.isPackaged) {
-      try {
-        const ok = app.setAsDefaultProtocolClient('novai');
-        clog('deeplink', '注册 novai:// 协议: ' + (ok ? '成功' : '系统未接受（可能未签名/被其它包占用）'));
-      } catch (err) {
-        clog('deeplink', '注册 novai:// 协议失败: ' + ((err && err.message) || err));
+      // 新协议 shotpad:// 与老协议 novai:// 都注册：老用户已收到的分享 / 协作链接继续能打开
+      for (const scheme of deepLink.PROTOCOLS) {
+        try {
+          const ok = app.setAsDefaultProtocolClient(scheme);
+          clog('deeplink', '注册 ' + scheme + ':// 协议: ' + (ok ? '成功' : '系统未接受（可能未签名/被其它包占用）'));
+        } catch (err) {
+          clog('deeplink', '注册 ' + scheme + ':// 协议失败: ' + ((err && err.message) || err));
+        }
       }
     } else {
-      clog('deeplink', '开发态不注册系统协议；可用 electron . novai://share/<token> 或 second-instance 测试');
+      clog('deeplink', '开发态不注册系统协议；可用 electron . shotpad://share/<token> 或 novai://share/<token> 或 second-instance 测试');
     }
     // 首启参数（Windows/Linux 双击链接或命令行启动）
     try {
@@ -5859,7 +5885,7 @@ if (RUN_AS_UPDATE_HELPER) {
     const requested = Number(process.env.NOVAI_PORT) || DEFAULT_PORT;
     // 云端模式：NOVAI_URL 或 <userData>/novai-cloud.json 指向合法 http(s) 地址时，
     // 桌面端只做窗口壳，不再拉起/探测本地后端（NOVAI_LOCAL_BACKEND=1 可强制回本地）。
-    // 两个都查：NOVAI 数据目录（用户能点「打开数据目录」看到）优先，其次 Electron 的 userData。
+    // 两个都查：Shotpad 数据目录（用户能点「打开数据目录」看到）优先，其次 Electron 的 userData。
     const configDirs = [dataDir];
     try {
       const electronDataDir = app.getPath('userData');
@@ -5883,7 +5909,7 @@ if (RUN_AS_UPDATE_HELPER) {
     // 先收拾上一次运行留下的、属于自己的后端，避免这一轮「复用」一个没人管的残留进程。
     await cleanupStaleBackend();
 
-    // 端口 3000 上若已有 NOVAI 后端（正式版/网页版正在运行）则直接复用——
+    // 端口 3000 上若已有 Shotpad 后端（正式版/网页版正在运行）则直接复用——
     // 数据目录相同，再起一个后端写同一数据目录会互相踩踏。
     let port = requested;
     let reuseExisting = false;
@@ -5897,7 +5923,7 @@ if (RUN_AS_UPDATE_HELPER) {
       clog('boot', '数据目录: ' + dataDir);
       if (reuseExisting) {
         backendPort = port;
-        clog('boot', '端口 ' + port + ' 已有 NOVAI 后端运行，直接复用（不重复启动）');
+        clog('boot', '端口 ' + port + ' 已有 Shotpad 后端运行，直接复用（不重复启动）');
         setSplashStage('准备界面', 60);
         createWindow(baseUrl);
         setupAutoUpdate();
@@ -5924,7 +5950,7 @@ if (RUN_AS_UPDATE_HELPER) {
         ? ("这是安装包内置的后端，不需要安装 Python。完整日志：" + (logFile || "见 %APPDATA%\\novai-electron.log"))
         : "请确认已安装 Python 3.10+ 并已安装依赖。";
       const _tail = backendLog.slice(-12).join(String.fromCharCode(10));
-      dialog.showErrorBox("NOVAI 启动失败",
+      dialog.showErrorBox("Shotpad 启动失败",
         "无法启动后端服务：" + String.fromCharCode(10) + String.fromCharCode(10) + err.message +
         String.fromCharCode(10) + String.fromCharCode(10) + _hint +
         (_tail ? String.fromCharCode(10) + String.fromCharCode(10) + "--- 后端日志（末尾） ---" + String.fromCharCode(10) + _tail : ""));
@@ -5951,7 +5977,7 @@ if (RUN_AS_UPDATE_HELPER) {
   });
 
   // 兜底：before-quit 之后如果还有窗口没关（异步 destroy 卡住），Electron 仍会走 will-quit。
-  // 这里再确认一次后端已经死透，避免「托盘退出后还挂着 NOVAI.exe」。
+  // 这里再确认一次后端已经死透，避免「托盘退出后还挂着 Shotpad.exe」。
   app.on('will-quit', () => {
     isQuitting = true;
     if (backendProc && !backendProc.killed && !backendStopped) {

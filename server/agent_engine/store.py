@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """引擎侧持久化：Codex thread 映射 + 运行记录。
 
-- 一个话题一个 thread：NOVAI 线程（thread_id，空 = 画布默认会话）→ Codex thread id。
+- 一个话题一个 thread：Shotpad 线程（thread_id，空 = 画布默认会话）→ Codex thread id。
   下次同一话题再跑时用它 thread/resume，重开画布也能接上。
 - 运行记录：run_id / 画布 / 线程 / codex thread / 模型 / 状态，只留最近 200 条；
   它同时是 /interrupt 与 /approval 排查「这个 run 当时用哪个 thread」的依据。

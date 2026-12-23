@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""NOVAI 只读 CLI：查服务状态、画布、节点与命令表，不改任何数据。
+"""Shotpad 只读 CLI：查服务状态、画布、节点与命令表，不改任何数据。
 
 只走 HTTP API，不直接读写 data/ 下的 JSON：直接改盘会绕开画布锁、版本快照/撤销和生成预算闸门。
 零第三方依赖；语法保持 Python 3.9（注解只用 Optional/Dict/List）。
@@ -92,7 +92,7 @@ def read_version(root: Optional[str] = None) -> str:
 
 def unreachable_message(base_url: str, exc: Optional[BaseException] = None) -> str:
     host = urllib.parse.urlsplit(str(base_url or "")).netloc or str(base_url or "服务地址")
-    message = "连不上 %s，请先启动 NOVAI（macOS: ./mac-启动服务.sh，或 python3 main.py）" % host
+    message = "连不上 %s，请先启动 Shotpad（macOS: ./mac-启动服务.sh，或 python3 main.py）" % host
     reason = (getattr(exc, "reason", None) or exc) if exc is not None else None
     if reason:
         message += "；底层原因：%s" % reason
@@ -454,7 +454,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _common_options()
     parser = argparse.ArgumentParser(
         prog="novai_cli.py",
-        description="NOVAI 只读 CLI：查询服务状态、画布、节点与命令表，不改任何数据。",
+        description="Shotpad 只读 CLI：查询服务状态、画布、节点与命令表，不改任何数据。",
         epilog=("示例：\n"
                 "  python3 novai_cli.py status\n"
                 "  python3 novai_cli.py canvas ls\n"

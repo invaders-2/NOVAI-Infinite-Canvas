@@ -1238,7 +1238,7 @@ onBeforeUnmount(() => {
                             </span>
                             <b>{{ it.title }}</b>
                             <span class="meta">
-                                <span class="au"><span class="av"><img v-if="communityAvatarImg(it)" :src="communityAvatarImg(it)" alt="" @error="markCommunityAvatar(it.id)" /><template v-else>{{ communityAvatarText(it) }}</template></span>{{ communityAuthor(it).nickname || (communityCloud ? 'NOVAI 用户' : '局域网用户') }}</span>
+                                <span class="au"><span class="av"><img v-if="communityAvatarImg(it)" :src="communityAvatarImg(it)" alt="" @error="markCommunityAvatar(it.id)" /><template v-else>{{ communityAvatarText(it) }}</template></span>{{ communityAuthor(it).nickname || (communityCloud ? 'Shotpad 用户' : '局域网用户') }}</span>
                                 <span class="st mono"><span class="n"><NvIcon name="heart" />{{ fmtCount((it.stats || {}).likes) }}</span><span class="n"><NvIcon name="copy" />{{ fmtCount((it.stats || {}).clones) }}</span></span>
                             </span>
                         </button>

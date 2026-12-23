@@ -632,13 +632,13 @@ function connectAgentPop(ctl: Ctl, anchor: Element) {
   const addr = "novai://canvas/" + ctl.store.state.canvasId;
   openPop(anchor, (close) => <>
     <div className="mh">在 Agent 中打开这张画布</div>
-    <button className="mi" onClick={() => { close(); ctl.store.setUI({ agentOpen: true }); }}><span className="ic"><Logo /></span><span>NOVAI 助手<span className="d">右侧面板，可直接改画布</span></span></button>
+    <button className="mi" onClick={() => { close(); ctl.store.setUI({ agentOpen: true }); }}><span className="ic"><Logo /></span><span>Shotpad 助手<span className="d">右侧面板，可直接改画布</span></span></button>
     <div className="msep" /><div className="row" style={{ font: "12px var(--mono)", color: "var(--fg2)" }}><span>{addr}</span><button className="btn" style={{ height: 26 }} onClick={async () => { try { await navigator.clipboard.writeText(addr); ctl.store.toast("已复制连接地址"); } catch { ctl.store.toast("复制失败，请手动选中地址"); } }}>复制</button></div>
   </>, "down", "right");
 }
 /**
  * 右上角那颗太阳 / 月亮：直接在当前深浅色之间切，不弹菜单。
- * NOVAI 宿主里画布没有自己的偏好，切的是软件主题（写存储 + 通知外壳）。
+ * Shotpad 宿主里画布没有自己的偏好，切的是软件主题（写存储 + 通知外壳）。
  */
 function toggleCanvasTheme(ctl: Ctl) {
   const store = ctl.store;

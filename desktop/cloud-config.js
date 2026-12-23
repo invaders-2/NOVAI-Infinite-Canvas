@@ -1,4 +1,4 @@
-// NOVAI Desktop — 云端地址解析（纯函数，不依赖 Electron，方便 node 单测）
+// Shotpad Desktop — 云端地址解析（纯函数，不依赖 Electron，方便 node 单测）
 //
 // 解析顺序：NOVAI_URL 环境变量 → <userData>/novai-cloud.json 的 baseUrl → 本机地址。
 // NOVAI_LOCAL_BACKEND=1 可强制回到本地后端（跳过配置文件，但仍尊重显式 NOVAI_URL）。

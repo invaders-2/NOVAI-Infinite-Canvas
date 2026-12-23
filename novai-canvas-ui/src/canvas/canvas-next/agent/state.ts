@@ -128,7 +128,7 @@ export const normThinking = (v: unknown): ThinkingLevel => (v === "off" || v ===
 export type Skill = { id?: string; name: string; desc: string; kw: string; src: "官方" | "我的"; on: boolean; md: string };
 export type MemoryRecord = { resourceRef: string; text: string; scope: "user" | "canvas"; canvasId: string | null };
 export type Conv = { id: string; title: string; msgs: AgentMsg[]; at: number };
-/** 后端线程（NOVAI /api/agent/threads）：只带元信息，正文按 id 另拉 */
+/** 后端线程（Shotpad /api/agent/threads）：只带元信息，正文按 id 另拉 */
 export type ThreadRow = { id: string; title: string; count: number; at: number };
 
 type QueuedMsg = import("./queue").QueuedMsg;
@@ -551,7 +551,7 @@ export class AgentState {
   }
   /** 列表只在真正需要时拉：loadAll 与 restoreHistory 共用同一次请求，避免两条 list 互相覆盖 */
   private threadsLoading: Promise<boolean> | null = null;
-  /** 当前环境有没有后端线程（纯 NOVAI / 模拟环境没有，退回本地行为） */
+  /** 当前环境有没有后端线程（纯 Shotpad / 模拟环境没有，退回本地行为） */
   threadsSupported() { return !!taskCommand(); }
 
   async loadThreads(generation = this.generation) {

@@ -767,7 +767,7 @@ class OpenClawInstallSession(object):
         self.outcome = "running"
         env = install_environ(self.config)
         cwd = os.path.expanduser("~") or None
-        usage = "在 NOVAI 里点「安装 OpenClaw」后执行（用户已确认）"
+        usage = "在 Shotpad 里点「安装 OpenClaw」后执行（用户已确认）"
         yield {
             "event": "start",
             "session_id": self.id,

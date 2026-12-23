@@ -5,7 +5,7 @@ import { L, findAsset, libId, setLibrary } from './library.js';
 
 // 认证支持的平台键（与后端 AVATAR_SUPPORTED_PLATFORMS 保持一致；新增平台时同步）
 const SUPPORTED = ['apimart', 'volcengine'];
-const LABELS = { apimart: 'NOVAI', volcengine: 'NOVAI' };
+const LABELS = { apimart: 'Shotpad', volcengine: 'Shotpad' };
 
 export function providerPlatform(p) {
     const proto = String(p?.protocol || '').toLowerCase();

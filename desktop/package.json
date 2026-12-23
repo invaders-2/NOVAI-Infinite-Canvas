@@ -1,11 +1,11 @@
 {
   "name": "novai-desktop",
   "version": "2.0.37",
-  "description": "NOVAI 无限画布 AI 创作平台 — 桌面客户端 (Electron)",
+  "description": "Shotpad 无限画布 AI 创作平台 — 桌面客户端 (Electron)",
   "main": "main.js",
-  "homepage": "https://www.novai.site",
+  "homepage": "https://shotpad.cn",
   "author": {
-    "name": "NOVAI",
+    "name": "Shotpad",
     "email": "271007236+invaders-2@users.noreply.github.com"
   },
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -25,7 +25,7 @@
     "dist:win": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --win",
     "dist:linux": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --linux",
     "dist:publish": "electron-builder --publish always",
-    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js __tests__/test_window_corners.js __tests__/test_update_helper.js",
+    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js __tests__/test_window_corners.js __tests__/test_update_helper.js __tests__/test_user_data_compat.js __tests__/test_deep_link_protocols.js",
     "test:update": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js",
     "test:helper": "node --test __tests__/test_update_helper.js",
     "test:codex": "node --test __tests__/test_codex_component.js",
@@ -36,7 +36,7 @@
   },
   "build": {
     "appId": "com.novai.desktop",
-    "productName": "NOVAI",
+    "productName": "Shotpad",
     "directories": {
       "output": "release"
     },
@@ -55,14 +55,16 @@
       "update-helper-host.js",
       "update-helper/**",
       "splash.html",
-      "package.json"
+      "package.json",
+      "user-data-compat.js"
     ],
     "afterPack": "scripts/adhoc-sign.js",
     "afterSign": "scripts/notarize.js",
     "protocols": [
       {
-        "name": "NOVAI 分享链接",
+        "name": "Shotpad 分享链接",
         "schemes": [
+          "shotpad",
           "novai"
         ]
       }
@@ -114,8 +116,8 @@
       "entitlementsInherit": "scripts/entitlements.mac.plist",
       "extraResources": [],
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "NOVAI 需要用麦克风把你说的话转成文字，填进画布助手。",
-        "NSLocalNetworkUsageDescription": "NOVAI 需要在局域网内发现并连接好友的电脑。"
+        "NSMicrophoneUsageDescription": "Shotpad 需要用麦克风把你说的话转成文字，填进画布助手。",
+        "NSLocalNetworkUsageDescription": "Shotpad 需要在局域网内发现并连接好友的电脑。"
       },
       "target": [
         "dmg",
@@ -124,7 +126,7 @@
     },
     "win": {
       "icon": "icons/icon.ico",
-      "artifactName": "NOVAI-Electron-Setup-${version}.${ext}",
+      "artifactName": "Shotpad-Electron-Setup-${version}.${ext}",
       "extraResources": [
         {
           "from": "vendor/ffmpeg/win",
@@ -146,13 +148,13 @@
       "perMachine": false,
       "allowElevation": false,
       "createDesktopShortcut": true,
-      "shortcutName": "NOVAI",
+      "shortcutName": "Shotpad",
       "include": "scripts/nsis-data-preserve.nsh"
     },
     "linux": {
       "icon": "icons/icon.png",
       "category": "Graphics",
-      "description": "NOVAI 无限画布 AI 创作平台（可写安装目录默认在安装目录存数据；AppImage / deb / snap 等只读安装回落到 ~/NOVAI）",
+      "description": "Shotpad 无限画布 AI 创作平台（可写安装目录默认在安装目录存数据；AppImage / deb / snap 等只读安装回落到 ~/NOVAI）",
       "target": [
         "AppImage",
         "deb"

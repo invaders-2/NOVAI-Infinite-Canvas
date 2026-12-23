@@ -1,4 +1,4 @@
-﻿; NOVAI Windows 安装脚本 (NSIS 3.x)
+﻿; Shotpad Windows 安装脚本 (NSIS 3.x)
 ; 用法: makensis installer.nsi
 
 Unicode true
@@ -6,13 +6,13 @@ Unicode true
 !include "FileFunc.nsh"
 
 ; ── 基本信息 ──
-!define PRODUCT_NAME "NOVAI"
-!define PRODUCT_DISPLAY "NOVAI 智能画布"
+!define PRODUCT_NAME "Shotpad"
+!define PRODUCT_DISPLAY "Shotpad 智能画布"
 ; 版本号：优先用命令行 -DPRODUCT_VERSION 传入，否则回退到写死的值
 !ifndef PRODUCT_VERSION
   !define PRODUCT_VERSION "1.0.142"
 !endif
-!define PRODUCT_PUBLISHER "NOVAI"
+!define PRODUCT_PUBLISHER "Shotpad"
 !define PRODUCT_WEB_SITE "https://github.com/invaders-2/NOVAI"
 !define PRODUCT_DIR_REGKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\NOVAI.exe"
 !define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
@@ -58,7 +58,7 @@ Section "Install"
 
   ; 停止旧进程
   DetailPrint "正在停止旧进程..."
-  nsExec::ExecToLog 'taskkill /F /IM NOVAI.exe'
+  nsExec::ExecToLog 'taskkill /F /IM Shotpad.exe'
   Sleep 2000
 
   ; 覆盖安装：先删掉上一次装进来的随包引擎目录（换平台/换版本时不能残留旧二进制与旧清单）。
@@ -131,8 +131,8 @@ Section "Install"
 
   ; ── 防火墙规则（允许 3000 端口入站，供局域网手机/iPad 访问）──
   DetailPrint "正在配置防火墙规则..."
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="NOVAI Server (port 3000)"'
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="NOVAI Server (port 3000)" dir=in action=allow protocol=TCP localport=3000'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Shotpad Server (port 3000)"'
+  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Shotpad Server (port 3000)" dir=in action=allow protocol=TCP localport=3000'
 
   ; ── 快捷方式 ──
   CreateDirectory "$SMPROGRAMS\${PRODUCT_DISPLAY}"
@@ -150,7 +150,7 @@ FunctionEnd
 ; ── 卸载区段 ──
 Section "Uninstall"
   ; 停止进程
-  nsExec::ExecToLog 'taskkill /F /IM NOVAI.exe'
+  nsExec::ExecToLog 'taskkill /F /IM Shotpad.exe'
   Sleep 2000
   nsExec::ExecToLog 'taskkill /F /IM msedge.exe'
   Sleep 1000
@@ -182,7 +182,7 @@ done_data:
   nsExec::ExecToLog 'cmd /c for /d %i in ("%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\IndexedDB\http_localhost_3000*") do rd /s /q "%i"'
   nsExec::ExecToLog 'cmd /c rd /s /q "%LOCALAPPDATA%\Microsoft\Edge\User Data\Default\Local Storage\leveldb" 2>nul'
 
-  ; 清理 Temp 下 NOVAI 残留
+  ; 清理 Temp 下 Shotpad 残留
   FindFirst $0 $1 "$TEMP\NOVAI*"
   StrCmp $0 0 skip_temp_clean
 loop_temp:
@@ -203,7 +203,7 @@ skip_temp_clean:
   RMDir /r "$INSTDIR"
 
   ; 删除防火墙规则
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="NOVAI Server (port 3000)"'
+  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Shotpad Server (port 3000)"'
 
   ; 删除快捷方式
   Delete "$DESKTOP\${PRODUCT_DISPLAY}.lnk"

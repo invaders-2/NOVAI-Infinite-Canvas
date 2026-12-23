@@ -1,4 +1,4 @@
-// NOVAI 生图尺寸策略 — 尺寸真值源在后端 /api/ai/size-policy（server/protocols/model_protocols.json）。
+// Shotpad 生图尺寸策略 — 尺寸真值源在后端 /api/ai/size-policy（server/protocols/model_protocols.json）。
 // 浏览器全局 IIFE，无构建步骤；与 shared/utils.js 同样在页面里以 <script> 引入。
 // 暴露 window.NovaSizePolicy：load / policy / isEnum / enumOptions / constrain / fitSource。
 (function(){

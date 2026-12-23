@@ -391,14 +391,14 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey, true));
                 <div class="mcp-confirm">
                     <template v-if="confirmBox.kind === 'switch'">
                         <h3 id="mcp-confirm-title">开启 MCP 服务</h3>
-                        <p class="mcp-confirm-text">开启后 NOVAI 会按配置启动本机的 MCP 外部程序，并以你的系统权限运行；服务卡里的开关决定具体连哪些。</p>
+                        <p class="mcp-confirm-text">开启后 Shotpad 会按配置启动本机的 MCP 外部程序，并以你的系统权限运行；服务卡里的开关决定具体连哪些。</p>
                     </template>
                     <template v-else>
                         <h3 id="mcp-confirm-title">启用 {{ confirmBox.server.name }}</h3>
                         <p class="mcp-confirm-text">该服务会以你的系统权限在本机运行外部程序，请确认来源可信。</p>
                         <pre class="mcp-confirm-command">{{ confirmBox.server.type === 'http' ? (confirmBox.server.url || '') : ([confirmBox.server.command, ...(confirmBox.server.args || [])].filter(Boolean).join(' ')) }}</pre>
                     </template>
-                    <p class="mcp-confirm-warn"><NvIcon name="alert" />外部程序不受 NOVAI 沙箱限制，只启用你信任的服务。</p>
+                    <p class="mcp-confirm-warn"><NvIcon name="alert" />外部程序不受 Shotpad 沙箱限制，只启用你信任的服务。</p>
                     <div class="mcp-confirm-foot">
                         <button type="button" class="nv-btn" @click="confirmBox = null">取消</button>
                         <button type="button" class="nv-btn primary" :disabled="switchBusy || !!busyName" @click="confirmYes">

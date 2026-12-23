@@ -2,20 +2,20 @@
 chcp 65001 >nul 2>&1
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
-title NOVAI
+title Shotpad
 
 :: ============================================
-:: NOVAI 一键启动（自动选择最佳模式）
+:: Shotpad 一键启动（自动选择最佳模式）
 :: ============================================
 
-:: ---- 优先级1：有打包好的 NOVAI.exe，直接启动桌面窗口（完整体验）----
-if exist "NOVAI.exe" (
+:: ---- 优先级1：有打包好的 Shotpad.exe，直接启动桌面窗口（完整体验）----
+if exist "Shotpad.exe" (
     echo ============================================
-    echo   NOVAI - 桌面版
+    echo   Shotpad - 桌面版
     echo ============================================
     echo.
     echo [启动] 正在启动桌面窗口模式...
-    start "" "NOVAI.exe"
+    start "" "Shotpad.exe"
     exit /b 0
 )
 
@@ -35,7 +35,7 @@ if not exist "%PYEXE%" (
 )
 
 echo ============================================
-echo   NOVAI - AI 创作工具
+echo   Shotpad - AI 创作工具
 echo ============================================
 echo.
 
@@ -85,11 +85,11 @@ if defined DEPLOY_RUN_PORT set "PORT=%DEPLOY_RUN_PORT%"
 set "NOVAI_PORT=%PORT%"
 
 if "!DESKTOP_MODE!"=="1" (
-    echo [NOVAI] 正在启动桌面窗口模式...
+    echo [Shotpad] 正在启动桌面窗口模式...
     start /b "" "%PYEXE%" novai-desktop.py
 ) else (
-    echo [NOVAI] 正在启动浏览器模式（安装 pywebview 可启用桌面窗口）...
-    echo [NOVAI] 访问地址: http://127.0.0.1:%PORT%/
+    echo [Shotpad] 正在启动浏览器模式（安装 pywebview 可启用桌面窗口）...
+    echo [Shotpad] 访问地址: http://127.0.0.1:%PORT%/
     echo.
     :: 延迟打开浏览器
     start /b cmd /c "timeout /t 3 /nobreak >nul && start http://127.0.0.1:%PORT%/"
@@ -97,5 +97,5 @@ if "!DESKTOP_MODE!"=="1" (
 )
 
 echo.
-echo [NOVAI] 服务已停止
+echo [Shotpad] 服务已停止
 pause

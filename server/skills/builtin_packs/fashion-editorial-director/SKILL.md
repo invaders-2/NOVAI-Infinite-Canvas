@@ -56,7 +56,7 @@ description: 时尚大片策划：参考图拆解→创意分镜→中文生图�
 - 阶段 6 质量审核 → A5；不通过先修正再交付，不把内部检查过程写成自我评价。
 - 阶段 7 迭代 → 第 5 节回修闭环；只改指定对象，其余保持。
 
-## 4 NOVAI 画布运行规则
+## 4 Shotpad 画布运行规则
 
 - **环境**：你只有画布工具，没有文件系统、没有 shell、不能联网抓图；不承诺导出文件或跑任何命令，成品图只能靠画布生图给出。
 - **可用命令**：canvas.list/get、nodes.ls、node.create/update/delete/connect、image.generate、video.generate、batch.generate/batch.run、generation.run/downstream、template.apply/save、asset.save、product.save、memory.remember/forget、prompt.refine、table.read、report.write_html、xlsx.write、file.image_generate、canvas.view_image、run.recall。
@@ -216,4 +216,4 @@ description: 时尚大片策划：参考图拆解→创意分镜→中文生图�
 
 S1 提示词（4:5，中景）：亚洲女模特侧身回头站在雨夜街道，深灰双面呢长大衣廓形清晰，肩部有雨滴，背后霓虹形成窄轮廓光，正面柔和补光保留肤质，浅景深，湿地面反光；画面无任何文字与标识。必须避免：手指畸形、多余纽扣、面料变塑料感。
 
-版本记录：v1.0 第三方初版；v2.0 NOVAI 适配（内联规范、回修闭环、合规、档位、分工）。
+版本记录：v1.0 第三方初版；v2.0 Shotpad 适配（内联规范、回修闭环、合规、档位、分工）。

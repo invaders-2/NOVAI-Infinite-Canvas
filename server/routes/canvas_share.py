@@ -283,7 +283,7 @@ def share_url(share: Dict[str, Any], request: Request) -> str:
     """分享链接：?share=<分享令牌>&token=<分享令牌>。
 
     以前这里拼的是整机局域网口令，拿到链接的人能调本机全部接口。现在 token 位置放的是
-    这条分享自己的令牌（只读快照 + 本画布引用的媒体），参数名不变，旧版 NOVAI 收到新链接时
+    这条分享自己的令牌（只读快照 + 本画布引用的媒体），参数名不变，旧版 Shotpad 收到新链接时
     照旧把它当口令带去取快照 / 媒体，无需升级就能用。"""
     base = page_url_base(request)
     share_token = urllib.parse.quote(str(share.get("token") or ""))
@@ -431,7 +431,7 @@ _SHARE_CLONE_RE = re.compile(r"^/api/canvas-share/([A-Za-z0-9_-]{16,64})/clone/?
 def share_scoped_denied_detail(path: Any, method: Any = "GET") -> str:
     """分享令牌够不着的请求里，给「在别人电脑上直接点克隆」一句能看懂的话；其它返回空串走默认 401。"""
     if str(method or "").upper() == "POST" and _SHARE_CLONE_RE.match(str(path or "")):
-        return "分享链接只能预览，不能在分享者的电脑上克隆；请在你自己的 NOVAI 里用「打开分享链接」克隆到本机。"
+        return "分享链接只能预览，不能在分享者的电脑上克隆；请在你自己的 Shotpad 里用「打开分享链接」克隆到本机。"
     return ""
 
 
@@ -1110,7 +1110,7 @@ def _private_media_error(url: str, error: str) -> str:
         return "参考素材在对方电脑上%s，对方的分享口令已失效，请让对方重新分享画布后再克隆。" % target
     if "超时" in text or "下载失败" in text or "不在线" in text:
         return ("参考素材在对方电脑上%s，现在连不上（对方电脑可能不在线或不在同一局域网），"
-                "请让对方开着 NOVAI 后重试。" % target)
+                "请让对方开着 Shotpad 后重试。" % target)
     return "参考素材在对方电脑上%s，取不到：%s。请让对方重新分享画布后再克隆。" % (target, text or "未知原因")
 
 

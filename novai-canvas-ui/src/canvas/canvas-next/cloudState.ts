@@ -1,5 +1,5 @@
 /**
- * NOVAI 积分画布态：统一拉取本机 /api/cloud/me 与 /api/cloud/charges，
+ * Shotpad 积分画布态：统一拉取本机 /api/cloud/me 与 /api/cloud/charges，
  * 计算右上角 6 种展示状态、判断 paused 拦截，并与外壳保持跨 iframe 同步。
  *
  * 兼容旧网关：/api/cloud/me 缺 paused / dispute_debt_credits / month_used_credits 时自动兜底，
@@ -173,13 +173,13 @@ export function cloudGenerationBlockReason(
 ): string {
   if (!account.loggedIn || account.mode !== "credits") return "";
   if (account.disputeDebt > 0) {
-    return "账户有拒付，请联系 NOVAI";
+    return "账户有拒付，请联系 Shotpad";
   }
   if (account.paused) {
     if (account.balance < 0) {
-      return `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@novai.site`;
+      return `账户欠费 ${formatCredits(Math.abs(account.balance))} 积分，已暂停生成，请联系 support@shotpad.cn`;
     }
-    return "账户已暂停生成，请联系 support@novai.site";
+    return "账户已暂停生成，请联系 support@shotpad.cn";
   }
   return "";
 }
@@ -243,7 +243,7 @@ export function openShellAccountSettings() {
 
 let logoutInflight: Promise<boolean> | null = null;
 
-/** 退出 NOVAI 账号：防重入；成功后清报价缓存、重读登录态并通知外壳同步（与外壳退出同一套结果）。 */
+/** 退出 Shotpad 账号：防重入；成功后清报价缓存、重读登录态并通知外壳同步（与外壳退出同一套结果）。 */
 export function logoutCloudAccount(): Promise<boolean> {
   if (logoutInflight) return logoutInflight;
   logoutInflight = (async () => {

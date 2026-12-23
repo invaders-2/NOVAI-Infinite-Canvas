@@ -126,14 +126,14 @@ def human_size(size):
 
 
 def is_electron_asset(name):
-    """GitHub Release 里由 build-electron 产出的更新产物（不含传统 NOVAI-Setup-* 安装包）。"""
-    if not name or name.startswith("NOVAI-Setup-"):
+    """GitHub Release 里由 build-electron 产出的更新产物（不含传统 Shotpad-Setup-* 安装包）。"""
+    if not name or name.startswith("Shotpad-Setup-"):
         return False
     return name.endswith(ELECTRON_ASSET_SUFFIXES)
 
 
 def gitee_impact_of(name):
-    if name.startswith("NOVAI-Electron-Setup-"):
+    if name.startswith("Shotpad-Electron-Setup-"):
         return "Gitee 网页人工下载缺 Electron 安装包（自动更新走 ModelScope，不受影响）"
     return impact_of(name)
 
@@ -141,7 +141,7 @@ def gitee_impact_of(name):
 def is_installer_asset(name):
     """Gitee 人工下载镜像需要的安装包：传统安装版 + Electron 安装版。"""
     return bool(name.endswith((".exe", ".dmg")) and (
-        name.startswith("NOVAI-Setup-") or name.startswith("NOVAI-Electron-Setup-")
+        name.startswith("Shotpad-Setup-") or name.startswith("Shotpad-Electron-Setup-")
     ))
 
 
@@ -170,7 +170,7 @@ def impact_of(name):
         return f"{platform_of(name)} 增量下载退化为全量下载（仍可更新，流量和耗时变大）"
     if is_electron_asset(name):
         return f"{platform_of(name)} 客户端国内自动更新下载 404"
-    if name.startswith("NOVAI-Setup-") or name.startswith("NOVAI-Electron-Setup-"):
+    if name.startswith("Shotpad-Setup-") or name.startswith("Shotpad-Electron-Setup-"):
         return "Gitee 网页人工下载缺安装包（自动更新不受影响）"
     return "客户端更新链路"
 

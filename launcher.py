@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NOVAI 桌面启动器 — PyInstaller 打包入口
+"""Shotpad 桌面启动器 — PyInstaller 打包入口
 
 启动流程：
 1. 找到安装目录（exe 所在目录）
@@ -612,13 +612,13 @@ def main():
     try:
         bundled_codex = apply_bundled_codex_env(os.environ, app_dir)
         if bundled_codex:
-            log("随包 Codex: %s（版本 %s）" % (bundled_codex["bin"], bundled_codex["version"] or "未知"))
+            log("随包新版助手: %s（版本 %s）" % (bundled_codex["bin"], bundled_codex["version"] or "未知"))
         elif not read_codex_bundle_spec(app_dir):
-            log("没有随包 Codex 规则文件（%s），跳过随包注入" % bundle_spec_path(app_dir))
+            log("没有随包新版助手规则文件（%s），跳过随包注入" % bundle_spec_path(app_dir))
         else:
-            log("没有随包 Codex 二进制（老安装包或没打进去），后端按在线组件 / PATH 找")
+            log("没有随包新版助手二进制（老安装包或没打进去），后端按在线组件 / PATH 找")
     except Exception as exc:
-        log("随包 Codex 注入失败（不影响启动）: %s" % exc)
+        log("随包新版助手注入失败（不影响启动）: %s" % exc)
 
     # 动态加载外置 main.py
     try:
@@ -668,12 +668,12 @@ def main():
         os.environ["NOVAI_LAN_URL"] = lan_url
         log(f"LAN access: {lan_url}")
         # 运行时确保防火墙规则存在（安装包已添加，此处兜底）
-        # macOS 没有 netsh：首次运行需在「系统设置 → 隐私与安全性 → 本地网络」允许 NOVAI
+        # macOS 没有 netsh：首次运行需在「系统设置 → 隐私与安全性 → 本地网络」允许 Shotpad
         try:
             import subprocess as sp
             rules = (
-                ("NOVAI Server (port 3000)", "TCP", PORT),
-                ("NOVAI LAN Discovery (UDP 47823)", "UDP", 47823),
+                ("Shotpad Server (port 3000)", "TCP", PORT),
+                ("Shotpad LAN Discovery (UDP 47823)", "UDP", 47823),
             )
             for rule_name, protocol, port in rules:
                 result = sp.run(
@@ -982,14 +982,14 @@ def main():
                         _os.getenv("APPDATA"),
                         "Microsoft", "Windows", "Start Menu", "Programs", "Startup"
                     )
-                    lnk = _os.path.join(startup, "NOVAI.lnk")
+                    lnk = _os.path.join(startup, "Shotpad.lnk")
                     if enable:
                         import win32com.client
                         shell = win32com.client.Dispatch("WScript.Shell")
                         shortcut = shell.CreateShortcut(lnk)
                         shortcut.TargetPath = sys.executable if getattr(sys, "frozen", False) else sys.argv[0]
                         shortcut.WorkingDirectory = app_dir
-                        shortcut.Description = "NOVAI Studio"
+                        shortcut.Description = "Shotpad Studio"
                         shortcut.Save()
                         log(f"set_auto_start: enabled → {lnk}")
                     else:
@@ -1360,9 +1360,9 @@ def main():
 
             menu = pystray.Menu(
                 pystray.MenuItem("显示窗口", on_show, default=True),
-                pystray.MenuItem("退出 NOVAI", on_quit)
+                pystray.MenuItem("退出 Shotpad", on_quit)
             )
-            icon = pystray.Icon("NOVAI", image, "NOVAI", menu)
+            icon = pystray.Icon("Shotpad", image, "Shotpad", menu)
             _tray_icon_ref[0] = icon
             log("tray icon started")
             icon.run()
@@ -1493,7 +1493,7 @@ def main():
                         """应用层事件兜底：frozen(PyInstaller) 构建里 ObjC 类 "AppDelegate" 会重复定义
                         （启动日志可见 "AppDelegate is overriding existing Objective-C class"），
                         导致 NSApp delegate 损坏——Dock 点图标窗口不恢复、Cmd+Q 被系统判“用户取消”。
-                        用独立命名的干净实现替换掉它（名字带 NOVAI 前缀，避开重名冲突）。"""
+                        用独立命名的干净实现替换掉它（名字带 Shotpad 前缀，避开重名冲突）。"""
 
                         def applicationShouldHandleReopen_hasVisibleWindows_(self, app, hasVisible):
                             # Dock 图标点击：把最小化的主窗口恢复出来并前置

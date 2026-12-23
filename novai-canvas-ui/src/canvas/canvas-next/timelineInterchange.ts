@@ -1,7 +1,7 @@
 /**
  * 剪辑工程导出：把时间线写成专业剪辑软件能直接打开的工程文件，连同素材打成一个 zip。
  *
- *   NOVAI-xxx/
+ *   Shotpad-xxx/
  *     ├─ 工程-Premiere-达芬奇.xml   FCP7 XML（xmeml v4）：Premiere Pro、DaVinci Resolve、Avid（经转换）
  *     ├─ 工程-FinalCut.fcpxml       FCPXML 1.9：Final Cut Pro 10.5+
  *     ├─ 工程.otio                  OpenTimelineIO：Resolve 18+、Nuke Studio、各种管线工具
@@ -36,7 +36,7 @@ const hrefOf = (m: IxMedia) => encodeURI("media/" + m.file);
 
 /* ---------------- 时间线 → 工程结构 ---------------- */
 
-/** 吸附轨：溶解类转场在 NOVAI 里是「后一段提前进场、两段重叠」，NLE 里是「两段在剪切点相接 + 跨剪切点的转场」：
+/** 吸附轨：溶解类转场在 Shotpad 里是「后一段提前进场、两段重叠」，NLE 里是「两段在剪切点相接 + 跨剪切点的转场」：
  *  剪切点放在重叠区里，前一段截到剪切点，后一段从剪切点开始（入点相应后移），多出来的部分就是转场用的余量 */
 function snapItems(clips: Clip[], track: "video" | "audio", media: Map<string, IxMedia>, notes: Set<string>): IxItem[] {
   const placed = place(clips, track); const out: IxItem[] = [];
@@ -89,7 +89,7 @@ export function buildProject(clips: Clip[], media: Map<string, IxMedia>, o: { na
   return { name: o.name, width: o.width, height: o.height, fit: o.fit || "contain", frames: Math.max(1, F(totalOf(clips))), media: [...new Set(media.values())], v1, overlays: lanes, a1, a2, subs, srt: toSrt(clips), notes: [...notes] };
 }
 
-/** 素材在画幅里「适配显示」时的缩放（NOVAI 的 s=1 就是这个大小） */
+/** 素材在画幅里「适配显示」时的缩放（Shotpad 的 s=1 就是这个大小） */
 const fitScale = (p: IxProject, m: IxMedia) => { const w = m.w || p.width, h = m.h || p.height; return p.fit === "cover" ? Math.max(p.width / w, p.height / h) : Math.min(p.width / w, p.height / h); };
 const dB = (v: number) => (v <= 0.0001 ? -96 : Math.round(20 * Math.log10(v) * 100) / 100);
 
@@ -180,7 +180,7 @@ export function toFcpxml(p: IxProject): string {
     if (!it.tf) return "";
     const t = it.tf; let s = "";
     if (!(Math.abs(t.x - 0.5) < 1e-4 && Math.abs(t.y - 0.5) < 1e-4 && Math.abs(t.s - 1) < 1e-4 && Math.abs(t.r) < 1e-4)) {
-      // FCP 的位置以「画面高度的百分比」计，原点在中心、y 向上；缩放相对「适配」大小（和 NOVAI 的 s 一致）；旋转逆时针为正
+      // FCP 的位置以「画面高度的百分比」计，原点在中心、y 向上；缩放相对「适配」大小（和 Shotpad 的 s 一致）；旋转逆时针为正
       s += `<adjust-transform position="${r4((t.x - 0.5) * (p.width / p.height) * 100)} ${r4((0.5 - t.y) * 100)}" scale="${r4(t.s)} ${r4(t.s)}" rotation="${r4(-t.r)}"/>`;
     }
     if (t.o < 0.9999) s += `<adjust-blend amount="${r4(t.o)}"/>`;
@@ -224,7 +224,7 @@ export function toFcpxml(p: IxProject): string {
   }).join("");
 
   return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.9"><resources>${res.join("")}</resources>`
-    + `<library><event name="NOVAI"><project name="${esc(p.name)}"><sequence format="r1" duration="${fr(p.frames)}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k"><spine>${body}</spine></sequence></project></event></library></fcpxml>\n`;
+    + `<library><event name="Shotpad"><project name="${esc(p.name)}"><sequence format="r1" duration="${fr(p.frames)}" tcStart="0s" tcFormat="NDF" audioLayout="stereo" audioRate="48k"><spine>${body}</spine></sequence></project></event></library></fcpxml>\n`;
 }
 
 /* ---------------- OpenTimelineIO ---------------- */
@@ -266,7 +266,7 @@ export function toOtio(p: IxProject): string {
 
 export function readme(p: IxProject): string {
   return [
-    `NOVAI 剪辑工程：${p.name}`,
+    `Shotpad 剪辑工程：${p.name}`,
     `画幅 ${p.width}×${p.height} · ${FPS}fps · ${(p.frames / FPS).toFixed(2)} 秒 · 素材 ${p.media.length} 个`,
     "",
     "怎么打开",

@@ -125,7 +125,7 @@ def _json_of(content: bytes) -> Any:
 # ---------------------------------------------------------------- 节点
 
 def discover_nodes() -> List[Dict[str, Any]]:
-    """本机能看到的社区节点：UDP 发现到的 NOVAI + 已加的好友（去重，好友优先用 base_url）。"""
+    """本机能看到的社区节点：UDP 发现到的 Shotpad + 已加的好友（去重，好友优先用 base_url）。"""
     override = _override_nodes()
     if override is not None:
         return [{

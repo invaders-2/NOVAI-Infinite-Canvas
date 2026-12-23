@@ -50,7 +50,7 @@ onMounted(() => { if (!props.store || !S.loaded) store.load(); });
                 <p>新增一个平台并填入 API Key，就能在画布和模型列表里调用它。</p>
                 <div class="eacts">
                     <button type="button" class="nv-btn sm primary" @click="store.addProvider()"><AIcon name="plus" />新增平台</button>
-                    <button type="button" class="nv-btn sm" @click="openCloudLogin()"><AIcon name="cloud" />登录 NOVAI</button>
+                    <button type="button" class="nv-btn sm" @click="openCloudLogin()"><AIcon name="cloud" />登录 Shotpad</button>
                 </div>
             </div>
             <ProviderView v-else :key="'p:' + S.selectedId" />

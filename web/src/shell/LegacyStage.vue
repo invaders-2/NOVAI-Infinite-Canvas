@@ -1,14 +1,53 @@
 <script setup>
 // 还没重写的页面：每页一个 iframe（id 仍是 frame-<id>，旧页面里直接找 parent 的 frame-canvas 的写法照样可用），
 // 首次进入才加载，之后常驻只切显示，和旧外壳一样保留各页状态。
-import { watch, onMounted, onBeforeUnmount, reactive, nextTick } from 'vue';
+import { watch, onMounted, onBeforeUnmount, reactive, nextTick, ref } from 'vue';
 import { state, PAGES } from '../lib/store.js';
 import { syncFrame, frameEl, closeCanvas, syncCanvasChrome, syncFrameVisibility } from '../lib/bridge.js';
 import { translateFrame } from '../lib/autoTranslate.js';
+import shotpadLoaderAnimated from '../assets/shotpad/shotpad-canvas-morph-v6.svg';
+import shotpadLoaderStatic from '../assets/shotpad/shotpad-symbol-white.svg';
 
 const legacy = PAGES.filter(p => p.legacy || p.frame);
 const loading = reactive({});
 const BOOT = Date.now().toString(36);
+
+// 无限画布 V6 加载层：原始 SVG 本地资源（animate 1.5s 循环原样），只在等画布时盖住画布区。
+// 就绪信号 = iframe load：图标 240ms 淡出、画布 390ms 显现，不等待整轮动画、不设演示定时。
+const CANVAS_LOADER_FADE_MS = 240;
+const CANVAS_REVEAL_MS = 390;
+const canvasLoaderShown = ref(false);
+const canvasLoaderLeaving = ref(false);
+const canvasReveal = ref(false);
+let canvasLoaderTimer = null;
+
+function clearCanvasLoaderTimer() {
+    if (canvasLoaderTimer !== null) { clearTimeout(canvasLoaderTimer); canvasLoaderTimer = null; }
+}
+function beginCanvasLoad() {
+    clearCanvasLoaderTimer();
+    canvasLoaderLeaving.value = false;
+    canvasReveal.value = false;
+    canvasLoaderShown.value = true;
+}
+function finishCanvasLoad() {
+    clearCanvasLoaderTimer();
+    canvasReveal.value = true;
+    canvasLoaderLeaving.value = true;
+    canvasLoaderTimer = setTimeout(() => {
+        canvasLoaderTimer = null;
+        canvasLoaderShown.value = false;
+        canvasLoaderLeaving.value = false;
+    }, CANVAS_LOADER_FADE_MS);
+}
+function hideCanvasLoader() {
+    clearCanvasLoaderTimer();
+    canvasLoaderShown.value = false;
+    canvasLoaderLeaving.value = false;
+}
+function canvasFrameOn() {
+    return state.active === 'canvas' && state.canvasOpen && canvasReveal.value;
+}
 
 function srcOf(p) {
     const sep = p.legacy.includes('?') ? '&' : '?';
@@ -18,6 +57,7 @@ function load(id, url) {
     const el = frameEl(id);
     if (!el) return;
     loading[id] = true;
+    if (id === 'canvas') beginCanvasLoad();
     el.src = url;
 }
 // 画布页的 iframe 只承载编辑器：加载完看它现在是什么——回到了旧列表页就切回 Vue 列表，是编辑器就显示
@@ -29,6 +69,7 @@ function onLoad(id) {
         const path = canvasPath(el);
         if (!el.getAttribute('src') || !path || path === 'blank' || /canvas-list\.html$/.test(path)) { if (state.canvasOpen && /canvas-list\.html$/.test(path)) closeCanvas(); return; }
         state.canvasOpen = true;
+        finishCanvasLoad();
     }
     syncFrame(el);
     syncFrameVisibility();
@@ -72,10 +113,11 @@ function watchCanvasSrc() {
     if (!el || typeof MutationObserver === 'undefined') return;
     new MutationObserver(() => {
         const src = el.getAttribute('src') || '';
-        if (src && !/about:blank|canvas-list\.html/.test(src)) { state.canvasOpen = true; loading.canvas = true; }
+        if (src && !/about:blank|canvas-list\.html/.test(src)) { state.canvasOpen = true; loading.canvas = true; beginCanvasLoad(); }
     }).observe(el, { attributes: true, attributeFilter: ['src'] });
 }
 // 第 20 轮改 syncInset 时误删了下面两条（导致从 Vue 画布列表 / 新建打开画布没反应），第 25 轮补回
+watch(() => state.canvasOpen, open => { if (!open) { hideCanvasLoader(); canvasReveal.value = false; } });
 watch(() => ({ ...state.visited }), () => nextTick(ensure), { deep: true });
 watch(() => state.frameSrc.canvas, url => { if (url) { load('canvas', url); state.frameSrc.canvas = ''; } });
 watch(() => state.active, () => nextTick(() => {
@@ -96,6 +138,7 @@ onMounted(() => {
     window.addEventListener('resize', syncInset);
 });
 onBeforeUnmount(() => {
+    clearCanvasLoaderTimer();
     if (insetObserver) insetObserver.disconnect();
     window.removeEventListener('resize', syncInset);
 });
@@ -103,9 +146,15 @@ onBeforeUnmount(() => {
 
 <template>
     <div class="ls">
-        <iframe v-for="p in legacy" :key="p.id" :id="'frame-' + p.id" class="ls-frame" :class="{ 'is-on': state.active === p.id && (p.id !== 'canvas' || state.canvasOpen) }"
+        <iframe v-for="p in legacy" :key="p.id" :id="'frame-' + p.id" class="ls-frame" :class="{ 'is-on': p.id === 'canvas' ? canvasFrameOn() : state.active === p.id, 'is-canvas-reveal': p.id === 'canvas' }"
                 :title="p.label" allow="clipboard-read; clipboard-write; fullscreen; microphone" @load="onLoad(p.id)"></iframe>
-        <div v-if="loading[state.active] && (state.active !== 'canvas' || state.canvasOpen)" class="ls-skel" aria-hidden="true">
+        <!-- 画布加载层：只有 64×64 的 V6 图形（无转圈 / 文字 / 进度条），可访问状态在 role=status 的 aria-label 上 -->
+        <div v-if="canvasLoaderShown && state.active === 'canvas' && state.canvasOpen" class="ls-canvas-loader" :class="{ 'is-leaving': canvasLoaderLeaving }"
+             role="status" aria-live="polite" aria-label="正在加载画布" data-canvas-loader>
+            <img class="ls-canvas-loader-art is-motion" :src="shotpadLoaderAnimated" width="64" height="64" alt="" aria-hidden="true" draggable="false">
+            <img class="ls-canvas-loader-art is-static" :src="shotpadLoaderStatic" width="64" height="64" alt="" aria-hidden="true" draggable="false">
+        </div>
+        <div v-if="loading[state.active] && state.active !== 'canvas'" class="ls-skel" aria-hidden="true">
             <div class="nv-skel" style="width: 42%; height: 34px"></div>
             <div class="nv-skel" style="width: 62%; height: 12px; margin-top: 18px"></div>
             <div class="nv-skel" style="width: 48%; height: 12px; margin-top: 10px"></div>
@@ -121,5 +170,16 @@ onBeforeUnmount(() => {
 .ls-skel { position: absolute; inset: 0; pointer-events: auto; padding: 96px 100px; background: var(--bg); display: flex; flex-direction: column; animation: fade-in var(--duration-base) var(--ease-out) 180ms both; }
 .ls-skel .grid { margin-top: 48px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .ls-skel .grid .nv-skel { aspect-ratio: 4 / 3; }
+.ls-canvas-loader { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; pointer-events: auto; background: #0D0D0D; opacity: 1; transition: opacity 240ms var(--ease-out); }
+.ls-canvas-loader.is-leaving { opacity: 0; pointer-events: none; }
+.ls-canvas-loader-art { width: 64px; height: 64px; display: block; }
+.ls-canvas-loader .is-static { display: none; }
+/* 画布显现 390ms（就绪后）；加载层图标 240ms 淡出由上面的 is-leaving 承担 */
+.ls-frame.is-canvas-reveal { transition-duration: 390ms; }
+@media (prefers-reduced-motion: reduce) {
+    .ls-canvas-loader .is-motion { display: none; }
+    .ls-canvas-loader .is-static { display: block; }
+    .ls-canvas-loader, .ls-frame.is-canvas-reveal { transition: none; }
+}
 @keyframes fade-in { from { opacity: 0; } }
 </style>

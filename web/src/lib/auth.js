@@ -10,7 +10,7 @@ export const auth = reactive({
     loggedIn: false,
     user: null,             // { id, username, role, avatar? }
     inviteRequired: false,   // 后端默认开放注册（不需要邀请码）；管理员显式打开才为 true
-    hasUsers: true,         // false = 这台 NOVAI 还没有任何账号（第一个注册的是管理员）
+    hasUsers: true,         // false = 这台 Shotpad 还没有任何账号（第一个注册的是管理员）
     dialog: '',             // '' | 'login' | 'register' | 'reset'：弹层当前视图
 });
 

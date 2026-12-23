@@ -77,7 +77,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
                 <p>新增一个 API 平台并填入 Key，就能在画布和模型列表里调用它。</p>
                 <div class="eacts">
                     <button type="button" class="nv-btn sm primary" @click="addNew"><NvIcon name="plus" />新增平台</button>
-                    <button type="button" class="nv-btn sm" @click="openCloudLogin()"><NvIcon name="cloud" />登录 NOVAI</button>
+                    <button type="button" class="nv-btn sm" @click="openCloudLogin()"><NvIcon name="cloud" />登录 Shotpad</button>
                 </div>
             </div>
             <button v-for="p in list" v-else :key="p.id" type="button" class="row" @click="openProvider(p.id)">

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """上游用量网关的「当前用户」头（X-User-Id）。
 
-NOVAI 多个账号共用同一个服务级 Key 时，网关只看得见一个人。这里把请求发起人的
+Shotpad 多个账号共用同一个服务级 Key 时，网关只看得见一个人。这里把请求发起人的
 username 作为 X-User-Id 带在指向本地区域网关的上游请求里，网关据此按人记账。
 
 三条硬约束：
@@ -87,7 +87,7 @@ def _lookup_username(key: str) -> str:
 def resolve_username(user_id: Any = "") -> str:
     """把一个用户标识解析成 users.db 里的 username；解析不出返回空串。
 
-    支持「username 原值」与「数字 id」两种写法（NOVAI 前端和历史数据里都有）。
+    支持「username 原值」与「数字 id」两种写法（Shotpad 前端和历史数据里都有）。
     """
     key = str(user_id if user_id is not None else "").strip()
     if not key:

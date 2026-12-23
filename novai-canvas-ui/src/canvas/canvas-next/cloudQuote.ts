@@ -1,5 +1,5 @@
 /**
- * NOVAI 积分：生成按钮旁的预估积分。只打本机 /api/cloud/quote，拿不到就整块隐藏（不显示 0、不猜价）。
+ * Shotpad 积分：生成按钮旁的预估积分。只打本机 /api/cloud/quote，拿不到就整块隐藏（不显示 0、不猜价）。
  * 后端在「自带 Key」模式下回 404，所以这里不需要知道当前模式。
  */
 const QUOTE_PATH = "/api/cloud/quote";

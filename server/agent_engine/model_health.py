@@ -74,7 +74,7 @@ _CONTEXT_TOO_LONG_HINTS = (
     "上下文过长",
     "上下文太长",
 )
-# NOVAI 自己的本地/运行令牌被拒：既不是上游、也不是 key、更不是模型的问题，是这次运行
+# Shotpad 自己的本地/运行令牌被拒：既不是上游、也不是 key、更不是模型的问题，是这次运行
 # 已经结束（或助手会话被回收）。单独归一类，避免气泡把「运行已结束」说成「模型没权限」。
 _SESSION_HINTS = (
     "invalid local token", "invalid api key", "运行已结束或模型令牌已失效",
@@ -86,7 +86,7 @@ _LOCAL_PROXY_HINTS = (
     "invalidurl", "invalid port", "no_proxy", "[::1]", "本机代理设置",
 )
 # 模型这次吐出的决策 JSON 自己坏了（截断 / 缺逗号 / 不是 JSON）：不是网络、也不是能力问题。
-# 这些措辞只来自 NOVAI 自己的解析失败提示，所以放在「网络 / 限流」排除之前判断——
+# 这些措辞只来自 Shotpad 自己的解析失败提示，所以放在「网络 / 限流」排除之前判断——
 # 坏 JSON 正文里可能出现 connection / timeout 这类词，不能被误判成网络问题。
 _MODEL_OUTPUT_HINTS = (
     "json 解析失败", "不是合法 json", "返回的不是 json", "方案解析不了",
@@ -107,7 +107,7 @@ _REQUEST_ID_LABEL_RE = re.compile(
     r"\b(?:x[-_])?request[-_ ]?id\b[\"']?\s*[:：=]\s*[\"']?[-0-9a-z._:]{4,}[\"']?", re.IGNORECASE)
 _LONG_ID_TOKEN_RE = re.compile(r"(?<![0-9a-z_-])[0-9a-z_-]{16,}(?![0-9a-z_-])", re.IGNORECASE)
 
-# NOVAI 自己发出去的请求参数被上游挡回（metadata 没开 store 就带、novai_user_text）：
+# Shotpad 自己发出去的请求参数被上游挡回（metadata 没开 store 就带、novai_user_text）：
 # 既不是平台欠费、也不是模型能力问题，更不叫用户换 key。
 _NOVAI_REQUEST_PARAM_RES = (
     re.compile(r"param\s*[=:]\s*[\"']?metadata\b"),
@@ -192,14 +192,14 @@ def classify_failure(status: Any, message: Any) -> str:
     · capability：上游说这个模型不支持工具 / 不支持某参数 / 模型不存在 —— 只有这类才写健康标记；
     · platform：平台欠费 / 额度不足 / 402 / 403 —— 不是模型的锅，不写标记（换 key 就好）；
     · model：401 这类单模型的权限 / 不存在 —— 也不写标记（可能是 key 权限，不一定是能力）；
-    · session：NOVAI 自己的运行令牌被拒（运行已结束 / 会话被回收）—— 也不写标记，
+    · session：Shotpad 自己的运行令牌被拒（运行已结束 / 会话被回收）—— 也不写标记，
       气泡话术是「重新发一次」，不是「换模型 / 换 key」；
     · local_proxy：本机 httpx 客户端造不出来（NO_PROXY 含 [::1] 等）—— 请求没发出去，
       气泡话术是「检查代理设置 / 清理 NO_PROXY」，也不是「网络或上游不太稳定」；
     · model_output：模型这次返回的决策 JSON 坏了（截断 / 缺逗号 / 不是 JSON）—— 也不是网络，
       气泡话术是「格式不完整，重试一次通常就好」；不写标记（修好 JSON 就行，不是能力问题）；
-    · novai_request：NOVAI 自己发出去的请求参数被上游挡回（metadata 没开 store 就带、
-      novai_user_text）—— 不归平台、不写健康标记，气泡说「NOVAI 这边请求参数有误」，不叫用户换 key；
+    · novai_request：Shotpad 自己发出去的请求参数被上游挡回（metadata 没开 store 就带、
+      novai_user_text）—— 不归平台、不写健康标记，气泡说「Shotpad 这边请求参数有误」，不叫用户换 key；
     · gateway_prompt_too_long：这一轮要送出去的文字（本条指令 + 工具返回）超过云网关的送审字数上限
       —— 确定性失败，一轮就停，话术让用户把这次要发的内容拆短 / 新建对话；
     · context_too_long：这段对话超过模型自己的上下文窗口 —— 同样确定性、一轮就停，
@@ -221,7 +221,7 @@ def classify_failure(status: Any, message: Any) -> str:
         return "gateway_prompt_too_long"
     if any(hint in low for hint in _CONTEXT_TOO_LONG_HINTS):
         return "context_too_long"
-    # NOVAI 自己的令牌被拒（/v1/responses 401）：运行已结束，先归 session，别再往下判成
+    # Shotpad 自己的令牌被拒（/v1/responses 401）：运行已结束，先归 session，别再往下判成
     # 「这个模型没权限」——那会把用户引到换 key / 换模型上。
     if any(hint in low for hint in _SESSION_HINTS):
         return "session"
@@ -231,7 +231,7 @@ def classify_failure(status: Any, message: Any) -> str:
     # 模型输出自己坏了：不是网络、不是能力，重试一次通常就好
     if any(hint in low for hint in _MODEL_OUTPUT_HINTS):
         return "model_output"
-    # NOVAI 自己的请求参数问题：不归平台、不写标记，也不叫用户换 key
+    # Shotpad 自己的请求参数问题：不归平台、不写标记，也不叫用户换 key
     if _is_novai_request_param(low):
         return "novai_request"
     codes = _word_status_codes(text)
@@ -546,7 +546,7 @@ def failure_sentence(kind: Any, model: Any = "") -> str:
     if value == "platform":
         return "这一轮没跑通：生成服务那边拒绝了这次请求，稍后再试；一直不行就把这条提示发给我们。"
     if value == "novai_request":
-        return "NOVAI 这边请求参数有误，已记录，请稍后重试或先换个模型。"
+        return "Shotpad 这边请求参数有误，已记录，请稍后重试或先换个模型。"
     if value == "model":
         return "这一轮没跑通：%s 没有权限（可能是这把 key 的权限配置）。" % label
     if value == "local_proxy":

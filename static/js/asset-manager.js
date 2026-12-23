@@ -661,7 +661,7 @@ function currentPromptItems(){
 }
 // 认证支持的平台键（与后端 AVATAR_SUPPORTED_PLATFORMS 保持一致；新增平台时同步）
 const AVATAR_SUPPORTED_PLATFORMS = ['apimart', 'volcengine'];
-const AVATAR_PLATFORM_LABELS = {apimart:'NOVAI', volcengine:'NOVAI'};
+const AVATAR_PLATFORM_LABELS = {apimart:'Shotpad', volcengine:'Shotpad'};
 function providerAvatarPlatform(p){
     const proto = String(p?.protocol || '').toLowerCase();
     const base = String(p?.base_url || '').toLowerCase();
@@ -1752,7 +1752,7 @@ function renderAvatarSection(item){
         return `<div class="avatar-section">
             ${cards}
             <div class="avatar-head"><i data-lucide="user-round-cog"></i><span>注册为真人/数字人</span></div>
-            <div class="avatar-hint">未检测到可用平台。请先在「API 平台管理」中添加并启用 API 平台（如 NOVAI）并填写 Key。</div>
+            <div class="avatar-hint">未检测到可用平台。请先在「API 平台管理」中添加并启用 API 平台（如 Shotpad）并填写 Key。</div>
         </div>`;
     }
     const selected = activeAvatarProvider();

@@ -311,7 +311,7 @@ export function CanvasCollabPanel({
           </>
         )}
         <p className="canvas-share-hint" data-canvas-collab-transport="local-only">
-          局域网 / 云端房间发现未接入：本版只有同一 NOVAI 进程内的房间，没有跨设备网络传输层。
+          局域网 / 云端房间发现未接入：本版只有同一 Shotpad 进程内的房间，没有跨设备网络传输层。
         </p>
       </div>
     </aside>

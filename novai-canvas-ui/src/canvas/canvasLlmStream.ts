@@ -34,9 +34,9 @@ export function streamErrorMessage(code: string): string {
   if (key === "CANCELLED") return "生成已停止";
   if (key === "CREDENTIAL_MISSING") return "该模型缺少凭据";
   if (key === "PROXY_UNAUTHORIZED") return "没有权限使用该模型（应用授权已被撤销或未授予）";
-  if (key === "CAPABILITY_UNAVAILABLE") return "该模型没有文本对话能力（NOVAI 不会用别的接口顶替）";
+  if (key === "CAPABILITY_UNAVAILABLE") return "该模型没有文本对话能力（Shotpad 不会用别的接口顶替）";
   if (key === "MODEL_CONFIG_UNAVAILABLE") return "没有可用的模型配置（请在 设置 → 模型 里配置）";
-  if (key === "MODEL_NOT_FOUND") return "该模型不在当前 NOVAI 模型清单里（不会改用其它模型）";
+  if (key === "MODEL_NOT_FOUND") return "该模型不在当前 Shotpad 模型清单里（不会改用其它模型）";
   if (key === "ENDPOINT_BLOCKED") return "该供应商的地址不在允许范围内";
   if (!key) return "模型调用失败";
   return key;

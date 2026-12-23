@@ -74,7 +74,7 @@ const avatarText = computed(() => {
 const emailText = computed(() => (cloudMode.value ? String(cloud.email || '') : ''));
 const emailNote = computed(() => (cloudMode.value
     ? '用于登录，暂不支持在此修改。'
-    : '未登录：资料只保存在这台电脑；登录 NOVAI 账号后显示登录邮箱。'));
+    : '未登录：资料只保存在这台电脑；登录 Shotpad 账号后显示登录邮箱。'));
 const countryOptions = computed(() => {
     const names = REGIONS.map(region => region.name);
     return country.value && !names.includes(country.value) ? [country.value].concat(names) : names;
@@ -485,8 +485,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown, true));
 
         <SetCard title="登录密码" desc="邮箱验证码是默认登录方式，密码可选，随账号同步。">
             <SetRow v-if="!ready" label="账户状态" desc="正在读取登录状态…" />
-            <SetRow v-else-if="!cloud.loggedIn" label="登录 NOVAI 账号后可用" desc="登录后可以给账号加一组登录密码，之后用邮箱 + 密码快速登录。">
-                <button type="button" class="nv-btn sm" @click="openCloudLogin">登录 NOVAI 账号</button>
+            <SetRow v-else-if="!cloud.loggedIn" label="登录 Shotpad 账号后可用" desc="登录后可以给账号加一组登录密码，之后用邮箱 + 密码快速登录。">
+                <button type="button" class="nv-btn sm" @click="openCloudLogin">登录 Shotpad 账号</button>
             </SetRow>
             <template v-else>
                 <SetRow label="登录密码" :desc="passwordHint">

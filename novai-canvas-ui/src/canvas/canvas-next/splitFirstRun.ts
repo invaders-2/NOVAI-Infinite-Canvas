@@ -2,7 +2,7 @@
  * 「拆分图层」的首次使用说明卡：文案、只提示一次的本地标记、去设置 / 登录的消息都收在这里。
  * 卡片 UI 在 ui/SplitFirstRun.tsx；图片工具条点「拆分图层」时先看 shouldShowSplitFirstRun()。
  *
- * 只对未登录用户提示：已有 NOVAI 账号（走积分）的用户直接开拆，积分不够交给工具条置灰 + 报价原因。
+ * 只对未登录用户提示：已有 Shotpad 账号（走积分）的用户直接开拆，积分不够交给工具条置灰 + 报价原因。
  * 标记键 novai.split.firstRun.v1 是需求写死的，测与不测都别改名。
  * 展示即标记：点 Esc / 点遮罩 / 点按钮关掉都算提示过，下次不再弹（需求：只提示这一次）。
  */
@@ -45,7 +45,7 @@ export function splitFirstRunCopy(): SplitFirstRunCopy {
   return {
     title: "拆分图层要调云端模型",
     intro: "一张约 $0.17–0.28，可以二选一：",
-    creditsTitle: "用 NOVAI 积分",
+    creditsTitle: "用 Shotpad 积分",
     creditsDesc: "默认方式，登录后按次扣积分",
     ownKeyTitle: "用我自己的 Key",
     ownKeyDesc: "生成服务或你自己的中转站都行；去「设置 → 通用 → 自带 Key」填，费用由你的账户支付",

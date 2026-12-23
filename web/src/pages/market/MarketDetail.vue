@@ -36,7 +36,7 @@ const presets = computed(() => (d.value && d.value.presetGallery && d.value.pres
 const useCases = computed(() => (guide.value && guide.value.useCases || []).filter(u => u.title).slice(0, 4));
 const tryForm = computed(() => d.value && d.value.tryForm);
 const refMax = computed(() => { const n = tryForm.value && tryForm.value.references && tryForm.value.references.max; return n > 0 ? Math.min(n, 6) : 6; });
-const kindLabel = computed(() => !isStore.value ? 'NOVAI 内置技能' : props.item.builtin ? '官方技能' : props.item.kind === 'app' ? '应用' : '技能');
+const kindLabel = computed(() => !isStore.value ? 'Shotpad 内置技能' : props.item.builtin ? '官方技能' : props.item.kind === 'app' ? '应用' : '技能');
 
 // 封面是原图尺寸（详情大图不拉伸铺满）：小图最多放大 1.5 倍，避免 200×200 的封面糊掉
 const coverSize = ref(null);

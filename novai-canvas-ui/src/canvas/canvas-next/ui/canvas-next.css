@@ -256,7 +256,7 @@
 .cn-root #tr #usage .cn-credit-word{font:500 12.5px/1 var(--font);color:var(--fg);white-space:nowrap}
 .cn-root #tr #usage .cn-credit-word.is-key{font-weight:400;color:var(--fg2)}
 .cn-root #tr #usage .cn-credit-dot{position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--fg2);pointer-events:none}
-/* 画布右上角 NOVAI 积分浮层：磨砂玻璃 + 柔和投影，不画 1px 描边 */
+/* 画布右上角 Shotpad 积分浮层：磨砂玻璃 + 柔和投影，不画 1px 描边 */
 .cn-root .cn-credit-pop{position:fixed;right:max(16px,calc(16px + var(--cn-chrome-right,0px)));top:calc(var(--cn-chrome-top,16px) + env(safe-area-inset-top,0px) + 46px);width:min(300px,calc(100vw - 32px));padding:18px;border:0;border-radius:20px;background:color-mix(in srgb,var(--panel) 84%,transparent);-webkit-backdrop-filter:blur(44px) saturate(180%);backdrop-filter:blur(44px) saturate(180%);box-shadow:0 36px 90px -24px rgba(0,0,0,.78),0 10px 28px rgba(0,0,0,.32);z-index:62;transform-origin:top right;opacity:0;visibility:hidden;pointer-events:none;transform:translateY(-6px) scale(.98);transition:opacity 150ms var(--e-std),transform 190ms var(--e-std),visibility 0s linear 190ms}
 .cn-root[data-theme=light] .cn-credit-pop{background:rgba(255,255,255,.88);box-shadow:0 32px 80px -24px rgba(0,0,0,.22),0 8px 22px rgba(0,0,0,.08)}
 .cn-root .cn-credit-pop.is-open{opacity:1;visibility:visible;pointer-events:auto;transform:none;transition:opacity 150ms var(--e-std),transform 190ms var(--e-std),visibility 0s}
@@ -1352,7 +1352,7 @@
 .cn-root .vset-model{display:flex;align-items:baseline;gap:6px;padding:2px 2px 4px}
 .cn-root .vset-model .n{font-size:13px;font-weight:600;color:var(--fg)}
 .cn-root .vset-model .d{font-size:11px;color:var(--fg3)}
-/* Suno 高级参数（AudioSunoPanel）：按参考图改分组行式布局；交互/动效仍是 NOVAI param-pop */
+/* Suno 高级参数（AudioSunoPanel）：按参考图改分组行式布局；交互/动效仍是 Shotpad param-pop */
 .cn-root #pop.param-pop.suno-pop{width:calc(300px + 28px);max-width:calc(300px + 28px)}
 .cn-root .suno-adv{width:300px}
 .cn-root .suno-head{display:flex;align-items:baseline;gap:6px;padding:2px 2px 4px}
@@ -3273,7 +3273,7 @@ html.tle-scrubbing,html.tle-scrubbing *{cursor:ew-resize!important;user-select:n
 .cn-root .tle-mark{background:var(--fg2)}
 .cn-root .tle-markline{background:rgba(var(--ink),.28)}
 .cn-root .tle-tb.lk.on{color:var(--hi);opacity:1}
-/* NOVAI 菜单：图标块 + 标题 + 说明 */
+/* Shotpad 菜单：图标块 + 标题 + 说明 */
 .cn-root .tle-menu{display:flex;flex-direction:column;gap:1px;min-width:280px;max-width:340px}
 .cn-root .tle-menu .mi{gap:10px}
 .cn-root .tle-mi-t{flex:1;min-width:0;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -3281,7 +3281,7 @@ html.tle-scrubbing,html.tle-scrubbing *{cursor:ew-resize!important;user-select:n
 .cn-root .tle-mi-go{color:var(--fg3);flex:none}
 .cn-root .tle-menu-empty{padding:8px 10px 10px;font-size:12px;line-height:1.55;color:var(--fg3)}
 .cn-root .tle-menu-foot{padding:8px 10px 4px;font-size:11px;color:var(--fg3)}
-/* 重拍：NOVAI 标准弹窗 */
+/* 重拍：Shotpad 标准弹窗 */
 .cn-root .modal-bg.tle-rt-bg{z-index:58}
 .cn-root .modal.tle-rt{display:block;width:min(700px,100%);gap:0}
 .cn-root .modal.tle-rt.wide{width:min(860px,100%)}
@@ -3365,7 +3365,7 @@ html.tle-scrubbing,html.tle-scrubbing *{cursor:ew-resize!important;user-select:n
 .cn-root .tle-ruler-lab{width:116px;z-index:8;background:linear-gradient(var(--sunken),var(--sunken)),var(--card)}
 .cn-root .ie-dialog.tl .tle-lab,.cn-root .ie-dialog.tl .tle-ruler-lab{background:linear-gradient(var(--sunken),var(--sunken)),var(--panel)}
 .cn-root[data-theme=light] .ie-dialog.tl .tle-lab,.cn-root[data-theme=light] .ie-dialog.tl .tle-ruler-lab{background:linear-gradient(var(--sunken),var(--sunken)),var(--bg)}
-/* ================= 定稿视觉（设计稿 C · NOVAI 时间线 / AI 导演台） ================= */
+/* ================= 定稿视觉（设计稿 C · Shotpad 时间线 / AI 导演台） ================= */
 /* 1) 去色相：五条轨只靠行高 + 轨头线性图标区分，底色统一走 ink 灰阶；深浅色由 --ink 自动翻转 */
 .cn-root{
   --clip-video:rgba(var(--ink),.12);

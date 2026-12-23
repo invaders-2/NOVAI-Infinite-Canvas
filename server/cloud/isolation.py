@@ -26,8 +26,8 @@ from server.local_host import is_loopback_request, is_remote_caller
 _TOKEN = r"[0-9a-f]{32}"
 # 生成链路共用宿主云令牌，局域网调用者拿到它就能用宿主的积分/账号生成
 HOST_CREDENTIALS_DETAIL = (
-    "宿主 NOVAI 云账号只在本机可用：局域网访问请在本机切回「自带 API Key」模式，"
-    "或在你自己的 NOVAI 里登录后生成"
+    "宿主 Shotpad 云账号只在本机可用：局域网访问请在本机切回「自带 API Key」模式，"
+    "或在你自己的 Shotpad 里登录后生成"
 )
 _SHARE_READ_PATTERNS = (
     re.compile(r"^/api/cloud/share/%s/?$" % _TOKEN),
@@ -69,4 +69,4 @@ def require_host_owner(request: Request) -> None:
         return None
     if is_share_credential_path(request.url.path, request.method):
         return None
-    raise AuthError("云账号只在本机可用；在别人的电脑上请用你自己的 NOVAI 登录", 403, "host_only")
+    raise AuthError("云账号只在本机可用；在别人的电脑上请用你自己的 Shotpad 登录", 403, "host_only")

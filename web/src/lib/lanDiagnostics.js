@@ -152,7 +152,7 @@ export function diagnosticsText(diagnostics) {
     const checks = checkList(Array.isArray(data.checks_list) ? data.checks_list : data.checks);
     const lines = [];
 
-    lines.push('NOVAI 网络诊断 · ' + stampText());
+    lines.push('Shotpad 网络诊断 · ' + stampText());
     lines.push('结论：' + summarizeText(summarize(data)));
 
     lines.push('');

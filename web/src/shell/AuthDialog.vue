@@ -31,11 +31,11 @@ const firstInput = ref(null);
 
 const firstAccount = computed(() => !auth.hasUsers);
 const inviteMode = computed(() => (firstAccount.value ? 'none' : auth.inviteRequired ? 'required' : 'optional'));
-const title = computed(() => ({ login: '登录 NOVAI', register: '创建账号', reset: '找回密码' })[view.value]);
+const title = computed(() => ({ login: '登录 Shotpad', register: '创建账号', reset: '找回密码' })[view.value]);
 const subtitle = computed(() => {
     if (view.value === 'reset') return '向管理员索取 6 位重置码（15 分钟内有效），再设一个新密码';
     if (view.value === 'register') {
-        if (firstAccount.value) return '这是这台 NOVAI 的第一个账号，注册后自动成为管理员';
+        if (firstAccount.value) return '这是这台 Shotpad 的第一个账号，注册后自动成为管理员';
         return inviteMode.value === 'required' ? '注册需要管理员发的邀请码' : '填好用户名和密码就能注册';
     }
     return auth.mode === 'optional' ? '登录后可以使用共享、协作等账号功能，不登录也能照常本机使用' : '登录后继续使用';
@@ -78,7 +78,7 @@ async function submit() {
         } else if (view.value === 'register') {
             const user = await register(username.value, password.value, inviteMode.value === 'none' ? '' : invite.value);
             const who = user && user.username ? user.username : '';
-            done(user && user.role === 'admin' ? '注册成功，' + who + ' 是这台 NOVAI 的管理员' : '注册成功，已登录：' + who);
+            done(user && user.role === 'admin' ? '注册成功，' + who + ' 是这台 Shotpad 的管理员' : '注册成功，已登录：' + who);
         } else {
             await resetPassword(username.value, code.value, password.value);
             const name = username.value;
@@ -120,7 +120,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
         <div v-else class="au-scrim" @click="close"></div>
 
         <div class="au-wrap" :class="{ modal: !page }">
-            <div v-if="page" class="au-brand"><NvLogo /><span>NOVAI</span></div>
+            <div v-if="page" class="au-brand"><NvLogo /><span>Shotpad</span></div>
             <section class="au-card" role="dialog" :aria-modal="page ? null : 'true'" aria-labelledby="au-title">
                 <button v-if="!page" type="button" class="au-x" aria-label="关闭" @click="close"><NvIcon name="x" /></button>
 

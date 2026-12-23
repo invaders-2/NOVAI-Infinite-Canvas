@@ -20,9 +20,9 @@ from collections import Counter
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 FACE_SWAP_CODE = "face_swap_disabled"
-FACE_SWAP_MESSAGE = "NOVAI 不提供换脸功能"
+FACE_SWAP_MESSAGE = "Shotpad 不提供换脸功能"
 TALKING_PORTRAIT_CODE = "talking_portrait_disabled"
-TALKING_PORTRAIT_MESSAGE = "NOVAI 暂不提供让人物开口说话的视频功能"
+TALKING_PORTRAIT_MESSAGE = "Shotpad 暂不提供让人物开口说话的视频功能"
 
 # ---------------------------------------------------------------------------
 # 词表（集中一处）

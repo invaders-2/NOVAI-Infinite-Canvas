@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://novai.local/schemas/novai-app-v1.schema.json",
   "title": "novai-app/v1",
-  "description": "NOVAI App 契约 v1.2 的 JSON Schema，供 AppRegistry.install() 校验 manifest.json。契约正文见 docs/app-contract.md（本文与之冲突时以契约为准）。本 schema 对 manifest 根对象与 capability 项均启用 additionalProperties:false，任何未声明字段都会被拒——这是故意的，契约冻结期需要靠机器拦住手滑。",
+  "description": "Shotpad App 契约 v1.2 的 JSON Schema，供 AppRegistry.install() 校验 manifest.json。契约正文见 docs/app-contract.md（本文与之冲突时以契约为准）。本 schema 对 manifest 根对象与 capability 项均启用 additionalProperties:false，任何未声明字段都会被拒——这是故意的，契约冻结期需要靠机器拦住手滑。",
   "type": "object",
   "required": [
     "format",

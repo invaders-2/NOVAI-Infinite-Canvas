@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """画布云端协作的本机代理（/api/cloud/collab/*，令牌只在本机后端，前端只连本机）。
 
-HTTP（都要求本机回环 + 已登录 NOVAI 云账号，见 docs/collab-client-api.md）：
+HTTP（都要求本机回环 + 已登录 Shotpad 云账号，见 docs/collab-client-api.md）：
     POST   /rooms                           {canvas_id, title?}  → {room, role, canvas_id, snapshot_uploaded}
     GET    /rooms/mine                                        → {rooms:[... 带 local_exists / local_canvas_id]}
     POST   /rooms/{id}/invite-friends        {user_ids, role}     → 网关透传
@@ -65,7 +65,7 @@ router = APIRouter(prefix="/api/cloud/collab", dependencies=[Depends(require_hos
 # WebSocket 不能挂 require_host_owner(Request)：单独一个 router，在握手内自己做回环判定
 ws_router = APIRouter()
 
-MSG_LOGIN_REQUIRED = "请先登录 NOVAI 账号"
+MSG_LOGIN_REQUIRED = "请先登录 Shotpad 账号"
 MSG_SNAPSHOT_TOO_LARGE = "画布快照超过 20MB，无法同步"
 MSG_MEDIA_TOO_LARGE = "单个素材超过 1GB 上限，无法同步"
 MSG_MEDIA_NOT_FOUND = "本机找不到这个素材文件"
@@ -85,7 +85,7 @@ REMOTE_IMPORT_MAX_REDIRECTS = 3
 
 # 素材重传 / 导入只认这些上游与云端主机（后缀匹配）；再叠加网关自己的域名与 NOVAI_COLLAB_IMPORT_HOSTS
 DEFAULT_IMPORT_HOSTS = (
-    "apimart.ai", "apib.ai", "getapib.org", "myqcloud.com", "novai.club", "novai.site",
+    "apimart.ai", "apib.ai", "getapib.org", "myqcloud.com", "novai.club", "novai.site", "shotpad.cn",
 )
 IMPORT_HOSTS_ENV = "NOVAI_COLLAB_IMPORT_HOSTS"
 
@@ -375,7 +375,7 @@ def _first_media_url(raw: Dict[str, Any]) -> str:
 def _canvas_next_node(item: Any, index: int) -> Optional[Dict[str, Any]]:
     """本机 classic 节点 → canvas-next CanvasNode（前端 sanitizeDoc 只认 kind/edges）。
 
-    已有 kind 的节点（NOVAI 画布正常保存的）原样透传，只补齐 kind / x / y / w / h / text；
+    已有 kind 的节点（Shotpad 画布正常保存的）原样透传，只补齐 kind / x / y / w / h / text；
     老画布只有 type 时按 novaiBackend.legacyKind 映射，并把首张媒体图补成 url。
     """
     if not isinstance(item, dict):
@@ -1176,7 +1176,7 @@ async def _checked_media_url(url: str) -> str:
         raise CloudError(400, "media_url_invalid", "素材地址端口不合法")
     if not _host_allowed(host):
         raise CloudError(403, "media_host_not_allowed",
-                         "只允许同步 NOVAI 上游 / 云端素材直链，这个域名不在白名单里")
+                         "只允许同步 Shotpad 上游 / 云端素材直链，这个域名不在白名单里")
     try:
         addresses = await _public_addresses(host)
     except CloudError:

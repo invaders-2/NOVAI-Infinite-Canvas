@@ -205,17 +205,17 @@ export async function exportPlanMp4({ clips, durationMs, srt, width, height, can
   return { relativePath, subtitlesDropped };
 }
 
-/* ---------------- NOVAI：后端 ffmpeg 渲染（/api/timeline/render） ---------------- */
+/* ---------------- Shotpad：后端 ffmpeg 渲染（/api/timeline/render） ---------------- */
 
 type NovaiTimeline = { render?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>> };
 const novaiTimeline = (): NovaiTimeline | undefined => hostRoot<{ timeline?: NovaiTimeline }>()?.timeline;
 
-/** NOVAI 宿主提供了时间线渲染接口 */
+/** Shotpad 宿主提供了时间线渲染接口 */
 export function novaiTimelineAvailable(): boolean { return typeof novaiTimeline()?.render === "function"; }
 
 export type NovaiRenderResult = { url: string; name: string; width: number; height: number; duration: number; subtitlesDropped: boolean };
 
-/** 渲染成 MP4，返回成片地址（落在 NOVAI 输出目录，可直接放回画布） */
+/** 渲染成 MP4，返回成片地址（落在 Shotpad 输出目录，可直接放回画布） */
 export async function renderTimelineNovai(payload: { clips: unknown[]; durationMs: number; width: number; height: number; srt?: string; subStyle?: unknown; filename?: string }): Promise<NovaiRenderResult> {
   const api = novaiTimeline();
   if (!api?.render) throw new Error("当前环境不支持导出 MP4");

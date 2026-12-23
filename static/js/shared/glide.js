@@ -1,4 +1,4 @@
-/* NOVAI 通用「滑块高亮」动效模块（移植 ReactBits GlideSelect 的 pill 交互）。
+/* Shotpad 通用「滑块高亮」动效模块（移植 ReactBits GlideSelect 的 pill 交互）。
 
    为什么不给每个选项加 :hover 底色，而是单独养一个滑块：
    悬停/选中/键盘光标三条路径都会改「谁被点亮」，各画各的底色就会逐格闪、且三套状态迟早对不上；

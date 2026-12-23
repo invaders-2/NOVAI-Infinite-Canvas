@@ -11,7 +11,7 @@ helper 不是主应用的一部分，而是 **便携 Electron 运行时副本**�
   复制到 `<userData>/updater/runtime`（Windows：`NOVAI-Updater.exe`；mac：`NOVAI-Updater.app`）。
 - 副本里的 `resources/app` 就是本目录（`desktop/update-helper`，打包时经 extraResources 复制到 `<resources>/update-helper`）。
   这样从老版本第一次升级也能用：老版本的 asar 里没有 helper 代码，不能指望它。
-- 异名的意义：Windows NSIS 静默安装会先 `taskkill /f /im NOVAI.exe`
+- 异名的意义：Windows NSIS 静默安装会先 `taskkill /f /im Shotpad.exe`
   （app-builder-lib/templates/nsis/include/allowOnlyOneInstallerInstance.nsh），helper 必须不是这个名字。
 
 `desktop/main.js` 里还有一条 `--novai-helper` 分流（在 `requestSingleInstanceLock` 之前），
@@ -109,8 +109,8 @@ E2E 会用 `NOVAI_HELPER_*_TIMEOUT_MS` 缩短 90s/120s 等待，并可用 `NOVAI
   注：退出码非 0 但 VERSION 已是目标版本时按设计仍算成功（硬证据是版本落地）。
 
 ### 2. taskkill 打不到 NOVAI-Updater.exe
-- 步骤：点重启后安装器运行期间执行 `tasklist | findstr NOVAI`，或看任务管理器进程名。
-- 预期：`NOVAI.exe` 消失、`NOVAI-Updater.exe` 还在（更新窗口没闪退），装完 helper 自己退出。
+- 步骤：点重启后安装器运行期间执行 `tasklist | findstr Shotpad`，或看任务管理器进程名。
+- 预期：`Shotpad.exe` 消失、`NOVAI-Updater.exe` 还在（更新窗口没闪退），装完 helper 自己退出。
 - 失败看：helper.log 是否断在某一阶段后不再写（被杀）；helper-progress 停在 replacing 不再更新；
   确认 `<userData>\updater\runtime\NOVAI-Updater.exe` 确实存在且进程名就是它。
 
@@ -145,7 +145,7 @@ E2E 会用 `NOVAI_HELPER_*_TIMEOUT_MS` 缩短 90s/120s 等待，并可用 `NOVAI
 
 ### 7. 任务栏图标 / DPI / 窗口句柄
 - 步骤：分别在 100% 与 150% 缩放下点重启；看窗口是否居中、内容是否变形、能否拖动、
-  错误态按钮是否能点、任务栏是否多出第二个 NOVAI 图标组。
+  错误态按钮是否能点、任务栏是否多出第二个 Shotpad 图标组。
 - 预期：480×360 无边框窗口居中、内容完整、页面 body 可拖动、按钮可点；
   任务栏不新增第二组图标（AppUserModelID 与主应用一致）。
 - 失败看：helper.log 的 `[win] 窗口已显示` 与 `[win] 加载页面失败`；

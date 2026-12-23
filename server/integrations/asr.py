@@ -129,7 +129,7 @@ _EN_ASR_PROMPT = ("Transcribe this recording verbatim. Do not translate or summa
                   "write in the language the speaker used. When Chinese and English are mixed, "
                   "keep the English words and their correct spelling. Keep proper nouns such as "
                   "names, brands, products and abbreviations in their common spelling "
-                  "(for example NOVAI, Midjourney, ChatGPT, iPhone), and keep Chinese names and "
+                  "(for example Shotpad, Midjourney, ChatGPT, iPhone), and keep Chinese names and "
                   "place names in their correct characters. Keep numbers and punctuation. "
                   "Only output the transcript, with no timestamps, numbering or speaker labels; "
                   "if nobody speaks, output exactly: no speech.")
@@ -179,7 +179,7 @@ def _resolve_provider(provider: str, model: str) -> Tuple[bool, str]:
 
     resolver = deps.get("resolve_chat_provider")
     if resolver is None:
-        return False, "语音转写服务未就绪：缺少平台解析依赖，请重启 NOVAI 后再试。"
+        return False, "语音转写服务未就绪：缺少平台解析依赖，请重启 Shotpad 后再试。"
     try:
         resolver(provider, model, "")
     except Exception as exc:

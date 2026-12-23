@@ -332,7 +332,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div class="clg" role="dialog" aria-modal="true" aria-label="登录 NOVAI">
+    <div class="clg" role="dialog" aria-modal="true" aria-label="登录 Shotpad">
         <!-- 闸门整屏盖住标题栏，所以自绘一条 44px 拖动条（低于 48px 上内边距，不压表单）；mac 红绿灯由系统画 -->
         <div v-if="winKind !== 'web'" class="clg-drag" @mousedown="dragStart" aria-hidden="true"></div>
         <div v-if="winKind === 'windows'" class="clg-win">
@@ -344,7 +344,7 @@ onBeforeUnmount(() => {
             <!-- Step 1: Welcome -->
             <section class="clg-panel clg-welcome" :class="{ on: step === 'welcome' }" :aria-hidden="step !== 'welcome'">
                 <div class="clg-mark lg"><NvLogo /></div>
-                <h1>欢迎使用 NOVAI</h1>
+                <h1>欢迎使用 Shotpad</h1>
                 <p class="clg-sub">登录后使用云端积分</p>
                 <div class="clg-acts">
                     <button type="button" class="clg-primary lg" @click="go('form')">登录</button>
@@ -355,7 +355,7 @@ onBeforeUnmount(() => {
             <!-- Step 2: Email -->
             <section class="clg-panel clg-form" :class="{ on: step === 'form' }" :aria-hidden="step !== 'form'">
                 <div class="clg-mark sm"><NvLogo /></div>
-                <h2>登录 NOVAI</h2>
+                <h2>登录 Shotpad</h2>
                 <p class="clg-sub">输入邮箱继续，没有账号会自动创建</p>
                 <form class="clg-f" @submit.prevent="onSendEmail" novalidate>
                     <input ref="emailInput" v-model.trim="email" class="clg-field" type="email" autocomplete="email"
@@ -468,7 +468,7 @@ onBeforeUnmount(() => {
                 <div class="clg-check"><NvIcon name="check" /></div>
                 <h2>已登录</h2>
                 <p class="clg-mail">{{ cloud.email || email }}</p>
-                <button type="button" class="clg-primary" @click="enterApp">进入 NOVAI</button>
+                <button type="button" class="clg-primary" @click="enterApp">进入 Shotpad</button>
             </section>
         </main>
 

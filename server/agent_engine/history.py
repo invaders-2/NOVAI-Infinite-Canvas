@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Codex 运行的 NOVAI 线程写入：main 注入 append，本模块只做参数适配。
+"""Codex 运行的 Shotpad 线程写入：main 注入 append，本模块只做参数适配。
 
 线程存储（data/agent_threads）仍是 main 的 agent_thread_append；搬出来的只是
 「Codex 运行怎么把用户消息 / 最终回复拼成 records」这一层，避免 main 继续长。

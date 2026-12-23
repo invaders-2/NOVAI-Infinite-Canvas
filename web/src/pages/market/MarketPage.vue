@@ -154,7 +154,7 @@ onBeforeUnmount(() => { window.removeEventListener('novai-page-focus', onFocus);
             </nav>
 
             <div v-if="loading" class="mk-skel"><div class="nv-skel big"></div><div class="row"><div class="nv-skel"></div><div class="nv-skel"></div><div class="nv-skel"></div></div></div>
-            <div v-else-if="failed" class="mk-empty"><b>应用市场加载失败</b><span>请确认 NOVAI 服务正在运行</span><button type="button" class="nv-btn sm" @click="load">重试</button></div>
+            <div v-else-if="failed" class="mk-empty"><b>应用市场加载失败</b><span>请确认 Shotpad 服务正在运行</span><button type="button" class="nv-btn sm" @click="load">重试</button></div>
 
             <template v-else>
                 <!-- 推荐 / 插件：两页共用同一块插件区，卡片只写一份 -->
@@ -201,7 +201,7 @@ onBeforeUnmount(() => { window.removeEventListener('novai-page-focus', onFocus);
                         <p v-if="tab !== 'rec'" class="lead">插件就是 MCP 服务，启用后画布助手能调用它们提供的工具。</p>
                         <div class="pl-grid">
                             <div v-if="hit('联网搜索 网页')" class="pl">
-                                <div class="top"><span class="ico"><NvIcon name="globe" /></span><div class="nm"><b>联网搜索</b><span class="by">NOVAI 内置</span></div></div>
+                                <div class="top"><span class="ico"><NvIcon name="globe" /></span><div class="nm"><b>联网搜索</b><span class="by">Shotpad 内置</span></div></div>
                                 <p>让画布助手搜索公开网页、读取网页正文，查资料、找参考时用。</p>
                                 <div class="ft"><span class="tools">2 个工具</span><button type="button" class="nv-btn sm" :class="{ primary: !web }" :disabled="web === null" @click="toggleWeb"><NvIcon v-if="web" name="check" />{{ web ? '已开启' : '开启' }}</button></div>
                             </div>
@@ -296,7 +296,7 @@ onBeforeUnmount(() => { window.removeEventListener('novai-page-focus', onFocus);
                         </div>
                         <div class="pl-grid" :style="{ marginTop: installedStore.length ? '16px' : '0' }">
                             <div v-if="web" class="pl">
-                                <div class="top"><span class="ico"><NvIcon name="globe" /></span><div class="nm"><b>联网搜索</b><span class="by">NOVAI 内置</span></div></div>
+                                <div class="top"><span class="ico"><NvIcon name="globe" /></span><div class="nm"><b>联网搜索</b><span class="by">Shotpad 内置</span></div></div>
                                 <p>让画布助手搜索公开网页、读取网页正文。</p>
                                 <div class="ft"><span class="tools">2 个工具</span><button type="button" class="nv-btn sm" @click="toggleWeb">关闭</button></div>
                             </div>

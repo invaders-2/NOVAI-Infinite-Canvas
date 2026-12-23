@@ -3,12 +3,12 @@ name: photoshop-recipes
 description: Photoshop 配方选择表：去背/抠图/白底/修人像/磨皮/调色/电影感/网页导出/九宫格/批量水印/证件照/贴图替换，先查表再调工具。
 ---
 
-## 中文速览（原文为英文；这一段是 NOVAI 的接线说明，必须连同下文一起遵守）
+## 中文速览（原文为英文；这一段是 Shotpad 的接线说明，必须连同下文一起遵守）
 
 这是一张「用户说什么 → 调哪个 Photoshop 工具」的配方路由表。用户说去背、抠图、白底、透明背景、修人像、磨皮、调色、电影感、网页导出、九宫格、批量水印、证件照、贴图替换、换天空时，先在下表找到对应配方再调工具；不要自己临时拼脚本或用 execute_script 绕路。
 
-- **工具名前缀**：下文写 `photoshop_xxx`，在 NOVAI 里实际调用名是 `mcp__photoshop__photoshop_xxx`（例如 `mcp__photoshop__photoshop_recipe_remove_background`）。MCP 总开关没开时先提示用户去「设置 → 插件 → MCP 服务」打开。
-- **ps.* 是提示词不是工具**：下文 `ps.xxx` 指 MCP 的 prompts/get，NOVAI 只暴露工具、没有 prompts。遇到 `ps.xxx` 就按同名的 `photoshop_recipe_xxx` 工具直接做；指南类（如 `ps.color_correct`、`ps.dodge_burn_guide`）按其描述手动串工具。
+- **工具名前缀**：下文写 `photoshop_xxx`，在 Shotpad 里实际调用名是 `mcp__photoshop__photoshop_xxx`（例如 `mcp__photoshop__photoshop_recipe_remove_background`）。MCP 总开关没开时先提示用户去「设置 → 插件 → MCP 服务」打开。
+- **ps.* 是提示词不是工具**：下文 `ps.xxx` 指 MCP 的 prompts/get，Shotpad 只暴露工具、没有 prompts。遇到 `ps.xxx` 就按同名的 `photoshop_recipe_xxx` 工具直接做；指南类（如 `ps.color_correct`、`ps.dodge_burn_guide`）按其描述手动串工具。
 - **先看状态、后出预览**：动手前 `mcp__photoshop__photoshop_get_state` 确认 Photoshop 连接正常；改完 `mcp__photoshop__photoshop_get_preview` 出图给用户看，不要只口述成功。
 - **一次只做一件事**：配方工具本身就是一次可撤销操作，别把多个配方链在一起；用户提多个要求时逐个确认。
 

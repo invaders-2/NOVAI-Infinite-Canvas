@@ -277,7 +277,7 @@ class CloudAccountUITest(unittest.TestCase):
         self.assertEqual(self.stub.calls[-1]["params"]["resolution"], "1K")
 
     def test_402_verbatim_gateway_detail_passthrough(self) -> None:
-        raw_dispute = "账户有拒付，请联系 NOVAI"
+        raw_dispute = "账户有拒付，请联系 Shotpad"
         err1 = cloud_client.map_status(402, {
             "code": "DISPUTE_PAUSED",
             "detail": raw_dispute,

@@ -139,7 +139,7 @@ def scripts_appendix(manifest: Dict[str, Any]) -> str:
     scripts = list(manifest.get("scripts") or [])
     if not scripts:
         return ""
-    lines = ["", "", "## 附录：技能包脚本（NOVAI 自动生成）",
+    lines = ["", "", "## 附录：技能包脚本（Shotpad 自动生成）",
              "本技能包带有可执行脚本。需要运行时调用工具 run_skill_script（skill=本技能 id，script=下面的相对路径，"
              "args=命令行参数列表）。每次运行前都会弹确认卡，用户点「执行」后才会在技能目录里运行，超时会被终止。",
              "要产出文件时，把输出路径写成参数里的 {output_dir}（运行时替换成本次的输出目录），"

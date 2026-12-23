@@ -92,7 +92,7 @@ export function openCommunityAuthor(itemId) { state.communityAuthor = String(ite
 export function closeCommunityAuthor() { state.communityAuthor = ''; }
 export function bumpCommunity() { state.communityRefresh += 1; }
 
-// ── NOVAI 云账号登录门槛 & 独立充值页 ──
+// ── Shotpad 云账号登录门槛 & 独立充值页 ──
 export function openCloudLogin() { state.cloudLoginOpen = true; }
 export function closeCloudLogin() { state.cloudLoginOpen = false; }
 export function openRechargePage(section = 'packs') {

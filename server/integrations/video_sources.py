@@ -4,7 +4,7 @@
 
 为什么这样选（实测结论，见汇报）：
 - 本机没有本地语音转写：ffmpeg 未编译 whisper 滤镜，也没有 whisper / faster-whisper。
-  云转写走 NOVAI 已配置的对话平台（优先级：环境变量 NOVAI_ASR_PROVIDER / NOVAI_ASR_MODEL，
+  云转写走 Shotpad 已配置的对话平台（优先级：环境变量 NOVAI_ASR_PROVIDER / NOVAI_ASR_MODEL，
   其次用户在「设置 → 通用 → 视频口播转写」写入 data/settings.json 的 asr，最后
   config/capability_inputs.json 的 video.asr）：ffmpeg 抽 16k 单声道音轨后按 OpenAI
   input_audio 形状请求，实测 gemini-3-flash-preview 能逐字转写中文口播。
@@ -206,7 +206,7 @@ def _extract_link_text(raw: bytes, content_type: str) -> Dict[str, Any]:
 _ASR_CONFIG_FILE = os.path.join(input_sources._project_root(), "config", "capability_inputs.json")
 _ASR_PROMPT = ("把这段录音里的话逐字转写出来，不要翻译、不要总结；说话人说什么语言就写什么语言。"
                "中英文混说时保留英文原词和正确拼写；人名、品牌名、产品名、缩写等专有名词按常见写法保留"
-               "（例如 NOVAI、Midjourney、ChatGPT、iPhone）；中文人名、地名保留正确用字。"
+               "（例如 Shotpad、Midjourney、ChatGPT、iPhone）；中文人名、地名保留正确用字。"
                "保留数字和标点，只输出转写文本，不要输出时间戳、序号或说话人标签。"
                "如果没有人说话，只输出：无语音。")
 
@@ -460,11 +460,11 @@ def render_video_block(video: Optional[Dict[str, Any]],
             shown = [mapped.get(str(frame.get("path")), str(frame.get("path"))) for frame in frames]
             bridged = any(shown[i] != str(frames[i].get("path")) for i in range(len(frames)))
             if bridged:
-                lines.append("关键帧（NOVAI 用 ffmpeg 抽出，共 %d 张，已复制到 OpenClaw 允许目录，"
+                lines.append("关键帧（Shotpad 用 ffmpeg 抽出，共 %d 张，已复制到 OpenClaw 允许目录，"
                              "用 read 工具查看；不要用 image 工具：它依赖 OpenClaw 图像描述模型，"
                              "本机未配置可用的 provider/key，每次调用会超时 60 秒）：" % len(frames))
             else:
-                lines.append("关键帧（NOVAI 用 ffmpeg 抽出，共 %d 张，用 read 工具查看图片）：" % len(frames))
+                lines.append("关键帧（Shotpad 用 ffmpeg 抽出，共 %d 张，用 read 工具查看图片）：" % len(frames))
             for index, frame in enumerate(frames):
                 lines.append("- %s（第 %s 秒，%s 字节）"
                              % (shown[index], frame.get("seconds"), frame.get("bytes")))
