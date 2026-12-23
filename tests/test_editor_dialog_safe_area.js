@@ -66,7 +66,12 @@ const zPop = Number((cnCss.match(/\.cn-root #pop,.*?\{position:fixed;z-index:(\d
 const zModal = Number((cnCss.match(/\.cn-root \.modal-bg\{position:fixed;inset:0;z-index:(\d+)/) || [])[1]);
 assert.strictEqual(zScrim, 50, 'tle-scrim z-index = 50（与旧全屏同层）');
 assert(zScrim < zPop && zPop < zModal, 'tle-scrim 低于 #pop 和重拍弹窗（modal-bg）');
-assert(cnCss.includes('.cn-root .ie-dialog.tl .tle-lanes{max-height:42cqh;overflow-y:auto}'), '轨道区 max-height 用 42cqh（容器高度）');
+assert(cnCss.includes('.cn-root .ie-dialog.tl .tle-lanes{max-height:42cqh;overflow-y:auto;min-height:0}'), '轨道区 max-height 用 42cqh（容器高度）');
+assert(cnCss.includes('.cn-root .ie-dialog.tl .tle-mon{min-height:clamp(110px,26cqh,240px)}'), '弹窗预览最小高改成响应式 clamp(110px,26cqh,240px)，不再写死 240px');
+assert(cnCss.includes('.cn-root .ie-dialog.tl .tle-main,\n.cn-root .ie-dialog.tl .tle-stage{min-height:0;overflow:hidden}'), 'main / stage min-height:0 + overflow:hidden，防止小窗撑破重叠');
+assert(tleSrc.includes('import { closePop, modalOpen, openModal, openPop, popOpen } from "./overlay";'), 'TimelineEditor 从 overlay 引入 modalOpen');
+assert(tleSrc.includes('if (modalOpen() || tg?.closest?.("#modal, .modal-bg")) return;'), 'onWinKey：系统 modal 开着时（含 focus 在 modal 内）先让路，不抢 Esc / 空格 / Delete');
+assert(tleSrc.includes('|| modalOpen();'), 'onWinDown 把 modalOpen() 也计入 menuWasOpen，点 modal 外部不连带关时间线');
 assert(cnCss.includes('.cn-root .tle{container-type:size;'), '.tle 自带 container-type:size，42cqh 按它算');
 
 /* ---------- 1680×963：算出来弹窗落在红绿灯 & 顶栏下面 ---------- */

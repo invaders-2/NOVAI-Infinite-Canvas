@@ -47,7 +47,7 @@ import { SegPicker } from "./SegRetake";
 import { mentionToken } from "../mentions";
 import { addFiles } from "../actions";
 import { clipable, clipFromNode, syncTimelineEdges } from "../playlist";
-import { closePop, openModal, openPop, popOpen } from "./overlay";
+import { closePop, modalOpen, openModal, openPop, popOpen } from "./overlay";
 import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, needsCompositor, nextOf, prevOf, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_LEN, moveGroupTo, normalize, place, RATIOS, renderPlan, RESES, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
 import { grabThumb, recordWebM, TimelinePlayer, type SubStyle } from "../timelinePlayer";
 import { exportMp4Browser } from "../timelineExportMp4";
@@ -1073,6 +1073,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
     setLoop(true);
   };
   const onKey = (e: React.KeyboardEvent) => {
+    if (modalOpen()) return;   // 上层系统弹窗开着：焦点仍在 .tle 上时，React onKeyDown 这一层也要让路
     const k = e.key.toLowerCase();
     if ((e.metaKey || e.ctrlKey) && k === "a") { e.preventDefault(); e.stopPropagation(); setSel(new Set(visRaw.map((c) => c.id))); return; }
     if ((e.metaKey || e.ctrlKey) && k === "z") { const tag0 = (e.target as HTMLElement).tagName; if (tag0 === "INPUT" || tag0 === "TEXTAREA") return; e.preventDefault(); e.stopPropagation(); if (e.shiftKey) store.redo(); else store.undo(); return; }
@@ -1125,9 +1126,12 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
     const isEditable = (tg: HTMLElement | null) => !!tg && !!tg.closest && !!tg.closest("input,textarea,select,[contenteditable='true']");
     const inMenu = (tg: HTMLElement | null) => !!tg && !!tg.closest && !!tg.closest("#pop");
     let menuWasOpen = false; let scrimDown = false;
-    const onWinDown = () => { menuWasOpen = popOpen() || !!moreLive.current || !!retakeLive.current; };
+    const onWinDown = () => { menuWasOpen = popOpen() || !!moreLive.current || !!retakeLive.current || modalOpen(); };
     const onWinKey = (e: KeyboardEvent) => {
       const tg = e.target as HTMLElement | null;
+      // 上层系统弹窗（#modal / .modal-bg，例如 ffmpeg 缺失）开着：window 捕获早于 modal 的 document 捕获，
+      // 这里必须先让路，否则 Esc 会先关掉底下时间线、空格 / Delete / C 也会穿透到底下。
+      if (modalOpen() || tg?.closest?.("#modal, .modal-bg")) return;
       if (e.key === "Escape") {
         if (popOpen() || inMenu(tg)) return;      // 菜单自己收（overlay 的 document 捕获阶段会先处理）
         if (moreLive.current) { e.preventDefault(); e.stopPropagation(); setMore(null); return; }
@@ -1139,6 +1143,7 @@ export function TimelineEditor({ node, full, onFull }: { node: CanvasNode; full?
         if (busyLive.current) return;              // 导出 / AI 剪辑进行中：Esc 不关弹窗
         onFull?.(false); return;
       }
+      if (modalOpen() || tg?.closest?.("#modal, .modal-bg")) return;
       if (isEditable(tg) || inMenu(tg) || (tg && tg.closest && tg.closest(".tle-rt-bg"))) return;
       if (tg && root.current && root.current.contains(tg)) return;  // .tle 自己的 onKey 会处理
       onKeyLive.current(e as unknown as React.KeyboardEvent);
