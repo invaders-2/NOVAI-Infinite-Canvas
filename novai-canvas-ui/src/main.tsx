@@ -38,8 +38,13 @@ function navigate(route: string) {
 }
 
 function backToList() {
+  // 外壳里由外壳直接切回 Vue 列表页：绝不能再把 iframe 指向旧 canvas-list.html，
+  // 否则外壳要等它 load 完才知道「回到列表了」，中间会闪一下旧列表画面。
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: "novai:canvas-back-to-list" }, location.origin);
+    return;
+  }
   const project = params.get("project") || "default";
-  if (window.parent && window.parent !== window) window.parent.postMessage({ type: "navigate", route: "canvas" }, location.origin);
   location.href = `/static/canvas-list.html?project=${encodeURIComponent(project)}`;
 }
 

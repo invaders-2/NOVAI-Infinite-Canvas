@@ -2,7 +2,7 @@
 //   外壳 → 页面：studio-theme / studio-lang / studio-ui-scale / studio-ui-scale-pause / canvas-focus / open-canvas
 //               providers-changed / workflows-changed / comfy-instances-changed（设置变更转发）
 //               cloud_status / canvas_updated（发给当前页）/ asset_library_updated（发给所有页）
-//   页面 → 外壳：navigate {route, canvasId?} / settings-iframe-overlay {open}
+//   页面 → 外壳：navigate {route, canvasId?} / settings-iframe-overlay {open} / novai:canvas-back-to-list
 import { state, PAGE_IDS, rememberActive, openCloudLogin, openRechargePage, openSettingsTab } from './store.js';
 
 const listeners = { overlay: [] };
@@ -123,6 +123,12 @@ function onMessage(event) {
         if (!PAGE_IDS.includes(d.route)) return;
         navigate(d.route);
         if (d.canvasId) openLegacyWithCanvasId(d.route, d.canvasId);
+        return;
+    }
+    // 编辑器菜单「返回画布列表」：直接收起编辑器、显示 Vue 列表。
+    // 不要再让 iframe 先加载旧 canvas-list.html 再靠 load 事件兜底——那一帧会闪出旧列表。
+    if (d.type === 'novai:canvas-back-to-list') {
+        if (state.active === 'canvas' && state.canvasOpen) closeCanvas();
         return;
     }
     // 画布分享菜单点「发布到社区 / 编辑信息」：由外壳弹出发布弹窗（画布是 iframe，弹窗只有外壳有）
