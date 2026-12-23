@@ -176,12 +176,11 @@ class SkillGateCodexTests(unittest.TestCase):
         self.assertIsNone(main._agent_skill_gate_check(
             "run_generation", {"canvas_id": self.canvas_id, "node_id": "n_img"}))
 
-    def test_run_downstream_apply_template_and_lipsync_gated(self):
+    def test_run_downstream_and_apply_template_gated(self):
         self.begin()
         self.enter()
         cases = (("run_downstream", {"node_id": "n1"}),
-                 ("apply_template", {"template": "tpl"}),
-                 ("lipsync_video", {"prompt": "新台词", "reference_video": "/assets/clips/a.mp4"}))
+                 ("apply_template", {"template": "tpl"}))
         for tool, args in cases:
             blocked = self.assert_blocked(tool, args)
             self.assertIn("方案", blocked["error"])

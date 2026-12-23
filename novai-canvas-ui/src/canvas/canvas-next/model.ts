@@ -55,7 +55,7 @@ export type MjVideoSpec = {
   billingByTier: Record<string, string>;
 };
 export type ImageParams = { model: string; ratio: string; size: string; /** 尺寸档（1K/2K/4K，来自方案卡 settings；原图比例按它算显式 WxH） */ resolution?: string; /** 「原图比例」选中的显式 WxH（不填则沿用尺寸档） */ sourceSize?: string; count: number; search: boolean; style: string; camera: CameraParams; mj?: MjParams; /** 质量档（后端 caps.qualities 里的一档）；不填 / auto = 不传 = 上游默认 */ quality?: string; /** 先思考（只有 caps.thinking_mode 的模型有）；undefined = 不传，交给模型决定 */ thinking?: boolean; /** 输出格式（后端 caps.output_formats）：gif / svg；不填 = 静态图（不发字段） */ outputFormat?: "gif" | "svg"; /** GIF 帧数（只有 outputFormat=gif 时下发）；不填 = caps 默认 9 */ frameCount?: number; /** GIF 每帧时长 ms（只有 outputFormat=gif 时下发）；不填 = 200 */ frameDuration?: number; /** 背景（后端 caps.native_background / caps.background）：不填 = 不传字段（跟随上游默认）；transparent 只给原生透明背景的模型，auto / opaque 只给 mai 这类声明了枚举的模型 */ background?: "transparent" | "auto" | "opaque"; /** 长图用途（后端 caps.skill，kling-v4-long-image 必填）：ecommerce / webpage */ skill?: string; /** 长图篇幅（后端 caps.length，只在 skill=ecommerce 生效）：short / medium / long */ length?: string; /** 系列模式张数（后端 caps.series，kling-v4-image 2–4）：不填 = 按普通 n 张出 */ seriesImages?: number; /** 长图 webpage 模式的角色图（caps.skill 含 webpage 才有）：值是输入节点的 id，最多 1 风格 + 1 主体 */ refRoles?: { style?: string; subject?: string } };
-export type VideoMode = "文生视频" | "首帧" | "首尾帧" | "参考生视频" | "视频编辑" | "视频延长" | "参考视频生视频" | "数字人";
+export type VideoMode = "文生视频" | "首帧" | "首尾帧" | "参考生视频" | "视频编辑" | "视频延长" | "参考视频生视频";
 export type VideoParams = { model: string; mode: VideoMode; ratio: string; res: string; dur: number; sound: boolean; times: number; /** 固定种子（只有 caps.seed 的模型有）：0–2147483647；空 = 随机 */ seed?: number; /** 水印（只有 caps.watermark 的模型有）：只有明确开才随请求下发 */ watermark?: boolean; /** 多镜头（高级设置） */ multiShot?: boolean; /** 生成模式（4K / 标准 / 专业…，仅规格声明的模型可用） */ genMode?: string; /** 极速模式（仅规格声明的模型可用） */ turbo?: boolean; /** 草稿模式（Seedance 两段式）：先按草稿档出 480p，满意后再出成片；只有 caps.draft 的模型可用 */ draft?: boolean; /** 成片步：草稿任务 id（这一段只发 model + draft_task_id + resolution，其余字段后端会忽略） */ draftTaskId?: string;
   /** Midjourney 图生视频（只有 caps.mj_video 的模型带，其它模型一律不下发）：运动幅度 low / high */
   motion?: string;
@@ -254,7 +254,6 @@ export const VMODES: Record<VideoMode, { api: string; need: string }> = {
   "视频编辑": { api: "video_edit", need: "连入 1 段视频，用提示词改它" },
   "视频延长": { api: "video_extend", need: "连入 1 段视频，接着往后生成" },
   "参考视频生视频": { api: "reference_video_to_video", need: "连入视频作动作 / 运镜参考" },
-  "数字人": { api: "digital_human", need: "1 张人像 + 1 段音频，生成口播" },
 };
 
 /* ---------- 视频「使用区间」：按版本持久化，播放循环 / 截帧 / 下载都按它 ---------- */
@@ -755,7 +754,7 @@ const PRESETS: Array<{ re: RegExp; spec: Partial<ModelSpec> & { kind: GenKind } 
   { re: /sdxl|comfy|stable/i, spec: { kind: "image", tags: ["本机"], ratios: ["1:1", "4:3", "3:4", "16:9", "9:16"], sizes: ["1K"], maxRefs: 1, i2i: true, batch: [1, 2, 4], secs: 6, local: true } },
   { re: /seedance/i, spec: { kind: "video", tags: ["1080P"], modes: ["文生视频", "首帧", "首尾帧", "参考生视频", "视频编辑", "视频延长"], ratios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"], res: ["480p", "720p", "1080p"], durs: [5, 10, 15], maxRefs: 9, times: [1, 2, 4], audio: true, secs: 120 } },
   { re: /veo/i, spec: { kind: "video", tags: ["有声"], modes: ["文生视频", "首帧", "首尾帧", "参考生视频", "视频延长"], ratios: ["16:9", "9:16"], res: ["720p", "1080p"], durs: [4, 6, 8], maxRefs: 3, audio: true, times: [1, 2], secs: 120 } },
-  { re: /kling|可灵/i, spec: { kind: "video", tags: ["热门"], modes: ["文生视频", "首帧", "首尾帧", "参考生视频", "参考视频生视频", "数字人"], ratios: ["16:9", "9:16", "1:1"], res: ["720p", "1080p"], durs: [5, 10], maxRefs: 4, times: [1, 2], secs: 120 } },
+  { re: /kling|可灵/i, spec: { kind: "video", tags: ["热门"], modes: ["文生视频", "首帧", "首尾帧", "参考生视频", "参考视频生视频"], ratios: ["16:9", "9:16", "1:1"], res: ["720p", "1080p"], durs: [5, 10], maxRefs: 4, times: [1, 2], secs: 120 } },
   { re: /hailuo|minimax.*video|wan|runway|sora|pika|vidu/i, spec: { kind: "video", tags: [], modes: ["文生视频", "首帧", "首尾帧"], ratios: ["16:9", "9:16", "1:1"], res: ["720p", "1080p"], durs: [5, 10], maxRefs: 2, times: [1], secs: 120 } },
   { re: /mureka|suno|music/i, spec: { kind: "audio", tags: ["音乐"], kinds: ["音乐", "配音", "音效"], adurs: ["自适应", "15s", "30s", "60s"], secs: 10 } },
   { re: /eleven|tts|speech|voice/i, spec: { kind: "audio", tags: ["配音"], kinds: ["配音", "音效"], adurs: ["自适应", "15s", "30s"], secs: 8 } },
@@ -1010,7 +1009,10 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
     }
     if (m.res && m.res.length && !m.res.includes(q.res)) q.res = nearestTier(m.res, q.res);
     q.dur = clampVideoDuration(m, q.dur);
-    if (m.modes && m.modes.length && !m.modes.includes(q.mode)) q.mode = m.modes[0];
+    if (String(q.mode) === "数字人") {
+      // 旧画布里的「数字人」已下线：能选首帧就回落首帧（否则模型第一档），不让节点打不开。
+      q.mode = (m.modes || []).includes("首帧") ? "首帧" : ((m.modes || [])[0] || "首帧");
+    } else if (m.modes && m.modes.length && !m.modes.includes(q.mode)) q.mode = m.modes[0];
     // 次数：只在 caps 声明的档位里取（没声明 / 只有 1 档就固定 1，面板不渲染这个控件）
     const timesList = (m.times || []).filter((n) => Number.isFinite(Number(n)) && Number(n) >= 1).map(Number);
     if (!timesList.includes(Math.floor(Number(q.times) || 1))) q.times = timesList.includes(1) ? 1 : (timesList[0] ?? 1);
@@ -1482,15 +1484,17 @@ function reverseJudge(graph: DocGraph, doc: CanvasDoc, ids: string[]): ConnJudge
 export type VideoInputCounts = { images: number; videos: number; audios: number };
 
 /**
- * 视频方式按**有效输入**选：有视频 → 参考视频生视频 / 视频延长；人像 + 音频 → 数字人；
+ * 视频方式按**有效输入**选：有视频 → 参考视频生视频 / 视频延长；
  * 只有图 → 首帧 / 首尾帧 / 参考生视频；什么都没有 → 文生视频。模型不支持时退到最接近的一档。
+ * 「数字人」视频方式 2026-12-23 起已下线，不再按图 + 音频自动推断。
  * 单独抽出来是因为请求组装会剔除「来源连线」，剔除后不能再用文档上的连线数来选。
  */
 export function videoModeForCounts(modes: VideoMode[] | undefined | null, counts: VideoInputCounts): VideoMode | null {
   const list = modes == null ? (["文生视频"] as VideoMode[]) : modes;
   if (!list.length) return null; // 空 modes = 后端声明没有生成方式（如 Context-IR 这类提示词模型）
   const { images: imgs, videos: vids, audios: auds } = counts;
-  const want: VideoMode = vids ? (imgs ? "参考视频生视频" : "视频延长") : auds && imgs ? "数字人" : imgs === 0 ? "文生视频" : imgs === 1 ? "首帧" : imgs === 2 ? "首尾帧" : "参考生视频";
+  const _auds = auds; // 音频输入不再触发「数字人」：已下线的视频方式，不能自动推断回来
+  const want: VideoMode = vids ? (imgs ? "参考视频生视频" : "视频延长") : imgs === 0 ? "文生视频" : imgs === 1 ? "首帧" : imgs === 2 ? "首尾帧" : "参考生视频";
   if (list.includes(want)) return want;
   if (vids && list.includes("视频编辑")) return "视频编辑";
   const alt: VideoMode = imgs ? "参考生视频" : "文生视频";
@@ -1500,7 +1504,6 @@ export function videoModeForCounts(modes: VideoMode[] | undefined | null, counts
 /** 这个生成方式是不是依赖某类输入（视频 / 音频）：这类输入没了就不能继续用它 */
 export function videoModeMissingInput(mode: VideoMode, counts: VideoInputCounts): boolean {
   if (mode === "参考视频生视频" || mode === "视频编辑" || mode === "视频延长") return counts.videos === 0;
-  if (mode === "数字人") return counts.audios === 0;
   return false;
 }
 

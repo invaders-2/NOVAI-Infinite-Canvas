@@ -58,12 +58,12 @@ export function rolesFor(kind: GenKind, p: unknown, m: ModelSpec | undefined, in
       const role: GenInput["role"] | null = i === 0 ? "first_frame" : i === 1 && mjVideo.supportsEndFrame ? "last_frame" : null;
       role ? roles.set(x.edge.id, role) : ignored.add(x.edge.id);
     } else if (x.node.kind === "image") {
-      const r: GenInput["role"] | null = mode === "首帧" ? (i === 0 ? "first_frame" : null) : mode === "首尾帧" ? (i === 0 ? "first_frame" : i === 1 ? "last_frame" : null) : mode === "参考生视频" || mode === "视频编辑" || mode === "参考视频生视频" ? (i < (m?.maxRefs ?? 0) ? "reference" : null) : mode === "数字人" ? (i === 0 ? "portrait" : null) : null;
+      const r: GenInput["role"] | null = mode === "首帧" ? (i === 0 ? "first_frame" : null) : mode === "首尾帧" ? (i === 0 ? "first_frame" : i === 1 ? "last_frame" : null) : mode === "参考生视频" || mode === "视频编辑" || mode === "参考视频生视频" ? (i < (m?.maxRefs ?? 0) ? "reference" : null) : null;
       r ? roles.set(x.edge.id, r) : ignored.add(x.edge.id);
     } else if (x.node.kind === "video") {
       ["视频编辑", "视频延长", "参考视频生视频"].includes(mode) && ins.filter((y) => y.node.kind === "video")[0] === x ? roles.set(x.edge.id, mode === "参考视频生视频" ? "reference_video" : "source_video") : ignored.add(x.edge.id);
     } else if (x.node.kind === "audio") {
-      mode === "数字人" && ins.filter((y) => y.node.kind === "audio")[0] === x ? roles.set(x.edge.id, "driving_audio") : ignored.add(x.edge.id);
+      ignored.add(x.edge.id); // 「数字人」已下线：音频输入不再分配 driving_audio 角色
     }
   }
   return { roles, ignored };

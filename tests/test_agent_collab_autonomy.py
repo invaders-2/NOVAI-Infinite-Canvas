@@ -110,8 +110,7 @@ class GatePureFunctionTests(unittest.TestCase):
     def test_defer_ignored_generation_still_needs_confirmation(self):
         """run_downstream / apply_template / lipsync_video 即使 defer 也真提交上游：协作档照样先确认。"""
         for step in ({"tool": "run_downstream", "args": {"node_id": "n1"}},
-                     {"tool": "apply_template", "args": {"template": "电商"}},
-                     {"tool": "lipsync_video", "args": {"node_id": "n1"}}):
+                     {"tool": "apply_template", "args": {"template": "电商"}}):
             self.assertFalse(main._agent_beat_gate_confirmed([step], beat_flow=True), step)
             gate = main.agent_plan_confirmation_needed(
                 [step], confirmed=main._agent_beat_gate_confirmed([step], beat_flow=True))

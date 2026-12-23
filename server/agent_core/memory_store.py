@@ -158,7 +158,7 @@ _CANDIDATE_PLACEHOLDER_RE = re.compile(r"^(无|暂无|没有|空|无候选|暂�
 
 # 真实生成工具：用来推算整体方案走到第几段（估算，不是模型自报）
 GENERATION_TOOLS = ("generate_image", "generate_video", "run_generation", "batch_generate",
-                    "run_batch", "lipsync_video", "generate_audio")
+                    "run_batch", "generate_audio")
 
 _CANVAS_ID_RE = re.compile(r"[^a-zA-Z0-9_-]")
 PROFILE_SUFFIX = ".profile.json"

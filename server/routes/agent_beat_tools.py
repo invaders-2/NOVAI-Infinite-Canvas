@@ -240,7 +240,7 @@ async def agent_beat_tools_execute(tool_name: str, request: Request, payload: Op
         detail = {"ok": False, "tool": tool_name, "run_id": run_id, "code": "run_not_active",
                   "message": "这次运行没有登记（run id 已结束或不是引擎发起的），收费工具拒绝执行"}
         raise HTTPException(status_code=403, detail=detail)
-    # 托管兜底：defer 也拦不住的步骤（run_downstream / apply_template / lipsync_video / 智能画布生成）
+    # 托管兜底：defer 也拦不住的步骤（run_downstream / apply_template / 智能画布生成）
     # 没有模态授权就不许提交上游；legacy producer 的同类闸门在 _agent_run_producer 里。
     spend_block = deps.get("AGENT_MANAGED_SPEND_BLOCK")
     if callable(spend_block) and run_id:

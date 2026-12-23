@@ -85,6 +85,7 @@ from server.agents.tools import AGENT_FILE_TOOLS as _AGENT_FILE_TOOLS, AgentFile
 from server.agents import canvas_cli as _agent_canvas_cli
 from server.agents import tools as _agent_file_tools
 from server import asset_meta as _asset_meta
+from server import content_rules as _content_rules
 from server import upstream_user as _upstream_user
 from server import net_proxy as _net_proxy
 from server import net_timing as _net_timing
@@ -28818,14 +28819,15 @@ def _caps_int_list(values):
 
 # 视频「生成方式」用前端 VMODES 的接口值（前端有中文名映射，见 novai-canvas-ui model.ts）：
 #   text_to_video / image_to_video / start_end_to_video / reference_to_video /
-#   video_edit / video_extend / reference_video_to_video / digital_human
+#   video_edit / video_extend / reference_video_to_video
+#   （「数字人」/ digital_human 视频方式 2026-12-23 已下线）
 VIDEO_MODE_VALUES = ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
-                     "video_edit", "video_extend", "reference_video_to_video", "digital_human")
+                     "video_edit", "video_extend", "reference_video_to_video")
 # 中文名也收（前端 VMODES 的 key），这样模型/调用方写哪种都能认
 VIDEO_MODE_LABELS = {
     "文生视频": "text_to_video", "首帧": "image_to_video", "首尾帧": "start_end_to_video",
     "参考生视频": "reference_to_video", "视频编辑": "video_edit", "视频延长": "video_extend",
-    "参考视频生视频": "reference_video_to_video", "数字人": "digital_human",
+    "参考视频生视频": "reference_video_to_video",
 }
 
 
@@ -28850,7 +28852,6 @@ def video_mode_required_inputs(mode):
         "video_edit": (0, True, "视频编辑需要 1 段待编辑视频"),
         "video_extend": (0, True, "视频延长需要 1 段待续写视频"),
         "reference_video_to_video": (0, True, "参考视频生视频需要 1 段参考视频"),
-        "digital_human": (0, True, "数字人需要 1 段原视频 + 声音（音频或授权克隆）"),
     }.get(mode, (0, False, ""))
 
 
@@ -29257,12 +29258,7 @@ def model_caps_for(provider, model, kind):
     if kind == "video":
         # 视频一次任务只产出一条视频（CanvasVideoRequest 没有 n 字段）→ n_max=1；
         # modes 从各家请求体拼装分支推，推不出来就不下发该字段。
-        # 数字人：只有 PixVerse 的口型同步（pixverse-lipsync）真实支持——_canvas_video_run_unlimited
-        # 里 provider=pixverse 或 model=pixverse-lipsync 会走 generate_pixverse_lipsync
-        # （原视频 + 现成音频/授权克隆声音 → 新视频）。输出帧率/比例跟随原视频，
-        # 没有独立的 ratios/resolutions/durations 白名单，所以这几项留空数组、n_max=1。
-        if "lipsync" in lower:
-            return _caps_payload([], [], n_max=1, modes=["digital_human"])
+        # 「数字人」/ 口型同步视频方式 2026-12-23 已下线：不再声明 digital_human 能力。
         agnes_video_modes = ["text_to_video", "image_to_video", "start_end_to_video", "reference_to_video"]
         if is_agnes:
             if not lower.startswith("agnes-video-"):
@@ -31395,7 +31391,17 @@ def http_error_detail(exc):
     readable = _HTTP_ERROR_READABLE.get(name)
     return f"{name}（{readable}）" if readable else name
 
+def _content_rules_guard(kind, model, body, prompt) -> None:
+    """Creem 二次审核（2026-12-23）：自带 Key 直连上游的图片 / 视频提交前，也跑和网关同一套内容规则。
+    换脸 / 音频驱动人物说话 → 400，不提交、不扣费。"""
+    hit = _content_rules.check_generation(kind, "", str(model or ""), body or {}, str(prompt or ""))
+    if hit:
+        _content_rules.record_hit(0, hit[2])
+        raise HTTPException(status_code=400, detail=hit[1])
+
+
 async def build_online_image_result(payload: OnlineImageRequest, disconnect_check=None, on_stage=None):
+    _content_rules_guard("image", payload.model, payload.dict(), payload.prompt)
     provider = get_api_provider(payload.provider_id)
     model = preferred_image_model(provider, payload.model)
     refs = [ref.dict() for ref in payload.reference_images if ref.url]
@@ -34206,7 +34212,7 @@ def apimart_omni_reference_mode(caps, explicit_mode, image_roles, video_count=0)
         ref_max = 0
     if "reference_to_video" not in modes and ref_max <= 2:
         return False
-    if explicit_mode in ("video_edit", "video_extend", "digital_human"):
+    if explicit_mode in ("video_edit", "video_extend"):
         return False
     if explicit_mode in ("reference_to_video", "reference_video_to_video"):
         return True
@@ -35815,70 +35821,15 @@ async def _pixverse_extract_voice_sample(video_url):
 
 
 async def generate_pixverse_lipsync(payload: CanvasVideoRequest, provider):
-    from server.integrations import pixverse
-
-    if not payload.videos:
-        raise HTTPException(status_code=400, detail="LipSync 需要选择一个原视频")
-    video_url = str(payload.videos[0].get("url") if isinstance(payload.videos[0], dict) else payload.videos[0] or "").strip()
-    if not video_url:
-        raise HTTPException(status_code=400, detail="LipSync 原视频地址为空")
-    duration = probe_local_video_duration_seconds(video_url)
-    if duration is not None and duration > 60:
-        raise HTTPException(status_code=400, detail="首版 LipSync 支持 60 秒以内的视频，请先裁剪后再试")
-    direct_audio = str(payload.audios[0] if payload.audios else "").strip()
-    if not direct_audio and not payload.voice_consent:
-        raise HTTPException(status_code=400, detail="克隆或复用自定义声音前，请确认你拥有该声音的使用授权")
-    if not direct_audio and len(str(payload.prompt or "").strip()) > 200:
-        raise HTTPException(status_code=400, detail="生成服务新台词不能超过 200 个字符")
-    base_url = str(os.getenv("PIXVERSE_BASE_URL") or provider.get("base_url") or pixverse.DEFAULT_BASE_URL).rstrip("/")
-    api_key = provider_env_key_value(provider["id"])
-    auth_mode = "bearer" if str(provider.get("id") or "") == "apimart" else "api-key"
-    video_path, video_public_url = _pixverse_local_or_public_media(video_url)
-    upload_folder, video_path = await _pixverse_prepare_upload_video(video_path)
-    voice_folder = ""
-    try:
-        async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider), timeout=VIDEO_POLL_TIMEOUT) as client:
-            uploaded_video = await pixverse.upload_media(client, base_url, api_key, auth_mode, file_path=video_path or None,
-                                                        file_url=video_public_url, content_type="video/mp4")
-            audio_media_id = None
-            speaker_id = str(payload.speaker_id or "").strip()
-            if direct_audio:
-                audio_path, audio_public_url = _pixverse_local_or_public_media(direct_audio)
-                uploaded_audio = await pixverse.upload_media(client, base_url, api_key, auth_mode, file_path=audio_path or None,
-                                                             file_url=audio_public_url, content_type="audio/mpeg")
-                audio_media_id = uploaded_audio["media_id"]
-            elif not speaker_id:
-                sample_url = str(payload.voice_sample or "").strip()
-                if sample_url:
-                    sample_path, sample_public_url = _pixverse_local_or_public_media(sample_url)
-                else:
-                    voice_folder, sample_path = await _pixverse_extract_voice_sample(video_url)
-                    sample_public_url = ""
-                uploaded_sample = await pixverse.upload_media(client, base_url, api_key, auth_mode, file_path=sample_path or None,
-                                                              file_url=sample_public_url, content_type="audio/wav")
-                speaker_id = await pixverse.create_custom_voice(client, base_url, api_key, auth_mode, uploaded_sample["media_id"])
-            submitted = await pixverse.generate_lipsync(client, base_url, api_key, auth_mode,
-                                                        video_media_id=uploaded_video["media_id"],
-                                                        audio_media_id=audio_media_id, speaker_id=speaker_id,
-                                                        script=payload.prompt)
-            video_id = pixverse._resp(submitted)["video_id"]
-            result = await pixverse.wait_for_video(client, base_url, api_key, auth_mode, video_id)
-    except pixverse.PixverseError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    finally:
-        if upload_folder:
-            shutil.rmtree(upload_folder, ignore_errors=True)
-        if voice_folder:
-            shutil.rmtree(voice_folder, ignore_errors=True)
-    result_url = str(pixverse._resp(result).get("url") or "").strip()
-    if not result_url:
-        raise HTTPException(status_code=502, detail="生成服务未返回可下载的视频地址")
-    local_url = await save_remote_video_to_output(result_url, prefix="lipsync_")
-    return {**{"videos": [local_url], "task_id": video_id, "speaker_id": speaker_id, "raw": result},
-            **build_canvas_meta([local_url], payload, "video")}
+    """数字人口播 / 口型同步 2026-12-23 起关闭（自带 Key 模式同样关闭）。"""
+    raise HTTPException(
+        status_code=400,
+        detail="NOVAI 暂不提供让人物开口说话的视频功能",
+    )
 
 
 async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
+    _content_rules_guard("video", payload.model, payload.dict(), payload.prompt)
     provider = get_api_provider(payload.provider_id)
     # 判类上下文：真正提交给上游的参考图顺序元数据（参数错误的「第 N 张」靠它点名），
     # 只在「提交 + 轮询」这段有值，退出必须 reset，否则错误上下文会污染同进程的其它请求。
@@ -35934,13 +35885,6 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                 status_code=400,
                 detail=f"生成方式 {explicit_mode} 输入不足：{hint}"
                        f"（当前 {image_count} 张图 / {video_count} 段视频）")
-        if explicit_mode == "digital_human":
-            if not (is_pixverse_provider(provider) or str(payload.model or "").strip().lower() == "pixverse-lipsync"):
-                raise HTTPException(
-                    status_code=400,
-                    detail="数字人（口型同步）只在生成服务口播通道可用：请选对应平台的 pixverse-lipsync",
-                )
-            return await generate_pixverse_lipsync(payload, provider)
         if explicit_mode in ("video_edit", "video_extend") and video_count:
             # 上游用 duration=-1 表示「跟随输入视频」（编辑/续写），沿用既有约定
             payload.duration = -1
@@ -41492,6 +41436,7 @@ async def poll_angle_cloud(req: CloudPollRequest):
 
 @app.post("/api/angle/generate")
 async def generate_angle_cloud(req: CloudGenRequest):
+    _content_rules_guard("image", req.model, req.dict(), str(req.prompt or ""))
     api_root = modelscope_image_api_root()
     clean_token = modelscope_api_key(req.api_key)
     if not clean_token:
@@ -41675,6 +41620,7 @@ async def generate_cloud(req: CloudGenRequest):
 
 @app.post("/api/ms/generate")
 async def ms_generate(req: MsGenerateRequest):
+    _content_rules_guard("image", req.model, req.dict(), str(req.prompt or ""))
     member_provider("modelscope")   # 普通成员不允许绕过 APIMart 走 ModelScope
     api_root = modelscope_image_api_root()
     clean_token = modelscope_api_key(req.api_key)
@@ -45179,6 +45125,7 @@ async def generate_apimart_midjourney_provider_image(prompt, size, reference_ima
 
 @app.post("/api/midjourney/submit")
 async def submit_midjourney(payload: MidjourneySubmitRequest):
+    _content_rules_guard("image", "midjourney", payload.dict(), str(payload.prompt or ""))
     provider = apimart_midjourney_provider(payload.provider_id)
     speed = str(payload.speed or "relax").strip().lower()
     if speed not in MIDJOURNEY_SPEEDS:
@@ -51292,37 +51239,6 @@ async def _agent_tool_generate_video_run_classic(args):
     return result
 
 
-def _agent_tool_lipsync_video_validate(args):
-    if not str(args.get("reference_video") or "").strip() and not isinstance(args.get("reference_video"), list):
-        raise AgentToolError("reference_video 不能为空（需要原视频）", code="invalid_args")
-    normalized = _agent_tool_generate_video_validate(dict(args, provider="pixverse", model="pixverse-lipsync"))
-    if not normalized.get("reference_video"):
-        raise AgentToolError("reference_video 不能为空（需要原视频）", code="invalid_args")
-    normalized.update({
-        "provider": "pixverse", "model": "pixverse-lipsync",
-        "speaker_id": str(args.get("speaker_id") or "").strip(),
-        "voice_sample": str(args.get("voice_sample") or "").strip(),
-        "voice_consent": bool(args.get("voice_consent")),
-        "audios": [str(args.get("audio") or "").strip()] if str(args.get("audio") or "").strip() else [],
-    })
-    if not normalized["audios"] and not normalized["voice_consent"]:
-        raise AgentToolError("克隆或复用自定义声音前必须确认声音使用授权（voice_consent=true）", code="invalid_args")
-    return normalized
-
-
-async def _agent_tool_lipsync_video_run(args):
-    result = await _agent_tool_generate_video_run_classic(args)
-    result["mode"] = "lipsync"
-    result["message"] = "已提交声音克隆与 LipSync 任务，完成后新视频自动落到画布节点"
-    return result
-
-
-def _agent_tool_lipsync_video_preview(args, canvas):
-    if str(args.get("audio") or "").strip():
-        return "将使用现成音频对原视频重新对口型，并生成一个新的视频节点"
-    return "将提取或复用授权声音朗读新台词，再对原视频重新对口型，并生成一个新的视频节点"
-
-
 def _agent_tool_generate_video_preview(args, canvas):
     refs = args.get("reference_urls") or []
     vids = args.get("reference_video") or []
@@ -56247,7 +56163,7 @@ def _agent_managed_spend_block(run_id, tool, args=None):
     """MCP 通道（Codex）的托管兜底：defer 也拦不住的步骤，没授权就不许提交上游。
 
     legacy producer 自己按模态扣授权；Codex 走 beat-tools 时生成工具都在 defer 下只建卡片，
-    但 run_downstream / apply_template / lipsync_video / 智能画布生成不认 defer——这条兜底
+    但 run_downstream / apply_template / 智能画布生成不认 defer——这条兜底
     防止它们绕过授权。放行返回 None，拦下返回 (code, message)。"""
     run_id = str(run_id or "").strip()
     if not run_id:
@@ -56972,7 +56888,7 @@ AGENT_TOOLS = {
                      "description": "可选：生成方式，明确按这种方式走（不传=按输入自动推断）。"
                                     "text_to_video 文生视频 / image_to_video 首帧 / start_end_to_video 首尾帧 / "
                                     "reference_to_video 参考生视频 / video_edit 视频编辑 / video_extend 视频延长 / "
-                                    "reference_video_to_video 参考视频生视频 / digital_human 数字人（仅 PixVerse 口型同步）。"
+                                    "reference_video_to_video 参考视频生视频。"
                                     "模型不支持这种方式会直接报错并列出它支持的方式。"},
             "title": {"type": "string", "description": "节点标题（可选）"},
             "inputs": {"type": "array", "items": {"type": "string"},
@@ -57284,24 +57200,6 @@ AGENT_TOOLS = {
         "run": _agent_tool_run_skill_script_run,
         "preview": _agent_tool_run_skill_script_preview,
         "mutates_canvas": False,
-    },
-    "lipsync_video": {
-        "description": "声音克隆与 LipSync：用授权声音朗读新台词并让原视频重新对口型。reference_video 为原视频；"
-                       "audio 可直接给成品音频跳过克隆，voice_sample 或 speaker_id 用于自定义声音，voice_consent=true 表示已获授权。",
-        "schema": {"type": "object", "properties": {
-            "canvas_id": {"type": "string"},
-            "prompt": {"type": "string", "description": "新台词（最多 200 字）"},
-            "reference_video": {"type": "string", "description": "原视频 URL 或画布素材地址"},
-            "audio": {"type": "string", "description": "可选：成品音频，提供后跳过克隆"},
-            "voice_sample": {"type": "string", "description": "可选：声音样本；缺省从原视频提取"},
-            "speaker_id": {"type": "string", "description": "可选：已有 PixVerse 自定义声音 ID"},
-            "voice_consent": {"type": "boolean", "description": "确认拥有声音使用授权"},
-            "title": {"type": "string"}},
-            "required": ["canvas_id", "prompt", "reference_video"]},
-        "validate": _agent_tool_lipsync_video_validate,
-        "run": _agent_tool_lipsync_video_run,
-        "preview": _agent_tool_lipsync_video_preview,
-        "mutates_canvas": True,
     },
     "check_task": {
         "description": "查询任务状态（queued/running/provider_processing/succeeded/failed/cancelled…）与结果 URL。只读。",
@@ -59819,13 +59717,13 @@ AGENT_SKILL_GATE_DEFAULT = {"title": "", "confirm": True, "plan_node": True}
 _AGENT_SKILL_GATE_STANDALONE_AUTONOMY = ("managed", "auto")
 # 真正会提交生成 / 花钱的入口都要在这张表里：run_generation 是 Codex/beat-tools 下单节点重新生成的实际入口
 # （早先只列 generate_* / 批量，run_generation 从闸门旁边绕过去）；run_downstream / apply_template /
-# lipsync_video 不认 defer，会把整套流程直接提交上游。apply_template 显式 run=false 只搭节点不跑，见
+# 不认 defer，会把整套流程直接提交上游。apply_template 显式 run=false 只搭节点不跑，见
 # _agent_skill_gate_spends。
 # canvas_action 不列进来：BEAT / Codex 通道下它的付费动作（angle/relight/outpaint/video_*）只把新节点停在
 # 待生成卡（data.agentPending），不提交上游；真花钱发生在用户点「执行」时。本机动作（split/crop/adjust/
 # cutout）是本地像素处理，拦了连方案都搭不出来；parse_storyboard 是分析步（视觉模型反推），不是生成。
 _AGENT_SKILL_GATE_TOOLS = ("generate_image", "generate_video", "batch_generate", "run_batch",
-                           "run_generation", "run_downstream", "apply_template", "lipsync_video")
+                           "run_generation", "run_downstream", "apply_template")
 _AGENT_SKILL_GATE_YES = ("按方案做", "按这个方案", "按此方案", "先只做第一段", "满意", "继续", "确认", "同意", "开始做", "开始生成", "可以", "没问题", "就这样", "生成吧", "ok", "好的", "行")
 _AGENT_SKILL_GATE_STRONG_YES = ("按方案", "按这个方案", "按此方案", "确认方案", "方案确认", "先只做第一段", "开始生成")
 _AGENT_SKILL_GATE_CONFIRM_OPTIONS = ["按方案做", "先只做第一段试试", "我来改方案"]
@@ -61013,9 +60911,6 @@ _AGENT_PLAN_SYSTEM_PROMPT = (
     "（如「图片1 是新模特，图片2 是新产品保温杯，把视频1里手上的旧产品换成图片2」；换产品时产品图必须放进 reference_urls），"
     "系统会自动补素材分工与替换规则，时长/比例自动按编辑任务处理。"
     "画布摘要或素材库中有角色图 URL 与视频 URL 时直接填入。\n"
-    "5.5b 用户要求「克隆原声」「修改台词并对口型」「声音配音后重新对口型」时：用 lipsync_video，"
-    "reference_video 填原视频，prompt 填新台词；有成品音频时填 audio 跳过克隆，否则 voice_sample 可填声音样本、"
-    "speaker_id 可复用已有音色。克隆或复用自定义声音必须有 voice_consent=true，用户未明确授权时先确认。\n"
     "5.6 输入参考图 ≥2 张、或用户要多版本 / 每行一张时，必须走「多维表格 → 批量生成」这条线，"
     "不要用单个 image 节点逐张出图：第 1 步 create_node(type=table, rows=[...]) 把每个版本 / 每张图写成一行完整提示词，"
     "第 2 步 create_node(type=batch, media=image, inputs=[\"{{step0.node_id}}\"], settings={{\"provider\": \"comfly\", \"model\": \"<模型名>\", \"ratio\": \"3:4\", \"resolution\": \"2k\"}}) 逐行出图"
@@ -63658,7 +63553,7 @@ def _agent_run_normalize_steps(raw_steps, tools=None):
     return steps, unknown
 
 
-AGENT_PLAN_GENERATION_TOOLS = {"generate_image", "generate_video", "lipsync_video", "run_generation", "batch_generate", "run_batch", "apply_template",
+AGENT_PLAN_GENERATION_TOOLS = {"generate_image", "generate_video", "run_generation", "batch_generate", "run_batch", "apply_template",
                                "run_downstream"}
 AGENT_PLAN_WRITE_TOOLS = {"create_node", "connect_nodes", "update_node", "disconnect_nodes", "batch_generate", "apply_template",
                         "add_image_to_canvas"}
@@ -63697,7 +63592,7 @@ def _agent_beat_step_only_builds(step):
 
 
 # defer 也拦不住的生成步骤（step_will_spend 认它们一定会真提交上游）：协作档也要先确认。
-_AGENT_BEAT_ALWAYS_SPEND_TOOLS = ("run_downstream", "apply_template", "lipsync_video")
+_AGENT_BEAT_ALWAYS_SPEND_TOOLS = ("run_downstream", "apply_template")
 
 
 def _agent_beat_steps_need_confirm(steps):
@@ -63736,8 +63631,8 @@ def _agent_beat_table_approval_needed(steps):
 def _agent_beat_gate_confirmed(steps, approved=False, auto_execute=False, beat_flow=False,
                                autonomy="collab"):
     """BEAT 确认闸门：表格 / 批量步骤只认 approved_steps 或 auto_execute；其它 BEAT 步骤照旧放行。
-    协作档再补一条：defer 也拦不住、一定会真提交上游的步骤（run_downstream / apply_template /
-    lipsync_video）也要先确认——「建卡片直接做」的捷径不能顺带把它们放过去。
+    协作档再补一条：defer 也拦不住、一定会真提交上游的步骤（run_downstream / apply_template）
+    也要先确认——「建卡片直接做」的捷径不能顺带把它们放过去。
     自动推进 / 托管档按各自口径（前者照旧自动推进，后者靠授权预算），这里不额外加闸。"""
     if approved or auto_execute:
         return True
@@ -64459,7 +64354,7 @@ _AGENT_STEP_LABELS = {
     "generate_video": "生成视频", "run_generation": "重新生成", "refine_prompt": "改写提示词",
     "remember": "写入记忆", "forget": "删除记忆", "save_asset": "存入素材库", "save_product": "保存产品档案", "arrange_canvas": "整理画布", "get_canvas": "读取画布",
     "web_search": "联网搜索", "fetch_url": "读取网页", "search_images": "搜索参考图",
-    "find_similar_images": "以图搜图", "lipsync_video": "对口型", "check_task": "查询任务",
+    "find_similar_images": "以图搜图", "check_task": "查询任务",
     "activate_skill": "加载技能", "run_skill_script": "运行技能脚本", "use_asset": "使用素材",
     "batch_generate": "建多维表格并批量生成", "run_batch": "运行批量生成", "review_table": "检查表格", "analyze_video": "读参考视频", "depth_capture": "本机深度动作捕捉",
     "edit_timeline": "剪辑时间线",
@@ -64987,9 +64882,6 @@ def _agent_step_generation_units(tool, args, canvas_id=""):
     args = args if isinstance(args, dict) else {}
     if tool in ("generate_image", "generate_video"):
         return _agent_clamp_count(args.get("count"), 8)
-    if tool == "lipsync_video":
-        # 对口型不认 defer（直接提交上游任务），按 1 条视频算
-        return 1
     if tool == "create_node" and str(args.get("type") or "") == "batch":
         # BEAT 的批量节点接在表格后面：批准一次要跑的是表格行数，不是 1 次
         if args.get("run") is False:

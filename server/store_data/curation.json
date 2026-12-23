@@ -1,5 +1,13 @@
 {
   "version": 1,
   "root_items": [],
-  "unavailable_items": []
+  "unavailable_items": [
+    "skill:digital-human-asset",
+    "skill:digital-human-course-explainer",
+    "skill:digital-human-market-bulletin",
+    "skill:digital-human-product-demo",
+    "skill:digital-human-property-tour",
+    "skill:digital-human-social-talking-head",
+    "skill:digital-human-studio"
+  ]
 }

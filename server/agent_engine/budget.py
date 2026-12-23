@@ -40,7 +40,6 @@ PAID_TOOL_UNITS = {
     "batch_generate": "media",
     "run_batch": "media",
     "run_downstream": "media",
-    "lipsync_video": "video",
     "analyze_video": "image",
     "run_skill_script": "image",
     "canvas_action": "action",

@@ -46,7 +46,7 @@ const changes = computed(() => {
 const PARAM_FIELDS = { ratios: '比例', resolutions: '分辨率', qualities: '质量', n_max: '张数', durations: '时长', modes: '方式' };
 const MODE_LABELS = {
     text_to_video: '文生视频', image_to_video: '图生视频', start_end_to_video: '首尾帧', reference_to_video: '参考视频',
-    reference_image_to_image: '参考图', video_extend: '视频延长', digital_human: '数字人',
+    reference_image_to_image: '参考图', video_extend: '视频延长',
 };
 function fieldLabel(field) { return PARAM_FIELDS[String(field || '').toLowerCase()] || String(field || ''); }
 function paramValue(field, value) {
