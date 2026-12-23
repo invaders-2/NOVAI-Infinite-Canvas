@@ -5,6 +5,7 @@ import SetCard from './SetCard.vue';
 import SetRow from './SetRow.vue';
 import NvIcon from '../../components/NvIcon.vue';
 import NvProgress from '../../components/NvProgress.vue';
+import ShotpadWordmark from '../../components/ShotpadWordmark.vue';
 import { state, toast } from '../../lib/store.js';
 import { upd, hasUpdate, versionLabel, checkForUpdates, openUpdateModal, listUpdateBackups, rollback, stageText } from '../../lib/update.js';
 
@@ -66,7 +67,8 @@ onMounted(loadBackups);
                 </div>
             </template>
         </SetCard>
-        <SetCard title="Shotpad" desc="本地 AI 创作工具：无限画布 + 多模型调用。">
+        <SetCard desc="本地 AI 创作工具：无限画布 + 多模型调用。">
+            <template #title><ShotpadWordmark class="about-wordmark" /></template>
             <SetRow label="快速上手" desc="重新看一遍功能介绍"><button type="button" class="nv-btn sm ghost" @click="emit('quickstart')"><NvIcon name="book" />打开</button></SetRow>
             <SetRow label="旧版界面" desc="新界面遇到问题时可临时切回旧版，旧版地址为 /legacy"><button type="button" class="nv-btn sm ghost" @click="openLegacy"><NvIcon name="ext" />切换</button></SetRow>
             <SetRow label="项目主页" desc="源码、问题反馈与发布说明"><button type="button" class="nv-btn sm ghost" @click="openRepo"><NvIcon name="ext" />GitHub</button></SetRow>
@@ -76,6 +78,7 @@ onMounted(loadBackups);
 
 <style scoped>
 .ver { font: 400 13px/1 var(--font-mono); color: var(--ink-2); }
+.about-wordmark { height: 20px; width: auto; color: var(--ink); }
 .prog { margin: 4px 0 12px; }
 .empty { padding: 20px 0; text-align: center; font: 400 12px/18px var(--font-sans); color: var(--ink-3); }
 .bk { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }

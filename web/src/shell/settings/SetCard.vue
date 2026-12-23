@@ -4,7 +4,7 @@ defineProps({ title: String, desc: String });
 <template>
     <section class="sc">
         <header class="sc-h">
-            <div><h4>{{ title }}</h4><p v-if="desc">{{ desc }}</p></div>
+            <div><slot name="title"><h4>{{ title }}</h4></slot><p v-if="desc">{{ desc }}</p></div>
             <slot name="action" />
         </header>
         <div class="sc-b"><slot /></div>

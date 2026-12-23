@@ -7,6 +7,7 @@ import { syncFrame, frameEl, closeCanvas, syncCanvasChrome, syncFrameVisibility 
 import { translateFrame } from '../lib/autoTranslate.js';
 import shotpadLoaderAnimated from '../assets/shotpad/shotpad-canvas-morph-v6.svg';
 import shotpadLoaderStatic from '../assets/shotpad/shotpad-symbol-white.svg';
+import shotpadLoaderStaticBlack from '../assets/shotpad/shotpad-symbol-black.svg';
 
 const legacy = PAGES.filter(p => p.legacy || p.frame);
 const loading = reactive({});
@@ -149,10 +150,11 @@ onBeforeUnmount(() => {
         <iframe v-for="p in legacy" :key="p.id" :id="'frame-' + p.id" class="ls-frame" :class="{ 'is-on': p.id === 'canvas' ? canvasFrameOn() : state.active === p.id, 'is-canvas-reveal': p.id === 'canvas' }"
                 :title="p.label" allow="clipboard-read; clipboard-write; fullscreen; microphone" @load="onLoad(p.id)"></iframe>
         <!-- 画布加载层：只有 64×64 的 V6 图形（无转圈 / 文字 / 进度条），可访问状态在 role=status 的 aria-label 上 -->
-        <div v-if="canvasLoaderShown && state.active === 'canvas' && state.canvasOpen" class="ls-canvas-loader" :class="{ 'is-leaving': canvasLoaderLeaving }"
+        <div v-if="canvasLoaderShown && state.active === 'canvas' && state.canvasOpen" class="ls-canvas-loader" :class="{ 'is-leaving': canvasLoaderLeaving, 'is-dark': state.theme === 'dark' }"
              role="status" aria-live="polite" aria-label="正在加载画布" data-canvas-loader>
             <img class="ls-canvas-loader-art is-motion" :src="shotpadLoaderAnimated" width="64" height="64" alt="" aria-hidden="true" draggable="false">
-            <img class="ls-canvas-loader-art is-static" :src="shotpadLoaderStatic" width="64" height="64" alt="" aria-hidden="true" draggable="false">
+            <img class="ls-canvas-loader-art is-static is-static-white" :src="shotpadLoaderStatic" width="64" height="64" alt="" aria-hidden="true" draggable="false">
+            <img class="ls-canvas-loader-art is-static is-static-black" :src="shotpadLoaderStaticBlack" width="64" height="64" alt="" aria-hidden="true" draggable="false">
         </div>
         <div v-if="loading[state.active] && state.active !== 'canvas'" class="ls-skel" aria-hidden="true">
             <div class="nv-skel" style="width: 42%; height: 34px"></div>
@@ -170,15 +172,34 @@ onBeforeUnmount(() => {
 .ls-skel { position: absolute; inset: 0; pointer-events: auto; padding: 96px 100px; background: var(--bg); display: flex; flex-direction: column; animation: fade-in var(--duration-base) var(--ease-out) 180ms both; }
 .ls-skel .grid { margin-top: 48px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
 .ls-skel .grid .nv-skel { aspect-ratio: 4 / 3; }
-.ls-canvas-loader { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; pointer-events: auto; background: #0D0D0D; opacity: 1; transition: opacity 240ms var(--ease-out); }
+/* 浅色是默认：浅色画布底 #F5F5F7，白色 V6 用 invert(1) 变纯黑动画，reduce 用 Symbol-Black 静态图 */
+.ls-canvas-loader { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; pointer-events: auto; background: #F5F5F7; opacity: 1; transition: opacity 240ms var(--ease-out); }
 .ls-canvas-loader.is-leaving { opacity: 0; pointer-events: none; }
 .ls-canvas-loader-art { width: 64px; height: 64px; display: block; }
+.ls-canvas-loader .is-motion { filter: invert(1); }
 .ls-canvas-loader .is-static { display: none; }
+/* 深色主题：state.theme === 'dark' 与真实切换用的 html.theme-dark 都认（也兼容 [data-theme="dark"]） */
+.ls-canvas-loader.is-dark,
+:global(html.theme-dark) .ls-canvas-loader,
+:global(html[data-theme="dark"]) .ls-canvas-loader,
+:global([data-theme="dark"]) .ls-canvas-loader { background: #0D0D0D; }
+.ls-canvas-loader.is-dark .is-motion,
+:global(html.theme-dark) .ls-canvas-loader .is-motion,
+:global(html[data-theme="dark"]) .ls-canvas-loader .is-motion,
+:global([data-theme="dark"]) .ls-canvas-loader .is-motion { filter: none; }
 /* 画布显现 390ms（就绪后）；加载层图标 240ms 淡出由上面的 is-leaving 承担 */
 .ls-frame.is-canvas-reveal { transition-duration: 390ms; }
 @media (prefers-reduced-motion: reduce) {
     .ls-canvas-loader .is-motion { display: none; }
-    .ls-canvas-loader .is-static { display: block; }
+    .ls-canvas-loader .is-static-black { display: block; }
+    .ls-canvas-loader.is-dark .is-static-black,
+    :global(html.theme-dark) .ls-canvas-loader .is-static-black,
+    :global(html[data-theme="dark"]) .ls-canvas-loader .is-static-black,
+    :global([data-theme="dark"]) .ls-canvas-loader .is-static-black { display: none; }
+    .ls-canvas-loader.is-dark .is-static-white,
+    :global(html.theme-dark) .ls-canvas-loader .is-static-white,
+    :global(html[data-theme="dark"]) .ls-canvas-loader .is-static-white,
+    :global([data-theme="dark"]) .ls-canvas-loader .is-static-white { display: block; }
     .ls-canvas-loader, .ls-frame.is-canvas-reveal { transition: none; }
 }
 @keyframes fade-in { from { opacity: 0; } }

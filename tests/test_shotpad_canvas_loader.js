@@ -26,7 +26,18 @@ assert.ok(src.includes('background: #0D0D0D'), '加载层深色底 #0D0D0D');
 assert.ok(/width="64" height="64"/.test(src), 'SVG 容器 64×64 CSS 像素');
 assert.ok(src.includes('role="status"') && src.includes('aria-label="正在加载画布"'), '保留可访问的加载状态');
 assert.ok(src.includes('prefers-reduced-motion: reduce'), '减少动态效果走静态图');
-assert.ok(src.includes('.ls-canvas-loader .is-static { display: block; }'), 'reduce 时显示静态 Shotpad 符号');
+// 浅色默认：背景 #F5F5F7、白色 V6 invert(1) 成纯黑动画、reduce 用 Symbol-Black
+assert.ok(src.includes('background: #F5F5F7'), '浅色默认加载底 #F5F5F7（不闪黑）');
+assert.ok(src.includes('.ls-canvas-loader .is-motion { filter: invert(1); }'), '浅色对白色 V6 用 filter: invert(1)');
+assert.ok(src.includes('shotpad-symbol-black.svg'), '浅色 reduce 静态图用 Shotpad-Symbol-Black');
+assert.ok(src.includes('.ls-canvas-loader .is-static-black { display: block; }'), 'reduce 浅色显示 Symbol-Black');
+// 深色：state.theme === 'dark' / html.theme-dark 为主，兼容 [data-theme=dark]
+assert.ok(src.includes("'is-dark': state.theme === 'dark'") && src.includes(':global(html.theme-dark) .ls-canvas-loader'), '深色用 state.theme 与 html.theme-dark 切换');
+assert.ok(/\.ls-canvas-loader\.is-dark[^{]*\{[^}]*background: #0D0D0D/.test(src), '深色背景 #0D0D0D');
+assert.ok(src.includes(':global(html[data-theme="dark"]) .ls-canvas-loader'), '兼容 data-theme=dark');
+assert.ok(src.includes('.ls-canvas-loader.is-dark .is-static-white'), 'reduce 深色显示 Symbol-White');
+assert.ok(src.includes('.ls-canvas-loader.is-dark .is-static-black'), 'reduce 深色隐藏 Symbol-Black');
+assert.ok(src.includes('.ls-canvas-loader.is-dark .is-motion'), '深色去掉 invert');
 assert.ok(src.includes('v-if="loading[state.active] && state.active !== \'canvas\'"'), '旧画布骨架屏不再显示在 canvas 上');
 assert.ok(!/setTimeout\([^)]*,\s*3000\)/.test(src), '加载层不得用 3 秒演示定时');
 assert.ok(src.includes('clearCanvasLoaderTimer()'), '卸载时清理定时器');
@@ -39,4 +50,4 @@ const v2assets = fs.readdirSync(path.join(root, 'static/v2/assets'));
 const emitted = v2assets.filter((n) => /^shotpad-canvas-morph-v6.*\.svg$/.test(n));
 assert.ok(emitted.length === 1, '构建产物要有 V6 svg 资源');
 assert.strictEqual(read(path.join('static/v2/assets', emitted[0])), svg, '构建后的 V6 与原始 SVG 字节一致');
-console.log('[PASS] Shotpad V6 画布加载动效：原始 SVG(1.5s) / 64×64 / #0D0D0D / 240ms+390ms / reduce 静态图 / 可访问状态 / 无 3 秒定时 全部通过');
+console.log('[PASS] Shotpad V6 画布加载动效：原始 SVG(1.5s) / 64×64 / 深色 #0D0D0D / 浅色 #F5F5F7+invert(1) / 240ms+390ms / reduce 深色 Symbol-White·浅色 Symbol-Black / 可访问状态 / 无 3 秒定时 全部通过');

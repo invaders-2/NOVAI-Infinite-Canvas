@@ -101,26 +101,7 @@ button, input { font-family: inherit; }
     min-width: 0;
 }
 
-.share-brand-mark {
-    width: 26px;
-    height: 26px;
-    flex: none;
-    display: grid;
-    place-items: center;
-    border-radius: 8px;
-    background: var(--share-accent);
-    color: var(--share-accent-text);
-    font-size: 13px;
-    font-weight: 800;
-    letter-spacing: -0.02em;
-}
-
-.share-brand-name {
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    color: var(--share-text-2);
-}
+.share-brand-wordmark { display: block; height: 22px; width: auto; flex: none; }
 
 .share-brand-divider {
     width: 1px;
@@ -625,8 +606,12 @@ button, input { font-family: inherit; }
 }
 
 @media (max-width: 720px) {
-    .share-brand-name, .share-brand-divider { display: none; }
+    .share-brand-wordmark, .share-brand-divider { display: none; }
     .share-canvas-title { max-width: 34vw; }
     .share-clone-btn { padding: 0 11px; }
     .share-top { padding: 12px 14px; }
+}
+
+@media (prefers-color-scheme: light) {
+    .share-brand-wordmark { filter: invert(1); }
 }

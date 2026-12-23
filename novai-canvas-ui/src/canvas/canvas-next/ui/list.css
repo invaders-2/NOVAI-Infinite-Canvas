@@ -11,7 +11,7 @@
 .cn-root .lp2-top{position:relative;z-index:2;flex:none;height:60px;display:flex;align-items:center;gap:16px;
   padding-left:calc(20px + var(--win-inset,0px));padding-right:20px;}
 .cn-root .lp2-brand{display:flex;align-items:center;gap:8px;flex:none;font-size:15px;}
-.cn-root .lp2-brand b{font-weight:500;letter-spacing:-.01em;}
+.cn-root .lp2-brand .lp2-wordmark{height:24px;width:auto;flex:none;color:var(--fg);}
 .cn-root .lp2-beta{font-size:10px;line-height:16px;padding:0 7px;border-radius:999px;color:var(--fg2);background:rgba(var(--ink),.07);}
 .cn-root .lp2-nav{margin:0 auto;display:flex;align-items:center;gap:2px;padding:3px;border-radius:999px;background:rgba(var(--ink),.05);}
 .cn-root .lp2-nav-i{height:32px;padding:0 14px;border-radius:999px;display:inline-flex;align-items:center;gap:7px;
@@ -105,7 +105,7 @@
 }
 @media (max-width:720px){
   .cn-root .lp2-nav-i{padding:0 10px;font-size:12px;}
-  .cn-root .lp2-brand b{display:none;}
+  .cn-root .lp2-wordmark{height:19px;}
   .cn-root .lp2-hero h1{font-size:26px;line-height:1.25;}
   .cn-root .lp2-hero h1 svg.i{width:24px;height:24px;}
 }

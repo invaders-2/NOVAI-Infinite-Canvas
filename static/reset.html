@@ -58,11 +58,8 @@
             text-decoration: none;
         }
 
-        .brand img {
-            width: 34px;
-            height: 34px;
-            border-radius: var(--radius-md);
-        }
+        .brand-wordmark { display: block; height: 32px; width: auto; }
+        html:not(.theme-dark):not(.studio-theme-dark) .brand-wordmark { filter: invert(1); }
 
         .brand-name {
             font-size: var(--text-xl);
@@ -234,8 +231,7 @@
 <body>
     <div class="page">
         <a class="brand" href="/login">
-            <img src="/static/images/logo.png" alt="Shotpad">
-            <span class="brand-name">Shotpad</span>
+            <img class="brand-wordmark" src="/static/images/logo-horizontal.svg" alt="Shotpad">
             <span class="brand-tag">找回密码</span>
         </a>
 

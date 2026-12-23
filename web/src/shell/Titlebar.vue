@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
-import NvLogo from '../components/NvLogo.vue';
+import ShotpadWordmark from '../components/ShotpadWordmark.vue';
 import GooeyNav from './GooeyNav.vue';
 import { state, t, openCloudLogin, openRechargePage, toast } from '../lib/store.js';
 import { navigate, closeCanvas } from '../lib/bridge.js';
@@ -210,7 +210,7 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 
 <template>
     <header class="tb" :class="'is-' + kind" @mousedown="dragStart">
-        <div v-if="kind !== 'mac'" class="tb-brand"><NvLogo /><span>Shotpad</span></div>
+        <div v-if="kind !== 'mac'" class="tb-brand"><ShotpadWordmark /></div>
         <GooeyNav :items="navItems" :active="state.active" @select="go" />
         <div class="tb-actions">
             <template v-if="kind === 'windows'">
@@ -292,7 +292,7 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 .tb.is-mac { padding: 0 14px 0 80px; }
 .tb.is-web { padding: 0 16px 0 20px; }
 .tb-brand { display: flex; align-items: center; gap: 8px; font: 600 13px/1 var(--font-sans); letter-spacing: .02em; color: var(--ink); }
-.tb-brand :deep(svg) { width: 18px; height: 18px; }
+.tb-brand :deep(.shotpad-wordmark) { height: 19px; width: auto; }
 /* 主导航搬进 GooeyNav.vue（液体胶囊层 + 导航项都在那边） */
 .tb-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; }
 /* 主题 / 积分 / 设置：垂直居中在 --tbh 里，Windows 右移 120px 让开最小化 / 最大化 / 关闭 */
@@ -364,7 +364,7 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 }
 
 /* 窄窗口：导航只留图标 */
-@media (max-width: 760px) { .tb-brand span { display: none; } }
+@media (max-width: 760px) { .tb-brand { display: none; } }
 .rs { position: fixed; z-index: 2090; }
 .rs-n { top: 0; left: 8px; right: 8px; height: 5px; cursor: n-resize; }
 .rs-s { bottom: 0; left: 8px; right: 8px; height: 6px; cursor: s-resize; }

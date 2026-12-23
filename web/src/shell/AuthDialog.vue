@@ -5,7 +5,7 @@
 //   · 视觉跟首页一致：黑白灰 + 磨砂玻璃；输入框点进去不出描边 / 阴影 / 上浮，只把底色加深一档。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
-import NvLogo from '../components/NvLogo.vue';
+import ShotpadWordmark from '../components/ShotpadWordmark.vue';
 import NvVeilBg from '../components/NvVeilBg.vue';
 import { auth, closeAuth, loadAuth, login, nextUrl, register, resetPassword } from '../lib/auth.js';
 import { toast } from '../lib/store.js';
@@ -120,7 +120,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
         <div v-else class="au-scrim" @click="close"></div>
 
         <div class="au-wrap" :class="{ modal: !page }">
-            <div v-if="page" class="au-brand"><NvLogo /><span>Shotpad</span></div>
+            <div v-if="page" class="au-brand"><ShotpadWordmark /></div>
             <section class="au-card" role="dialog" :aria-modal="page ? null : 'true'" aria-labelledby="au-title">
                 <button v-if="!page" type="button" class="au-x" aria-label="关闭" @click="close"><NvIcon name="x" /></button>
 
@@ -185,7 +185,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
 .au-page { position: fixed; inset: 0; z-index: 1; background: var(--bg); color: var(--ink); font-family: var(--font-sans); overflow: auto; }
 .au-drag { position: fixed; left: 0; right: 0; top: 0; height: 52px; z-index: 2; -webkit-app-region: drag; }
 .au-brand { display: flex; align-items: center; justify-content: center; gap: 8px; margin-bottom: 20px; font: 600 15px/1 var(--font-sans); letter-spacing: .02em; }
-.au-brand :deep(svg) { width: 22px; height: 22px; }
+.au-brand :deep(.shotpad-wordmark) { height: 24px; width: auto; }
 
 /* ── 弹层：遮罩轻微磨砂，卡片居中 ── */
 .au-scrim { position: fixed; inset: 0; z-index: 2000; background: var(--scrim); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: auFade var(--duration-base) var(--ease-out); }

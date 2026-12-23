@@ -8,6 +8,7 @@ import { state, setPinned, t } from '../lib/store.js';
 import { navigate, pauseScale } from '../lib/bridge.js';
 import { hasUpdate as checkHasUpdate, versionLabel } from '../lib/update.js';
 import NvIcon from '../components/NvIcon.vue';
+import ShotpadWordmark from '../components/ShotpadWordmark.vue';
 
 const emit = defineEmits(['open-update']);
 
@@ -36,8 +37,8 @@ function openVersion() { emit('open-update'); }
 <template>
     <aside class="sidebar" :class="{ 'is-pinned': state.pinned, 'is-collapsing': collapsing }" @mouseenter="pauseScale()" @mouseleave="pauseScale()">
         <button class="logo-text" type="button" :title="state.pinned ? '收起导航栏' : '固定导航栏'" :aria-pressed="state.pinned" @click="togglePin">
-            <svg class="sidebar-logo-img" viewBox="261 368 216 216" aria-hidden="true"><path fill="currentColor" :d="LOGO" /></svg>
-            <span class="logo-text-label">Shotpad</span>
+            <svg class="sidebar-logo-img sidebar-logo-symbol" viewBox="261 368 216 216" aria-hidden="true"><path fill="currentColor" :d="LOGO" /></svg>
+            <ShotpadWordmark class="sidebar-wordmark" />
         </button>
 
         <nav aria-label="主导航">
@@ -90,11 +91,11 @@ function openVersion() { emit('open-update'); }
 .sidebar:not(:hover) .logo-text { padding-left: 5px; justify-content: center; gap: 0; }
 .sidebar:not(:hover):not(.is-pinned) .logo-text { padding-left: 0; margin-top: 10px; }
 .sidebar-logo-img { width: 24px; height: 24px; flex-shrink: 0; border-radius: 4px; transition: all 0.35s var(--sb-ease-out); }
-.logo-text-label { font-size: 17px; font-weight: 600; letter-spacing: 0.06em; color: var(--sb-text); opacity: 0; max-width: 0; overflow: hidden;
-    transition: opacity 0.3s var(--sb-ease-out) 0.3s, max-width 0.3s var(--sb-ease-out) 0.3s; }
-.sidebar:hover .sidebar-logo-img { width: 32px; height: 32px; }
+/* 官方横版组合标：展开 / 固定时显示；72px 折叠态只显示 Shotpad-Symbol 独立图形 */
+.sidebar-wordmark { display: none; height: 22px; width: auto; flex: none; color: var(--sb-text); }
+.sidebar:hover .sidebar-logo-symbol { display: none; }
+.sidebar:hover .sidebar-wordmark { display: block; }
 .sidebar:hover .logo-text { font-size: 20px; width: 190px; }
-.sidebar:hover .logo-text-label { opacity: 1; max-width: 100px; transition-delay: 0.1s; }
 
 /* 导航 */
 nav { width: 100%; min-height: 0; flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; display: flex; flex-direction: column; align-items: center; padding: 0 0 6px; overscroll-behavior: contain; }
@@ -135,12 +136,14 @@ nav > * { flex-shrink: 0; }
 .sidebar.is-pinned { width: 220px; min-width: 220px; box-shadow: 0 8px 32px rgba(0,0,0,0.12); transition-delay: 0s; }
 .sidebar.is-pinned .nav-item { width: 190px; height: 40px; flex: 0 0 40px; margin: 8px 0; justify-content: flex-start; padding-left: 14px; transition-delay: 0s; }
 .sidebar.is-pinned .nav-text { opacity: 1; width: auto; max-width: 200px; transition-delay: 0.1s; }
-.sidebar.is-pinned .logo-text-label { opacity: 1; max-width: 100px; transition-delay: 0.1s; }
+.sidebar.is-pinned .sidebar-logo-symbol { display: none; }
+.sidebar.is-pinned .sidebar-wordmark { display: block; }
 .sidebar.is-pinned .logo-text { width: 190px; justify-content: flex-start; gap: 8px; }
-/* 取消固定的瞬间鼠标还在上面：先收文字，避免「打开又关闭」的闪 */
+/* 取消固定的瞬间鼠标还在上面：先收字标，避免「打开又关闭」的闪 */
 .sidebar.is-collapsing:hover { width: 220px; }
 .sidebar.is-collapsing:hover .nav-text { opacity: 0; width: 0; }
-.sidebar.is-collapsing:hover .logo-text-label { opacity: 0; max-width: 0; }
+.sidebar.is-collapsing:hover .sidebar-wordmark { display: none; }
+.sidebar.is-collapsing:hover .sidebar-logo-symbol { display: block; }
 
 @media (max-height: 760px) {
     .sidebar { padding: 18px 0 14px; }

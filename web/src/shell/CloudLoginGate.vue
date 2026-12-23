@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
-import NvLogo from '../components/NvLogo.vue';
+import ShotpadWordmark from '../components/ShotpadWordmark.vue';
 import { cloud, confirmPasswordReset, loadCloud, passwordLogin, requestPasswordReset, resetCloudFlow, sendCode, verifyCode } from '../lib/cloud.js';
 import { dismissByokGate } from '../lib/cloudHelpers.js';
 import { pyApi, getGeneralSettings } from '../lib/env.js';
@@ -343,7 +343,7 @@ onBeforeUnmount(() => {
         <main class="clg-stage">
             <!-- Step 1: Welcome -->
             <section class="clg-panel clg-welcome" :class="{ on: step === 'welcome' }" :aria-hidden="step !== 'welcome'">
-                <div class="clg-mark lg"><NvLogo /></div>
+                <div class="clg-mark lg"><ShotpadWordmark /></div>
                 <h1>欢迎使用 Shotpad</h1>
                 <p class="clg-sub">登录后使用云端积分</p>
                 <div class="clg-acts">
@@ -354,7 +354,7 @@ onBeforeUnmount(() => {
 
             <!-- Step 2: Email -->
             <section class="clg-panel clg-form" :class="{ on: step === 'form' }" :aria-hidden="step !== 'form'">
-                <div class="clg-mark sm"><NvLogo /></div>
+                <div class="clg-mark sm"><ShotpadWordmark /></div>
                 <h2>登录 Shotpad</h2>
                 <p class="clg-sub">输入邮箱继续，没有账号会自动创建</p>
                 <form class="clg-f" @submit.prevent="onSendEmail" novalidate>
@@ -385,7 +385,7 @@ onBeforeUnmount(() => {
 
             <!-- Step 2b: Password -->
             <section class="clg-panel clg-form" :class="{ on: step === 'password' }" :aria-hidden="step !== 'password'">
-                <div class="clg-mark sm"><NvLogo /></div>
+                <div class="clg-mark sm"><ShotpadWordmark /></div>
                 <h2>密码登录</h2>
                 <p class="clg-sub">使用邮箱与密码登录</p>
                 <form class="clg-f" @submit.prevent="onPasswordLogin" novalidate>
@@ -535,10 +535,10 @@ onBeforeUnmount(() => {
 .clg-panel.on { opacity: 1; transform: translateY(0); pointer-events: auto; }
 
 .clg-mark { color: var(--ink); display: flex; align-items: center; justify-content: center; }
-.clg-mark.lg { width: 48px; height: 48px; margin-bottom: 24px; }
-.clg-mark.lg :deep(svg) { width: 48px; height: 48px; }
-.clg-mark.sm { width: 40px; height: 40px; margin-bottom: 18px; }
-.clg-mark.sm :deep(svg) { width: 40px; height: 40px; }
+.clg-mark.lg { margin-bottom: 24px; }
+.clg-mark.lg :deep(.shotpad-wordmark) { height: 30px; width: auto; }
+.clg-mark.sm { margin-bottom: 18px; }
+.clg-mark.sm :deep(.shotpad-wordmark) { height: 24px; width: auto; }
 
 .clg-welcome h1 { margin: 0; font: 600 28px/1.2 var(--font-sans); letter-spacing: -0.025em; }
 .clg-welcome .clg-sub { margin: 10px 0 36px; font: 400 14px/1.5 var(--font-sans); color: var(--ink-3); }

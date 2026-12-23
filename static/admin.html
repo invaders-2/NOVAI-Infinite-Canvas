@@ -52,7 +52,8 @@
             text-decoration: none;
         }
 
-        .brand img { width: 28px; height: 28px; border-radius: var(--radius-sm); }
+        .brand-wordmark { display: block; height: 28px; width: auto; }
+        html:not(.theme-dark):not(.studio-theme-dark) .brand-wordmark { filter: invert(1); }
 
         .brand b { font-size: var(--text-lg); font-weight: var(--font-weight-semibold); }
 
@@ -487,8 +488,7 @@
 <body>
     <header class="topbar">
         <a class="brand" href="/">
-            <img src="/static/images/logo.png" alt="Shotpad">
-            <b>Shotpad</b>
+            <img class="brand-wordmark" src="/static/images/logo-horizontal.svg" alt="Shotpad">
             <span class="brand-tag">管理后台</span>
         </a>
         <div class="top-actions">

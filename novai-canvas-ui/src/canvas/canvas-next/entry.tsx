@@ -17,6 +17,7 @@ import { genOf, newNode } from "./model";
 import type { HostActions } from "./ui/ctx";
 import { shellDark } from "./ui/theme";
 import { Icon, Logo } from "./ui/Icon";
+import { ShotpadWordmark } from "./ui/ShotpadWordmark";
 import "./ui/canvas-next.css";
 import "./ui/list.css";
 
@@ -256,7 +257,7 @@ function CanvasList({ onOpen, onOpenApp, resolveAsset, userName, winInset }: {
   const rootStyle = winInset ? ({ "--win-inset": winInset + "px" } as unknown as import("react").CSSProperties) : undefined;
   return <div className="cn-root lp2" data-theme={dark ? "dark" : "light"} style={rootStyle}>
     <header className="lp2-top">
-      <div className="lp2-brand"><Logo /><b>Shotpad</b><span className="lp2-beta">BETA</span></div>
+      <div className="lp2-brand"><ShotpadWordmark className="lp2-wordmark" /><span className="lp2-beta">BETA</span></div>
       <nav className="lp2-nav" aria-label="主导航">
         <button className={"lp2-nav-i" + (view === "home" ? " on" : "")} aria-current={view === "home" ? "page" : undefined} onClick={() => setView("home")}><Icon name="layout" size="s" />主页</button>
         <button className={"lp2-nav-i" + (view === "all" ? " on" : "")} aria-current={view === "all" ? "page" : undefined} onClick={() => setView("all")}><Icon name="folder" size="s" />我的项目</button>
