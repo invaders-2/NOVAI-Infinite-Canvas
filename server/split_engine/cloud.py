@@ -278,6 +278,11 @@ def quote_split(
         value = payload.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             result[key] = int(round(float(value)))
+    # 网关实际给拆解识别用的模型（与 /v1/split/begin 的 vision_model 同源）：
+    # 单层 OCR 的普通 chat 要用同一个模型名，不能退回已不在模型的默认值。
+    vision = str(payload.get("vision_model") or "").strip()
+    if vision:
+        result["vision_model"] = vision
     return result or None
 
 

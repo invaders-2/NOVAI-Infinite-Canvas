@@ -19,7 +19,7 @@ import { useCtl, useS, type Ctl } from "../ctx";
 import { Icon } from "../Icon";
 import {
   createLayerGroup, layerGroupOf, layerMetaOf, layerNodesOf, markLayerWriteback, syncLayerGroupFromEditor,
-  type LayerBBox, type LayerStyle, type SplitResult,
+  type LayerBBox, type LayerStyle, type LayerTextGate, type SplitResult,
 } from "../../layerGroup";
 import { OutpaintFrame } from "./OutpaintFrame";
 import { useAssetUrl } from "../useAsset";
@@ -64,13 +64,17 @@ export type SplitMode = "auto" | "custom" | "refine";
 /** 精修发给工具页的一层（协议与工具页对齐：visible = !hidden） */
 export type RefineLayer = {
   id: string; name: string; type: "image" | "text"; role: string; z: number;
-  bbox: LayerBBox; png: string; text: string; style: LayerStyle; visible: boolean;
+  bbox: LayerBBox; png: string; thumb?: string; text: string; style: LayerStyle; visible: boolean;
   /** 与文字层重叠的像素数：工具页按它显示「擦掉压在上面的字」（≥ 200 才算压着字） */
   textOverlap: number;
   /** 该层像素来源：工具页按它收窄擦字按钮（只有 original 才显示），并在写回时原样带回 */
   pixelSource: "upstream" | "original";
   /** 文字被改过：工具页缩略图从「字形 PNG」切到「现画文字」 */
   textEdited?: boolean;
+  /** 被文字门槛刷掉时 OCR 认出的原文 / 判定依据 / 推断样式（编辑器里「转成文字」用） */
+  ocrText?: string;
+  textGate?: LayerTextGate;
+  ocrStyle?: LayerStyle;
 };
 
 type SeState = { id: string; mode: SplitMode } | null;
@@ -126,12 +130,16 @@ function refineSourceOf(store: CanvasStore, gid: string) {
       bbox: { x: lm.bbox.x, y: lm.bbox.y, w: lm.bbox.w, h: lm.bbox.h },
       // 图片层用节点当前的图（重生成过也是最新的）；文字层用后端字形 PNG，没有就让页面按 text / style 现画
       png: lm.type === "text" ? lm.png || "" : outOf(n)?.url || lm.png || "",
+      ...(lm.thumb ? { thumb: lm.thumb } : {}),
       text: lm.text ?? outOf(n)?.text ?? "",
       style: lm.style || {},
       visible: !lm.hidden,
       textOverlap: Math.max(0, Math.round(Number(lm.textOverlap) || 0)),
       pixelSource: lm.pixelSource === "original" ? "original" : "upstream",
       ...(lm.textEdited === true ? { textEdited: true } : {}),
+      ...(lm.ocrText ? { ocrText: lm.ocrText } : {}),
+      ...(lm.textGate ? { textGate: lm.textGate } : {}),
+      ...(lm.ocrStyle ? { ocrStyle: lm.ocrStyle } : {}),
     };
   });
   return { image, width: Math.max(1, meta.srcW), height: Math.max(1, meta.srcH), layers, docName };

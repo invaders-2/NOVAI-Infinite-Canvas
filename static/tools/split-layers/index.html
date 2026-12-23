@@ -2130,6 +2130,19 @@ function normalizeLayer(l,i,board){
   if(l.textOverlap!=null && isFinite(parseInt(l.textOverlap,10)) && parseInt(l.textOverlap,10)>0) out.textOverlap=Math.round(parseInt(l.textOverlap,10));
   /* 像素来源：后端 / 图层组原样带过来；老数据没有这个字段就按上游 PNG 当图层 */
   out.pixelSource = l.pixelSource === 'original' ? 'original' : 'upstream';
+  /* 被文字门槛刷掉的图片层：后端 meta.ocrText / textGate / ocrStyle（精修协议直传顶层同名） */
+  var _ocrMeta = (l.meta && typeof l.meta === 'object') ? l.meta : null;
+  if(type!=='text'){
+    if(_ocrMeta){
+      if(typeof _ocrMeta.ocrText === 'string' && _ocrMeta.ocrText) out.ocrText = _ocrMeta.ocrText;
+      if(_ocrMeta.textGate && typeof _ocrMeta.textGate === 'object') out.textGate = _ocrMeta.textGate;
+      if(_ocrMeta.ocrStyle && typeof _ocrMeta.ocrStyle === 'object') out.ocrStyle = _ocrMeta.ocrStyle;
+      else if(_ocrMeta.style && typeof _ocrMeta.style === 'object') out.ocrStyle = _ocrMeta.style;
+    }
+    if(typeof l.ocrText === 'string' && l.ocrText) out.ocrText = l.ocrText;
+    if(l.textGate && typeof l.textGate === 'object') out.textGate = l.textGate;
+    if(l.ocrStyle && typeof l.ocrStyle === 'object') out.ocrStyle = l.ocrStyle;
+  }
   if(type!=='text'){
     /* 图片层也保留 style / 不透明度 / 旋转：右侧读数按这些真实字段显示，保存时随 style 一起带走 */
     out.style=st;
@@ -4474,7 +4487,13 @@ function layersForHost(){
       /* textOverlap 原样带回：写回图层组后「压着字」的信息还在（旧缓存页面不带就由宿主保留旧值） */
       ...(l.textOverlap!=null ? { textOverlap:l.textOverlap } : {}),
       /* pixelSource 原样带回：这层是不是「用原图像素」合成的，写回图层组后还得知道 */
-      pixelSource:l.pixelSource === 'original' ? 'original' : 'upstream' };
+      pixelSource:l.pixelSource === 'original' ? 'original' : 'upstream',
+      /* 被文字门槛刷掉时留下的 OCR 原文 / 判定 / 样式：写回图层组 / 下次再打开还要用 */
+      ...((l.ocrText || l.textGate || l.ocrStyle) ? { meta: {
+        ...(l.ocrText ? { ocrText: l.ocrText } : {}),
+        ...(l.textGate ? { textGate: l.textGate } : {}),
+        ...(l.ocrStyle ? { ocrStyle: l.ocrStyle } : {}),
+      } } : {}) };
   });
 }
 function saveAsImageNode(){
@@ -5231,7 +5250,7 @@ function edSwitchTextRender(l){
 /* 文字层的缩略图只画一层：没改过字用后端字形 PNG 铺满；改过字才现画文字（不再叠原图裁切） */
 function edThumbHtml(l){
   if(l.type === 'text'){
-    if(!l.textEdited && l.png) return '<img src="' + esc(l.png) + '" alt="">';
+    if(!l.textEdited && l.png) return '<img src="' + esc(l._textThumb || l.png) + '" alt="">';
     var st = l.style || {};
     var color = typeof st.color === 'string' && st.color ? st.color : '#FFFFFF';
     var weight = Math.max(100, Math.min(900, Math.round(Number(st.fontWeight) || 600)));
@@ -5290,6 +5309,7 @@ function edRenderList(){
   }
   var rows = edVisibleLayers();
   rows.forEach(function(l){ list.appendChild(edRowEl(l)); });
+  edFillTextThumbs(rows);
   if(!rows.length){
     var e = document.createElement('div');
     e.className = 'ed-empty';
@@ -5606,6 +5626,8 @@ function edImagePanel(l){
     + edRange('饱和度', 'saturate', Math.round(a.s), -100, 100, 1, '', l.id, 'sl-rf-sat')
     + '</div>';
   h += '<div class="ed-group"><div class="ed-group-label">单层动作</div>';
+  var toTextBusy = !!edToTextBusy[l.id];
+  h += edAct(toTextBusy ? '识别中…' : '转成文字', 'type', 'to-text', toTextBusy, toTextBusy ? '正在识别这一层的文字…' : '把这一层变成可双击改字的文字层');
   h += edAct('修改（无损编辑）', 'wand2', 'modify');
   if(isBg) h += edAct('替换背景', 'upload', 'replace', false, '在画布上替换背景层');
   else h += edAct('替换图片', 'upload', 'replace', false, '在画布上替换这一层的图');
@@ -5615,6 +5637,179 @@ function edImagePanel(l){
   if(eraseEligible(l)) h += edAct(ERASE_ACTION, 'brush', 'erase-text', gateErase.disabled, gateErase.title);
   h += '</div>';
   return h;
+}
+/* ---------- 图片层「转成文字」（拆分编辑器内）：有 ocrText 直接转；没有先单层 OCR ---------- */
+var edToTextBusy = {};
+var ED_TEXT_MIXED_COVERAGE = 0.85;
+function edLayerMixed(l){
+  if(!l || l.type !== 'image') return false;
+  var cov = (l.textGate && l.textGate.coverage != null) ? Number(l.textGate.coverage) : 1;
+  return isFinite(cov) && cov < ED_TEXT_MIXED_COVERAGE;
+}
+function edTextStyleFromOcr(st, bbox){
+  st = (st && typeof st === 'object') ? st : {};
+  var b = bbox || { x:0, y:0, w:1, h:1 };
+  var color = hexOf(st.color) || null;
+  var sc = hexOf(st.strokeColor) || null;
+  return {
+    color: color || '#FFFFFF',
+    colorAlpha: st.color != null ? alphaOf(st.color) : 1,
+    strokeColor: sc,
+    strokeAlpha: st.strokeColor != null ? alphaOf(st.strokeColor) : 1,
+    strokeWidth: +st.strokeWidth || 0,
+    strokeAlign: st.strokeAlign || 'center',
+    fontFamily: st.fontFamily || 'Noto Sans SC',
+    fontWeight: normWeight(st.fontWeight || 400),
+    italic: !!st.italic,
+    fontSize: Math.round(+st.fontSize || Math.max(12, Math.min(200, b.h * 0.15))),
+    letterSpacing: +(st.letterSpacing || 0),
+    lineHeight: +(st.lineHeight || 1.12),
+    align: (st.align === 'center' || st.align === 'right') ? st.align : 'left',
+    underline: !!st.underline, strike: !!st.strike,
+    transformCase: st.transformCase || 'original',
+    scaleX: +st.scaleX || 100, scaleY: +st.scaleY || 100,
+    opacity: st.opacity == null ? 1 : +st.opacity
+  };
+}
+function edApplyImageToText(l, ocrText, gate, style){
+  if(!l || l.type !== 'image') return false;
+  var text = String(ocrText == null ? '' : ocrText).trim();
+  if(!text) return false;
+  pushHistory();
+  l.type = 'text';
+  l.text = text;
+  l.ocrText = text;
+  if(gate) l.textGate = gate; else delete l.textGate;
+  l.style = edTextStyleFromOcr(style, l.bbox);
+  if(style && typeof style === 'object') l.ocrStyle = style;
+  l.ocrColor = hexOf(l.style.color) || null;
+  l.ocrColorAlpha = l.style.colorAlpha == null ? 1 : l.style.colorAlpha;
+  l.textEdited = false;   // 默认仍显示原 PNG，双击改字再切文本渲染
+  // png / thumb 原样保留：上图缩放显示要用，缩略图的数据也还在
+  renderStage();
+  edEditorRefresh();
+  edSelect(l.id, false);
+  toast('已把「' + (l.name || '这一层') + '」转成文字：双击可改字');
+  return true;
+}
+function edLayerPngDataUrl(l){
+  if(!l || !l.png) return Promise.resolve('');
+  if(/^data:/.test(l.png)) return Promise.resolve(l.png);
+  return loadDrawable(l.png).then(function(img){
+    var w = img.width || img.naturalWidth || 0, h = img.height || img.naturalHeight || 0;
+    if(!w || !h) return '';
+    var c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    return c.toDataURL('image/png');
+  });
+}
+function edOcrRequest(l){
+  var body = { layer: { image: '', bbox: { x:l.bbox.x, y:l.bbox.y, w:l.bbox.w, h:l.bbox.h } } };
+  if(state.backend.assetRef) body.assetRef = state.backend.assetRef;
+  else if(state.image && state.image.dataURL) body.image = state.image.dataURL;
+  return edLayerPngDataUrl(l).then(function(dataUrl){
+    if(!dataUrl) throw new Error('这一层的图读不出来');
+    body.layer.image = dataUrl;
+    var url = String(state.backend.splitPath || '/api/canvas/split').replace(/\/+$/, '') + '/layer-ocr';
+    return fetch(apiURL(url), { method:'POST', headers:{'Content-Type':'application/json','Accept':'application/json'}, body:JSON.stringify(body) });
+  }).then(function(res){
+    return res.json().catch(function(){ return {}; }).then(function(j){
+      if(!res.ok || j.ok === false) throw new Error((j.error && j.error.message) || ('HTTP ' + res.status));
+      return j;
+    });
+  });
+}
+function edConvertImageToText(l){
+  if(!l || l.type !== 'image' || edToTextBusy[l.id]) return;
+  var cached = String(l.ocrText == null ? '' : l.ocrText).trim();
+  if(cached){
+    if(edLayerMixed(l) && !window.confirm('转成文字会去掉这一层的底色块（文字以外的底色不会保留），继续吗？')) return;
+    edApplyImageToText(l, cached, l.textGate || null, l.ocrStyle || null);
+    return;
+  }
+  edToTextBusy[l.id] = true;
+  renderProps();
+  edOcrRequest(l).then(function(j){
+    var text = String(j.ocrText || '').trim();
+    if(!text){ toast('这一层没认出文字', 'warn', 3000); return; }
+    var live = getLayer(l.id);
+    if(!live || live.type !== 'image') return;
+    // 先缓存：随后确认框点取消，下次再点也直接用这份缓存，不再调一次收费 OCR
+    live.ocrText = text;
+    if(j.textGate && typeof j.textGate === 'object') live.textGate = j.textGate;
+    if(j.style && typeof j.style === 'object') live.ocrStyle = j.style;
+    if(edLayerMixed(live) && !window.confirm('转成文字会去掉这一层的底色块（文字以外的底色不会保留），继续吗？')) return;
+    edApplyImageToText(live, text, live.textGate || null, live.ocrStyle || null);
+  }).catch(function(e){
+    toast('这一层没认出文字' + (e && e.message ? '：' + e.message : ''), 'err', 3600);
+  }).then(function(){
+    delete edToTextBusy[l.id];
+    renderProps();
+  });
+}
+
+/* 未改字文字层的缩略图：png 大面积透明时（例如 主体5 的 1614×1162 层，字只占 ~1.5%），
+   直接 object-fit 缩小后只剩几粒像素 → 看着像纯黑块。按 alpha 外接框裁出字形，
+   再按墨色亮暗选对比底色，画成 68×68 小图缓存到 l._textThumb（下划线字段不进撤销快照）。 */
+function edFillTextThumbs(rows){
+  (rows || []).forEach(function(l){
+    if(l.type !== 'text' || l.textEdited === true || !l.png || l._textThumb) return;
+    if(l._textThumbTried === l.png) return;
+    l._textThumbTried = l.png;
+    loadDrawable(l.png).then(function(img){
+      var w = img.width || img.naturalWidth || 0, h = img.height || img.naturalHeight || 0;
+      if(!w || !h) return;
+      var probe = document.createElement('canvas');
+      var s = Math.min(1, 96 / Math.max(w, h));
+      probe.width = Math.max(1, Math.round(w * s)); probe.height = Math.max(1, Math.round(h * s));
+      var pc = probe.getContext('2d');
+      pc.drawImage(img, 0, 0, probe.width, probe.height);
+      var data = pc.getImageData(0, 0, probe.width, probe.height).data;
+      var x0 = probe.width, y0 = probe.height, x1 = -1, y1 = -1, sr = 0, sg = 0, sb = 0, n = 0;
+      for(var yy = 0; yy < probe.height; yy++) for(var xx = 0; xx < probe.width; xx++){
+        var i = (yy * probe.width + xx) * 4;
+        if(data[i + 3] > 24){
+          if(xx < x0) x0 = xx; if(xx > x1) x1 = xx;
+          if(yy < y0) y0 = yy; if(yy > y1) y1 = yy;
+          sr += data[i]; sg += data[i + 1]; sb += data[i + 2]; n++;
+        }
+      }
+      if(x1 < 0) return;
+      /* 多行字整块缩小后每行只剩几像素 → 选最高的一行字带放大，缩略图才真的可读 */
+      var rowInk = new Array(probe.height).fill(0);
+      for(var yy2 = 0; yy2 < probe.height; yy2++) for(var xx2 = 0; xx2 < probe.width; xx2++){
+        if(data[(yy2 * probe.width + xx2) * 4 + 3] > 24) rowInk[yy2]++;
+      }
+      var band = null, bandStart = -1;
+      for(var yy3 = 0; yy3 <= probe.height; yy3++){
+        var on = yy3 < probe.height && rowInk[yy3] > 0;
+        if(on && bandStart < 0) bandStart = yy3;
+        if(!on && bandStart >= 0){
+          if(!band || (yy3 - bandStart) > (band[1] - band[0] + 1)) band = [bandStart, yy3 - 1];
+          bandStart = -1;
+        }
+      }
+      if(band && (band[1] - band[0]) > 2){
+        var bx0 = probe.width, bx1 = -1;
+        for(var yy4 = band[0]; yy4 <= band[1]; yy4++) for(var xx4 = 0; xx4 < probe.width; xx4++){
+          if(data[(yy4 * probe.width + xx4) * 4 + 3] > 24){ if(xx4 < bx0) bx0 = xx4; if(xx4 > bx1) bx1 = xx4; }
+        }
+        if(bx1 >= bx0){ x0 = bx0; x1 = bx1; y0 = band[0]; y1 = band[1]; }
+      }
+      var lum = n ? (0.299 * sr / n + 0.587 * sg / n + 0.114 * sb / n) : 0;
+      var out = document.createElement('canvas'); out.width = 68; out.height = 68;
+      var oc = out.getContext('2d');
+      oc.fillStyle = lum > 150 ? '#1f1f1f' : '#f4f4f5';
+      oc.fillRect(0, 0, 68, 68);
+      var cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+      var k = Math.min(60 / cw, 60 / ch);
+      var dw = Math.max(1, Math.round(cw * k)), dh = Math.max(1, Math.round(ch * k));
+      oc.drawImage(probe, x0, y0, cw, ch, Math.round((68 - dw) / 2), Math.round((68 - dh) / 2), dw, dh);
+      l._textThumb = out.toDataURL('image/png');
+      var row = $('#rf-layers .ed-row[data-layer-id="' + l.id + '"] .ed-thumb');
+      if(row) row.innerHTML = edThumbHtml(l);
+    }).catch(function(){});
+  });
 }
 function edRenderInspector(){
   var host = $('#rf-inspector');
@@ -5692,6 +5887,7 @@ function edInspectorClick(e){
   if(act){
     if(act.disabled) return;
     var k = act.getAttribute('data-ed-act');
+    if(k === 'to-text'){ edConvertImageToText(edPrimary()); return; }
     var ops = {
       modify: ['modify', '修改'],
       replace: ['replace', edPrimary() && edPrimary().role === 'background' ? '替换背景' : '替换图片'],

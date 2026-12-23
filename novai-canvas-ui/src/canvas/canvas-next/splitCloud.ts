@@ -585,12 +585,37 @@ export async function applyOriginalPixels(store: CanvasStore, gid: string, layer
 
 /* ---------- 图片层「转成文字」 ---------- */
 export const LAYER_OCR_PATH = "/api/canvas/split/layer-ocr";
+/** 混合层（文字 + 底色块）覆盖率阈值：纯文字抗锯齿层 coverage 常在 .85~.99，不能拿 .999 误弹确认 */
+export const LAYER_TEXT_MIXED_COVERAGE = 0.85;
 export type LayerTextGateInfo = { coverage?: number; photo?: number; structure?: number; reason?: string };
 export type LayerOcrResult = {
   ok: boolean; ocrText?: string; textGate?: LayerTextGateInfo | null;
   style?: Record<string, unknown> | null; textLayer?: boolean; warnings?: string[];
   error?: string;
 };
+
+/** 这一层是否真的混了底色块（文字框只盖住 <85% 的墨水）：画布与拆分编辑器同一个门槛。
+ *  reason=coverage 必然 coverage<0.4（已在阈值内）；graphic 模型可能误标，不拿它当确认条件。 */
+export function layerTextMixed(meta: { textGate?: LayerTextGateInfo | null; type?: string } | null | undefined): boolean {
+  if (!meta || meta.type !== "image") return false;
+  const coverage = typeof meta.textGate?.coverage === "number" ? meta.textGate.coverage : 1;
+  return coverage < LAYER_TEXT_MIXED_COVERAGE;
+}
+
+/* 同一 nodeId 的「转成文字」在飞：防双击重复识别 / 双扣；组件通过 useLayerTextBusy 订阅按钮态 */
+const layerTextBusy = new Set<string>();
+let layerTextBusyVersion = 0;
+const layerTextBusySubs = new Set<() => void>();
+const bumpLayerTextBusy = () => { layerTextBusyVersion += 1; layerTextBusySubs.forEach((fn) => fn()); };
+export function layerTextBusyOf(nodeId: string): boolean { return layerTextBusy.has(nodeId); }
+export function useLayerTextBusy(nodeId: string): boolean {
+  useSyncExternalStore(
+    (fn) => { layerTextBusySubs.add(fn); return () => { layerTextBusySubs.delete(fn); }; },
+    () => layerTextBusyVersion,
+    () => 0,
+  );
+  return layerTextBusy.has(nodeId);
+}
 
 async function postLayerOcr(body: unknown): Promise<LayerOcrResult> {
   try {
@@ -609,7 +634,7 @@ async function postLayerOcr(body: unknown): Promise<LayerOcrResult> {
   }
 }
 
-/** 只有一个图片层、没有 ocrText 时：用同一套识别通道对这一层单独识别一次（计费照旧） */
+/** 只有一个图片层、没有 ocrText 时：用同一套识别通道对这一层单独识别一次（普通 chat 单次预检结算） */
 export async function recognizeLayerText(store: CanvasStore, nodeId: string): Promise<LayerOcrResult> {
   const node = store.node(nodeId); const lm = layerMetaOf(node);
   if (!node || !lm) return { ok: false, error: "这一层已经不在了" };
@@ -624,54 +649,77 @@ export async function recognizeLayerText(store: CanvasStore, nodeId: string): Pr
   });
 }
 
+/** 没有 ocrStyle 的老数据：按 bbox + 换行数给一套可用的文字样式兜底（不再用 bbox.h*0.8 当字号） */
+export function fallbackLayerTextStyle(lm: { bbox: { w: number; h: number } }, text: string): Record<string, unknown> {
+  const lines = Math.max(1, String(text || "").split("\n").filter((s) => s.trim()).length);
+  const byHeight = (Math.max(1, lm.bbox.h) / lines) * 0.7;
+  const fontSize = Math.max(12, Math.min(400, Math.round(Math.min(byHeight, Math.max(12, lm.bbox.w)))));
+  return { color: "#FFFFFF", strokeColor: null, strokeWidth: 0, fontFamily: "Noto Sans SC", fontWeight: 400, fontSize, letterSpacing: 0, lineHeight: 1.15, align: "left", opacity: 1 };
+}
+
 /**
  * 图片层「转成文字」：把这一层改成文字层（type=text，text=ocrText），行为同现有文字层
  * —— 默认还显示 PNG，双击改字后 textEdited=true 按文字渲染。
  * 没有 ocrText 时先单独识别一次；识别不出来 toast「这一层没认出文字」。
- * 混了底色块的层（OCR 覆盖率 < 100%）先确认「会去掉这一层的底色块」。
+ * 识别成功先缓存 ocrText / textGate / ocrStyle 回图片层（确认框点取消也不丢，下次直接转）。
+ * 真的混了底色块（coverage < 0.85）才确认「会去掉这一层的底色块」。
  * 整个转换先 snapshot 进撤销栈，可以一步撤销。
  */
 export async function convertLayerImageToText(store: CanvasStore, nodeId: string): Promise<boolean> {
   const node = store.node(nodeId); const lm = layerMetaOf(node);
   if (!node || !lm || lm.type !== "image") return false;
-  let text = String(lm.ocrText || "").trim();
-  let gate: LayerTextGateInfo | undefined = lm.textGate;
-  let style: Record<string, unknown> | undefined = lm.style;
-  if (!text) {
-    const r = await recognizeLayerText(store, nodeId);
-    if (!r.ok || !String(r.ocrText || "").trim()) {
-      store.toast("这一层没认出文字");
-      return false;
+  if (layerTextBusy.has(nodeId)) return false;
+  layerTextBusy.add(nodeId); bumpLayerTextBusy();
+  try {
+    let text = String(lm.ocrText || "").trim();
+    let gate: LayerTextGateInfo | undefined = lm.textGate;
+    let style: Record<string, unknown> | undefined = lm.ocrStyle ? { ...lm.ocrStyle } : undefined;
+    if (!text) {
+      const r = await recognizeLayerText(store, nodeId);
+      if (!r.ok || !String(r.ocrText || "").trim()) {
+        store.toast("这一层没认出文字");
+        return false;
+      }
+      text = String(r.ocrText || "").trim();
+      gate = (r.textGate || gate) as LayerTextGateInfo | undefined;
+      if (r.style && typeof r.style === "object") style = r.style as Record<string, unknown>;
+      // 已经花了一次识别：先写回图片层的 layerMeta（撤销快照之外），随后确认框点取消也不丢。
+      const cacheLive = store.node(nodeId); const cacheCur = layerMetaOf(cacheLive);
+      if (cacheLive && cacheCur && cacheCur.type === "image") {
+        store.updateNode(nodeId, (n) => withLayerMeta(n, {
+          ...cacheCur, ocrText: text,
+          ...(gate ? { textGate: gate } : {}),
+          ...(style ? { ocrStyle: style } : {}),
+        }), { history: false });
+      }
     }
-    text = String(r.ocrText || "").trim();
-    gate = (r.textGate || gate) as LayerTextGateInfo | undefined;
-    if (r.style && typeof r.style === "object") style = r.style as Record<string, unknown>;
+    if (layerTextMixed({ type: "image", textGate: gate })) {
+      const go = await store.confirmAction("转成文字会去掉这一层的底色块（文字以外的底色不会保留），继续吗？");
+      if (!go) return false;
+    }
+    const live = store.node(nodeId); const cur = layerMetaOf(live);
+    if (!live || !cur || cur.type !== "image") return false;
+    if (!style && text) style = fallbackLayerTextStyle(cur, text);
+    const tm = store.defaultModel("text");
+    const textParams = { ...defaultParams("text", tm), ...(tm ? { model: tm.id } : {}) };
+    store.snapshot();
+    const g = genOf(live);
+    let next = withGen({ ...live, kind: "text" }, {
+      title: cur.name || g.title, prompt: "", manual: true,
+      hist: [{ text }], hi: 0, order: [], params: textParams as never,
+    });
+    next = { ...next, text };
+    next = withLayerMeta(next, {
+      ...cur, type: "text", text, textEdited: false, ocrText: text,
+      ...(gate ? { textGate: gate } : {}),
+      ...(style ? { style, ocrStyle: style } : {}),
+    });
+    store.updateNode(nodeId, () => next, { history: false });
+    store.toast(`已把「${cur.name || "这一层"}」转成文字：双击可改字`);
+    return true;
+  } finally {
+    layerTextBusy.delete(nodeId); bumpLayerTextBusy();
   }
-  // 混合层（文字 + 底色块）：覆盖率 < 1 说明文字框外还有墨水。确认后才执行——底色块不会一起保留。
-  const coverage = typeof gate?.coverage === "number" ? gate.coverage : 1;
-  if (coverage < 0.999) {
-    const go = await store.confirmAction("转成文字会去掉这一层的底色块（文字以外的底色不会保留），继续吗？");
-    if (!go) return false;
-  }
-  const live = store.node(nodeId); const cur = layerMetaOf(live);
-  if (!live || !cur || cur.type !== "image") return false;
-  const tm = store.defaultModel("text");
-  const textParams = { ...defaultParams("text", tm), ...(tm ? { model: tm.id } : {}) };
-  store.snapshot();
-  const g = genOf(live);
-  let next = withGen({ ...live, kind: "text" }, {
-    title: cur.name || g.title, prompt: "", manual: true,
-    hist: [{ text }], hi: 0, order: [], params: textParams as never,
-  });
-  next = { ...next, text };
-  next = withLayerMeta(next, {
-    ...cur, type: "text", text, textEdited: false, ocrText: text,
-    ...(gate ? { textGate: gate } : {}),
-    ...(style ? { style } : {}),
-  });
-  store.updateNode(nodeId, () => next, { history: false });
-  store.toast(`已把「${cur.name || "这一层"}」转成文字：双击可改字`);
-  return true;
 }
 
 

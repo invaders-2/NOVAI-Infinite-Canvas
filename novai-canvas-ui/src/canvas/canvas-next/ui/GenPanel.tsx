@@ -49,7 +49,7 @@ import { useEditorState } from "./editors/registry";
 import { startAutoSplit } from "./editors/autoSplit";
 import { openSplitFirstRun } from "./SplitFirstRun";
 import { shouldShowSplitFirstRun, splitFirstRunSeen } from "../splitFirstRun";
-import { assetPathOf, convertLayerImageToText, splitAvailable, splitPriceLabel, splitReason, splitTitle, useSplitQuote } from "../splitCloud";
+import { assetPathOf, convertLayerImageToText, layerTextMixed, splitAvailable, splitPriceLabel, splitReason, splitTitle, useLayerTextBusy, useSplitQuote } from "../splitCloud";
 import { draftToFinal, draftToFinalTask, smartClip, trimToNode } from "../videoTools";
 import { videoAiMenu } from "./VideoTools";
 import { sourceVideoOf } from "./TableViews";
@@ -351,6 +351,8 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 云端的报价：图片节点的「拆分图层」只按它判可用性（余额不足置灰、悬停说原因），不再显示价格
   const splitQuote = useSplitQuote(node.kind === "image" ? { ...(assetPathOf(outOf(node)?.url || "") ? { assetRef: assetPathOf(outOf(node)?.url || "") } : {}), mode: "auto", text: true } : null);
   const splitOK = splitAvailable(splitQuote);
+  // 这一层「转成文字」的进行中态（按 nodeId 锁，按钮禁用 + 文案「识别中…」）
+  const layerTextBusy = useLayerTextBusy(node.id);
   // 这张源图正在拆：占位节点在右边跑，工具条上只留「拆分中」+ 停止（运行中不显示积分；选中留在源图上，不用跳过去）
   const splitRunKey = useS((s) => {
     const ph = s.doc.nodes.find((n) => splitPlaceholderOf(n)?.sourceId === node.id);
@@ -454,15 +456,14 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   const stopBtn = <FloatMenuButton key="stop" icon="x" label="停止" title={stopTip} data={{ "data-tb": "stop", "data-tip": stopTip, ...(stop.allowed ? {} : { "data-stop-locked": "1", "aria-disabled": "true" }) }} onClick={() => stopNode(store, node.id)} />;
   // 拆分出来的图片层：有 ocrText 可直接转文字；没有的也放按钮，点了先单独识别一次（识别失败会 toast）
   const layerTextMeta = node.kind === "image" ? layerMetaOf(node) : null;
-  const layerTextMixed = !!layerTextMeta && layerTextMeta.type === "image"
-    && typeof layerTextMeta.textGate?.coverage === "number" && (layerTextMeta.textGate!.coverage as number) < 0.999;
+  const layerTextIsMixed = layerTextMixed(layerTextMeta);
   const layerTextTip = layerTextMeta && layerTextMeta.type === "image"
     ? (layerTextMeta.ocrText
-      ? (layerTextMixed ? "转成文字：会去掉这一层的底色块" : "转成文字：把这一层变成可双击改字的文字层")
-      : "转成文字：对这一层单独识别一次文字（计费照旧）")
+      ? (layerTextIsMixed ? "转成文字：会去掉这一层的底色块" : "转成文字：把这一层变成可双击改字的文字层")
+      : "转成文字：对这一层单独识别一次文字（只按这一次 chat 计费）")
     : "";
   const layerTextBtn = layerTextMeta && layerTextMeta.type === "image"
-    ? <FloatMenuButton key="layertotext" icon="text" label="转成文字" title={layerTextTip} data={{ "data-tb": "layertotext", "data-tip": layerTextTip }} onClick={() => void convertLayerImageToText(store, node.id)} />
+    ? <FloatMenuButton key="layertotext" icon="text" label={layerTextBusy ? "识别中…" : "转成文字"} title={layerTextBusy ? "正在识别这一层的文字…" : layerTextTip} disabled={layerTextBusy} data={{ "data-tb": "layertotext", "data-tip": layerTextTip, ...(layerTextBusy ? { "data-busy": "1" } : {}) }} onClick={() => { if (!layerTextBusy) void convertLayerImageToText(store, node.id); }} />
     : null;
   // 生成中：视频节点参数条全禁用，工具条里只有「截帧」还能用（对齐 TapNow）；其它类型保持只有「停止」
   if (running) items = node.kind === "video"

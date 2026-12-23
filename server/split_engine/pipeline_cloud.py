@@ -62,9 +62,13 @@ TEXT_MIN_COVERAGE = 0.40     # 所有文字框并集 ∩ 墨水 / 墨水总量�
 # 阈值来自 _verification-text-gate-1210 的真样本标定（文字层 vs 羽绒服/网球海报照片层）。
 PHOTO_SAT_FRACTION_MIN = 0.12   # 不透明像素里饱和度 >0.12 的占比：文字层 ≤0.03，照片层 ≥0.23
 PHOTO_SAT_ENTROPY_MIN = 0.40    # 饱和度直方图熵（归一化）：文字 ≤0.23，照片 ≥0.52
-PHOTO_COLOR_ENTROPY_MIN = 5.5   # 5bit 量化颜色直方图熵（bits）：文字 ≤5.66，照片 ≥6.02
+# 2026-12-23 彩色文字原尺寸标定（job 20261223-133116 的 L2-L7）：
+# 文字 L5-7 colors 917/753/1157、色熵 6.48/6.02/6.51；照片 L2-3 colors 5772/3128、色熵 9.08/8.82。
+# 原来的 5.5 / 500 会把彩色字层的 painted 项顶到 0.5-0.7；阈值取两组之间（7.5 / 1600）。
+# 12-10 的旧照片样本（羽绒服 L2 1184/7.68、网球 957/7.41）仍靠色相分散的 colorful 项 ≥0.9。
+PHOTO_COLOR_ENTROPY_MIN = 7.5   # 5bit 量化颜色直方图熵（bits）
 PHOTO_VAL_ENTROPY_MIN = 0.75    # 明度直方图熵（归一化）：灰度照片/插画走这条
-PHOTO_COLOR_COUNT_MIN = 500     # 量化颜色种类：文字 ≤272，照片 ≥844
+PHOTO_COLOR_COUNT_MIN = 1600    # 量化颜色种类
 PHOTO_EDGE_MIN = 3.0            # Sobel 平均梯度：只当佐证，不单独否决（细笔画文字反而更高）
 PHOTO_LIKENESS_MAX = 0.45       # 像照片分数 ≥ 它 → 保持图片层
 # 渐变标题兜底：photo_likeness 只看颜色/纹理，彩色平滑渐变（实测 0.929）会被当成照片。
@@ -84,10 +88,6 @@ TEXT_COLOR_CONCENTRATION_TOP = 8
 # 饱和度只在「色相分散」时才算照片证据（纯色彩字色相只有一种，不能靠它判照片）。
 # 色相熵归一化（12 桶）：文字 ≤0.053，照片 ≥0.26；阈值取 0.20。
 PHOTO_HUE_ENTROPY_MIN = 0.20
-# 块状图形（照片 / 物件）的笔画半径阈值：文字 ≤0.012，照片 ≥0.035；0.02 落在两者之间。
-PHOTO_STROKE_RADIUS_MIN = 0.02
-# 最大连通块：文字碎片化（最大块 ≤0.35 墨水），照片/物件常是一整块（1.0）。
-PHOTO_LARGEST_COMPONENT_MIN = 0.9
 OCR_BOX_KEYS = ("boxes", "box", "rects")
 # 文字组判定：每块面积小、字高接近、整体占画布高度不高 → 是同一组文字，不按连通区域拆
 TEXT_GROUP_MAX_AREA = 0.12
@@ -464,6 +464,12 @@ OCR_SYSTEM = (
     "You are a typography analyzer for design layer extraction. Answer with one JSON object only, "
     "no prose, no markdown, no analysis."
 )
+# 「graphic」的判断口径：模型曾把彩色艺术字 / 描边字 / 带装饰线的标题也标成 graphic=true，
+# 于是整层被门槛刷成图片。收紧为「层里真有人物 / 商品 / 照片 / 完整插画或徽标主体」才算 graphic。
+OCR_GRAPHIC_RULE = (
+    "graphic 只有在这一层还包含人物、商品、照片、完整插画或徽标主体时才填 true；"
+    "纯文字、艺术字、描边字、渐变字、带装饰线或小装饰的文字都填 false。"
+)
 # 只问「有没有字、字是什么」：字号/字重/对齐由像素估算（_text_style 本来就会兜底）。
 # 识别模型多是推理模型，字段越少、思考越短，才不会把 max_tokens 全花在推理上返回空。
 OCR_REPLY = ('{"items":[{"index":1,"text":"原文\\n第二行","graphic":false,'
@@ -577,18 +583,18 @@ def ocr_layers(
             "只回答四件事：有没有可读文字、原文是什么、整体外框、是否带图形/图案。"
             "有文字 → text 填原文（保留换行用 \\n）；boxes 只给一个能盖住这层全部文字的整体外框，"
             "坐标按这一层宽高的 0~1 比例，形如 [[x,y,w,h]]；没文字 → text 空串、boxes 空数组。"
-            "graphic 填 true 表示这层除了文字还带图形/图案、否则 false；"
-            "只回 JSON，不要解释：%s" % (len(candidates), OCR_SIMPLE_REPLY)
-        )
+            + OCR_GRAPHIC_RULE +
+            "只回 JSON，不要解释：%s"
+        ) % (len(candidates), OCR_SIMPLE_REPLY)
     else:
         instruction = (
             "下面按顺序给出 %d 个从同一张设计稿里拆出来的元素（每个都带透明通道，已按对比底色合成：亮字给深底、暗字给白底）。"
             "逐个判断是不是可读文字：是 → text 填原文（保留换行用 \\n，没文字就填空串），"
-            "graphic 填 true 表示这一层除了文字还带图形/图案（比如带图形的 logo）、否则 false；"
+            + OCR_GRAPHIC_RULE +
             "boxes 填这一层每段文字（或每一行）的大致外框，坐标按这一层宽高的 0~1 比例，"
             "形如 [[x,y,w,h],...]，没有文字就给空数组；"
-            "直接给结果，不要解释、不要逐行分析。只回 JSON，格式：%s" % (len(candidates), OCR_REPLY)
-        )
+            "直接给结果，不要解释、不要逐行分析。只回 JSON，格式：%s"
+        ) % (len(candidates), OCR_REPLY)
     messages = [
         {"role": "system", "content": OCR_SYSTEM},
         {"role": "user", "content": items + [{"type": "text", "text": instruction}]},
@@ -620,7 +626,35 @@ def ocr_layers(
     return result
 
 
-def _text_style(layer: Layer, item: Dict[str, Any], image_width: int) -> Dict[str, Any]:
+def _text_font_size(layer: Layer, item: Dict[str, Any], content: str, ink: float) -> int:
+    """字号估算：多行 / 大画幅透明层不能把整层墨迹跨度当单行字高。
+
+    优先用 OCR 返回的逐行框高度（多行取中位）；没有可用框时按换行行数均分 ink_height。
+    宽度按最长一行约束（多行不再拿所有行的总字数当单行宽度，字号不会被压得很小）。
+    上限取层短边的 60%：防止 bbox 留白被当成字高（真机「主体 5」曾兜底成 930px）。
+    """
+    width, height = int(layer.image.width), int(layer.image.height)
+    lines = [line.strip() for line in str(content or "").splitlines() if line.strip()]
+    if not lines:
+        lines = [str(content or "")]
+    box_heights: List[float] = []
+    for x0, y0, x1, y1 in _ocr_boxes(item, layer):
+        px = (y1 - y0) * height
+        if px > 0:
+            box_heights.append(px)
+    if box_heights and (len(lines) == 1 or len(box_heights) >= 2):
+        # 单行层的单框照用；多行层要多个框（一个整块框会把多行总高当行高）
+        line_ink = float(np.median(box_heights))
+    else:
+        line_ink = float(ink) / float(max(1, len(lines)))
+    longest = max(lines, key=lambda s: sum(1 for ch in s if not ch.isspace()))
+    size = text_util.estimate_font_size(longest, line_ink, float(width))
+    limit = max(16, int(min(width, height) * 0.6))
+    return max(8, min(int(size), limit))
+
+
+def _text_style(layer: Layer, item: Dict[str, Any], image_width: int,
+                text: Optional[str] = None) -> Dict[str, Any]:
     rgba = np.asarray(layer.image)
     ink = text_util.ink_height(rgba)
     bbox_w = layer.image.width
@@ -628,13 +662,13 @@ def _text_style(layer: Layer, item: Dict[str, Any], image_width: int) -> Dict[st
     model_color = str(item.get("color") or "").strip()
     if not color and model_color.startswith("#") and len(model_color) == 7:
         color = model_color.upper()
-    content = str(layer.text or "")
+    content = str(layer.text if text is None else text or "")
     try:
         font_size = int(item.get("fontSize") or 0)
     except (TypeError, ValueError):
         font_size = 0
     if not (8 <= font_size <= max(16, int(bbox_w * 2 + 8))):
-        font_size = text_util.estimate_font_size(content, ink, bbox_w)
+        font_size = _text_font_size(layer, item, content, ink)
     try:
         weight = int(item.get("fontWeight") or 0)
     except (TypeError, ValueError):
@@ -1506,7 +1540,26 @@ def _edge_stats(luma: np.ndarray, opaque: np.ndarray) -> Tuple[float, float]:
     return float(values.mean()), float((values > 60).mean())
 
 
-def text_structure_score(rgba: Any) -> Tuple[float, Dict[str, Any]]:
+def _ink_morphology(ink: np.ndarray) -> Tuple[float, float]:
+    """墨水的形状指标：(最大连通块占比, 平均笔画半径 / 短边)。
+
+    text_structure_score（strokes）与 photo_likeness（detail）都要用；同一张 rgba 只算一次：
+    ndimage.label 与 distance_transform_edt 在大层上不便宜，之前两个函数各算了一遍。
+    """
+    total = int(ink.sum())
+    if total <= 0:
+        return 1.0, 0.0
+    labels, count = ndimage.label(ink, structure=np.ones((3, 3), dtype=bool))
+    if count:
+        sizes = ndimage.sum(ink, labels, range(1, count + 1))
+        largest = float(np.max(sizes)) / float(total)
+    else:
+        largest = 1.0
+    radius = float(ndimage.distance_transform_edt(ink)[ink].mean()) / float(max(1, min(ink.shape)))
+    return largest, radius
+
+
+def text_structure_score(rgba: Any, morphology: Optional[Tuple[float, float]] = None) -> Tuple[float, Dict[str, Any]]:
     """这一层「像文字」的结构证据（0~1）与明细。
 
     photo_likeness 只看颜色/纹理：彩色平滑渐变（实测 0.929）会被当成照片，
@@ -1523,14 +1576,7 @@ def text_structure_score(rgba: Any) -> Tuple[float, Dict[str, Any]]:
     total = int(ink.sum())
     if total <= 0:
         return 0.0, {"ink": 0}
-    height, width = ink.shape
-    labels, count = ndimage.label(ink, structure=np.ones((3, 3), dtype=bool))
-    if count:
-        sizes = ndimage.sum(ink, labels, range(1, count + 1))
-        largest = float(np.max(sizes)) / float(total)
-    else:
-        largest = 1.0
-    radius = float(ndimage.distance_transform_edt(ink)[ink].mean()) / float(max(1, min(height, width)))
+    largest, radius = morphology if morphology is not None else _ink_morphology(ink)
     rgb = pixels[..., :3][ink].astype(np.float32)
     if total < 4:
         linearity = 1.0
@@ -1587,7 +1633,7 @@ def _hue_dispersion(rgb: np.ndarray, sat: np.ndarray) -> Tuple[float, int]:
     return entropy, int((weights >= 0.05).sum())
 
 
-def photo_likeness(rgba: Any) -> Tuple[float, Dict[str, Any]]:
+def photo_likeness(rgba: Any, morphology: Optional[Tuple[float, float]] = None) -> Tuple[float, Dict[str, Any]]:
     """这一层「像照片」的程度（0~1）与明细，只看不透明像素（alpha > OCR_INK_ALPHA）。
 
     两条证据各自连乘，任一条给到满分就说明明确像照片：
@@ -1633,13 +1679,8 @@ def photo_likeness(rgba: Any) -> Tuple[float, Dict[str, Any]]:
                * _ratio(edge_mean, PHOTO_EDGE_MIN))
     # 形状明细只作标定依据（_apply_ocr 在「饱和度高但文字结构不足」时否决）：
     # 最大连通块占墨水的比例、笔画半径（文字是碎字形 + 细笔画，蝴蝶结整块 1.0 / 半径 0.019）。
-    labels, count = ndimage.label(opaque, structure=np.ones((3, 3), dtype=bool))
-    if count:
-        sizes = ndimage.sum(opaque, labels, range(1, count + 1))
-        largest = float(np.max(sizes)) / float(ink)
-    else:
-        largest = 1.0
-    stroke_radius = float(ndimage.distance_transform_edt(opaque)[opaque].mean()) / float(max(1, min(pixels.shape[0], pixels.shape[1])))
+    # 与 text_structure_score 共用一份形态指标，同一张 rgba 不重复跑 label / distance_transform。
+    largest, stroke_radius = morphology if morphology is not None else _ink_morphology(opaque)
     detail = {
         "satFraction": round(sat_fraction, 3),
         "satEntropy": round(sat_entropy, 3),
@@ -1767,8 +1808,9 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
         boxes = _ocr_boxes(item, layer)
         coverage = text_coverage(layer, boxes)
         rgba = np.asarray(layer.image.convert("RGBA"))
-        score, detail = photo_likeness(rgba)
-        structure, structural = text_structure_score(rgba)
+        morphology = _ink_morphology(rgba[..., 3] > OCR_INK_ALPHA)
+        score, detail = photo_likeness(rgba, morphology)
+        structure, structural = text_structure_score(rgba, morphology)
         saturated = float(detail.get("satFraction") or 0.0) >= PHOTO_SAT_FRACTION_MIN
         reason = ""
         if _flag(item.get("graphic")):
@@ -1802,6 +1844,9 @@ def _apply_ocr(ctx: Context, layers: List[Layer], failed: List[str]) -> None:
                 "structure": round(float(structure), 3),
                 "reason": reason,
             }
+            # 样式先按截断 200 字估好：前端「转成文字」直接用；没有样式时页面兜底会把
+            # bbox.h*0.8 当字号（真机「主体 5」→ 930px），颜色也会退回 #FFFFFF。
+            layer.meta["ocrStyle"] = _text_style(layer, item, ctx.loaded.width, content[:200])
             rejected += 1
             continue
         if score >= PHOTO_LIKENESS_MAX or saturated:

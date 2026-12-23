@@ -1203,7 +1203,11 @@ async def split_layer_pixels(payload: LayerPixelsRequest, request: Request):
 
 # ───────────────────────── 单层文字识别（图片层「转成文字」） ─────────────────────────
 def _do_layer_ocr(modules: Dict[str, Any], payload: LayerOcrRequest, request_base: str) -> Dict[str, Any]:
-    """只识别这一层：复用 pipeline_cloud._apply_ocr 的同一套门槛 / 提示（ocr_layers 通道，计费照旧）。"""
+    """只识别这一层：复用 pipeline_cloud._apply_ocr 的同一套门槛 / 提示。
+
+    积分模式走网关普通 /v1/chat/completions（不开 split begin）：只按这一次 chat 预检 + 结算，
+    不再冻结「整张图 8 层拆分」的整单额度。普通 chat 支持用户 token + 视觉模型（实测 200）。
+    """
     from server.split_engine import pipeline_cloud
     from server.split_engine.layer_types import Layer
 
@@ -1229,46 +1233,36 @@ def _do_layer_ocr(modules: Dict[str, Any], payload: LayerOcrRequest, request_bas
         mode=mode, gateway=(mode == "credits"),
         vision_model=config.cloud_vision_model(), want_text=True,
     )
-    bundle_id = ""
-    try:
-        if mode == "credits":
-            # 积分模式的识别只认拆解单的 bundle 头（无 bundle 的 chat 会被网关拒 401「登录已过期」）：
-            # 开一个 text 步的拆解单、用完就 finish，未用的步骤由网关释放 —— 计费与拆分时的文字识别同一条路。
-            try:
-                begin = cloud.begin_split(
-                    width=width, height=height, text=True, fill="cloud", fill_ratio=0.0,
-                    prompt="", model=config.split_image_model(),
-                    resolution=config.resolution_for(width, height),
-                    layers_cap=config.layers_cap(), engine="cloud-layers",
-                )
-            except cloud.SplitCloudError as exc:
-                raise split_error(
-                    "SPLIT_CLOUD_UNAVAILABLE", exc.message or "云端拆分服务暂时不可用，请稍后重试",
-                    402 if exc.status == 402 else 502,
-                ) from exc
-            if begin:
-                bundle_id = str(begin.get("bundle_id") or "")
-                ctx.bundle_id = bundle_id
-                ctx.vision_model = str(begin.get("vision_model") or "") or config.cloud_vision_model()
-            else:
-                ctx.vision_model = config.cloud_vision_model()
-        else:
-            ctx.vision_model = config.vision_config().get("model") or config.cloud_vision_model()
-        failed: List[str] = []
-        pipeline_cloud._apply_ocr(ctx, [layer], failed)
-    finally:
-        if bundle_id:
-            cloud.finish_split(bundle_id)
+    if mode == "credits":
+        # 普通 chat 的视觉模型名跟拆解识别用同一个（只读 /v1/split/quote 带 vision_model）：
+        # 不能退回 config.cloud_vision_model() 的默认值（gemini-2.5-flash-lite 已不在模型列表）。
+        try:
+            quote = cloud.quote_split(width, height, True, config.split_image_model(),
+                                      config.resolution_for(width, height), config.layers_cap())
+        except Exception:  # noqa: BLE001 - 报价只用来拿模型名，失败就退回配置默认值
+            quote = None
+        vision = str((quote or {}).get("vision_model") or "").strip()
+        if vision:
+            ctx.vision_model = vision
+        ctx.bundle_id = ""
+        ctx.gateway = True
+    else:
+        ctx.vision_model = config.vision_config().get("model") or config.cloud_vision_model()
+        ctx.gateway = False
+    failed: List[str] = []
+    pipeline_cloud._apply_ocr(ctx, [layer], failed)
     if layer.kind == "text":
         return {"ok": True, "ocrText": layer.text or "", "textLayer": True,
                 "style": layer.style or {}, "warnings": list(ctx.warnings)}
     return {"ok": True, "ocrText": str(layer.meta.get("ocrText") or ""), "textLayer": False,
-            "textGate": layer.meta.get("textGate"), "warnings": list(ctx.warnings)}
+            "textGate": layer.meta.get("textGate"),
+            "style": layer.meta.get("ocrStyle") or {},
+            "warnings": list(ctx.warnings)}
 
 
 @router.post("/split/layer-ocr")
 async def split_layer_ocr(payload: LayerOcrRequest, request: Request):
-    """单层文字识别：图片层「转成文字」没有 ocrText 时走这条；同一套 ocr_layers 通道（计费照旧）。"""
+    """单层文字识别：图片层「转成文字」没有 ocrText 时走这条；积分模式走普通 chat 单次预检结算。"""
     try:
         modules = _modules()
     except Exception as exc:  # noqa: BLE001

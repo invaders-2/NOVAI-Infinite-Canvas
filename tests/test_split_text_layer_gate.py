@@ -173,7 +173,9 @@ def test_photo_texture_layer_is_vetoed_even_with_full_boxes(monkeypatch):
     assert pipeline_cloud.text_coverage(layer, parsed) >= pipeline_cloud.TEXT_MIN_COVERAGE
     score, detail = pipeline_cloud.photo_likeness(np.asarray(image))
     assert score >= pipeline_cloud.PHOTO_LIKENESS_MAX, (score, detail)
-    assert detail["colors"] >= pipeline_cloud.PHOTO_COLOR_COUNT_MIN
+    # 阈值按 1223 原尺寸彩色字标定（7.5 / 1600）后，这张合成照片的 colors=758 靠色熵 8.5 + 色相分散过线
+    assert detail["colorEntropy"] >= pipeline_cloud.PHOTO_COLOR_ENTROPY_MIN, detail
+    assert detail["hueBins"] >= 2, detail
 
     failed = _run_ocr(monkeypatch, [layer], {"index": 1, "text": "0°C", "boxes": boxes})
     assert layer.kind == "image", "照片纹理层不能当文字层，哪怕框盖满"
@@ -413,3 +415,199 @@ def test_core_veto_records_text_gate_for_graphic_and_coverage(monkeypatch):
     assert cover_layer.kind == "image" and cover_layer.meta["textGate"]["reason"] == "coverage"
     assert graphic_layer.meta["ocrText"] == "图形文字" and cover_layer.meta["ocrText"] == "只盖一点"
     assert any("有 2 层认出了文字" in warning for warning in ctx.warnings), ctx.warnings
+
+# ── 2026-12-23 返工：被刷掉层带 ocrStyle / 多行字号 / 单层 OCR 走普通 chat / 形态指标只算一次 ──
+
+
+def test_rejected_layer_carries_ocr_style(monkeypatch):
+    """被门槛刷掉的层也要有 ocrStyle：颜色来自墨水（不是 #FFFFFF），字号来自行高估算。"""
+    image = _stroke_rows(400, 120, [(10, 10, 389, 38), (10, 50, 299, 78), (10, 90, 199, 116)])
+    layer = _layer(image, (60, 40, 400, 120), role="prop")
+    _run_ocr(monkeypatch, [layer],
+             {"index": 1, "text": "图形文字", "graphic": True, "boxes": [[0.0, 0.0, 1.0, 1.0]]})
+    assert layer.kind == "image"
+    style = layer.meta.get("ocrStyle")
+    assert style, layer.meta
+    assert style["fontSize"] > 0 and style["color"] and style["fontFamily"]
+    assert style["color"] == pipeline_cloud._ink_color(np.asarray(image))
+    # 旧语义不变：图片层的 top-level style / text 仍是空的
+    assert layer.style is None and layer.text is None
+
+
+def test_multiline_big_layer_font_size_not_930(monkeypatch):
+    """多行大层不能把整层墨迹跨度当单行字高（真机「主体 5」曾在页面兜底成 930px）。"""
+    image = Image.open(FIXTURE_DIR / "L6.png").convert("RGBA")
+    layer = _layer(image, (0, 0, image.width, image.height), role="subject")
+    content = "非遗联名系列-云云板鞋\n真皮牛皮 | 4级防泼耐污 | ≈5cm增高 | 吸湿抗菌 | 超轻不累脚\n正码正拍"
+    ctx = _context(image.width, image.height)
+    monkeypatch.setattr(pipeline_cloud, "ocr_layers", lambda candidates, **kw: {0: {
+        "index": 1, "text": content, "graphic": True,
+        "boxes": [[0.0, 0.02, 0.75, 0.12], [0.0, 0.28, 0.95, 0.08], [0.0, 0.78, 0.35, 0.12]],
+    }})
+    failed = []
+    pipeline_cloud._apply_ocr(ctx, [layer], failed)
+    style = layer.meta["ocrStyle"]
+    assert 8 <= style["fontSize"] < 200, style
+    assert style["fontSize"] <= int(min(image.width, image.height) * 0.6) + 1, style
+    assert style["color"].upper() != "#FFFFFF", style
+
+
+def test_multiline_font_size_without_boxes_uses_line_count(monkeypatch):
+    """没有 OCR 框时按换行行数均分 ink_height，不能按整层总高估。"""
+    image = Image.open(FIXTURE_DIR / "L5.png").convert("RGBA")
+    layer = _layer(image, (0, 0, image.width, image.height), role="subject")
+    content = "第一行标题\n第二行说明文字\n第三行小字"
+    ctx = _context(image.width, image.height)
+    monkeypatch.setattr(pipeline_cloud, "ocr_layers", lambda candidates, **kw: {0: {
+        "index": 1, "text": content, "graphic": True,
+    }})
+    failed = []
+    pipeline_cloud._apply_ocr(ctx, [layer], failed)
+    style = layer.meta["ocrStyle"]
+    assert 8 <= style["fontSize"] < 200, style
+    # 行数均分后字号明显小于「整层总高 / 0.8」的旧口径
+    assert style["fontSize"] < int(pipeline_cloud.text_util.ink_height(np.asarray(image)) / 0.8)
+
+
+def test_colored_text_photo_likeness_below_threshold():
+    """1223 标定阈值（7.5 / 1600）后，480 缩图的彩色文字层 photo_likeness 也要 < 0.45。"""
+    for name in ("L5", "L6", "L7"):
+        score, detail = pipeline_cloud.photo_likeness(np.asarray(_sample_layer(name).image))
+        assert score < pipeline_cloud.PHOTO_LIKENESS_MAX, (name, score, detail)
+
+
+def test_apply_ocr_computes_morphology_only_once(monkeypatch):
+    """photo_likeness 与 text_structure_score 共用一份形态指标：label / distance_transform 各算一次。"""
+    image = _stroke_rows(400, 120, [(10, 10, 389, 38), (10, 50, 299, 78), (10, 90, 199, 116)])
+    layer = _layer(image, (60, 40, 400, 120), role="prop")
+    counts = {"label": 0, "edt": 0}
+    orig_label = pipeline_cloud.ndimage.label
+    orig_edt = pipeline_cloud.ndimage.distance_transform_edt
+
+    def counting_label(*args, **kwargs):
+        counts["label"] += 1
+        return orig_label(*args, **kwargs)
+
+    def counting_edt(*args, **kwargs):
+        counts["edt"] += 1
+        return orig_edt(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_cloud.ndimage, "label", counting_label)
+    monkeypatch.setattr(pipeline_cloud.ndimage, "distance_transform_edt", counting_edt)
+    _run_ocr(monkeypatch, [layer],
+             {"index": 1, "text": "共享形态指标", "boxes": [[0.0, 0.0, 1.0, 1.0]]})
+    assert layer.kind == "text"
+    assert counts == {"label": 1, "edt": 1}, counts
+
+
+def _layer_ocr_route_modules(monkeypatch):
+    """给 routes.split_layers._do_layer_ocr 造一套最小 modules（不碰真网关/磁盘）。"""
+    import base64
+    import io
+    import types
+    from server.routes import split_layers as routes
+    from server.split_engine.errors import SplitError
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (40, 30), (200, 30, 60, 255)).save(buf, "PNG")
+    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    seen = {"quote": 0, "begin": 0}
+
+    class _Cloud:
+        def credits_ready(self):
+            return True
+
+        def quote_split(self, *args, **kwargs):
+            seen["quote"] += 1
+            return {"credits": 5, "reserve": 10, "vision_model": "gemini-4-hydrogen"}
+
+        def begin_split(self, *args, **kwargs):
+            seen["begin"] += 1
+            raise AssertionError("单层 OCR 不能开 begin_split 冻结整单拆图额度")
+
+    class _Config:
+        @staticmethod
+        def cloud_vision_model():
+            return "gemini-2.5-flash-lite"
+
+        @staticmethod
+        def split_image_model():
+            return "gemini-nano-banana-3"
+
+        @staticmethod
+        def resolution_for(width, height):
+            return "1K"
+
+        @staticmethod
+        def layers_cap():
+            return 7
+
+        @staticmethod
+        def vision_config():
+            return {"model": "own-vision"}
+
+    class _Loaded:
+        width = 40
+        height = 30
+
+        def original_rgb(self):
+            return np.zeros((30, 40, 3), np.uint8)
+
+    class _ImageIO:
+        @staticmethod
+        def load_source(**kwargs):
+            return _Loaded()
+
+        @staticmethod
+        def load_rgba(raw):
+            return Image.open(io.BytesIO(base64.b64decode(raw.split(",", 1)[1]))).convert("RGBA")
+
+    modules = {
+        "errors": types.SimpleNamespace(SplitError=SplitError),
+        "image_io": _ImageIO,
+        "cloud": _Cloud(),
+        "config": _Config,
+    }
+    payload = routes.LayerOcrRequest(
+        image=data_url,
+        layer=routes.EraseRegion(image=data_url, bbox=routes.EraseBox(x=0, y=0, w=40, h=30)))
+    return routes, modules, payload, seen
+
+
+def test_layer_ocr_credits_uses_plain_chat_not_begin_split(monkeypatch):
+    """积分模式单层 OCR 不开 begin_split；走网关普通 chat，用 quote 给的视觉模型名。"""
+    routes, modules, payload, seen = _layer_ocr_route_modules(monkeypatch)
+    ctxs = []
+
+    def fake_apply_ocr(ctx, layers, failed):
+        ctxs.append(ctx)
+        layers[0].meta["ocrText"] = "主体 5"
+        layers[0].meta["textGate"] = {"coverage": 0.97, "photo": 0.2, "structure": 0.7, "reason": "graphic"}
+        layers[0].meta["ocrStyle"] = {"fontSize": 63, "color": "#BD2749"}
+
+    monkeypatch.setattr(pipeline_cloud, "_apply_ocr", fake_apply_ocr)
+    body = routes._do_layer_ocr(modules, payload, "http://127.0.0.1:9")
+    ctx = ctxs[0]
+    assert ctx.mode == "credits" and ctx.gateway is True and ctx.bundle_id == ""
+    assert ctx.vision_model == "gemini-4-hydrogen"
+    assert seen == {"quote": 1, "begin": 0}
+    # 被门槛刷掉的图片层：把 ocrStyle 作为 style 一起返回（前端转文字直接用）
+    assert body["style"] == {"fontSize": 63, "color": "#BD2749"}
+    assert body["ocrText"] == "主体 5" and body["textLayer"] is False
+
+
+def test_layer_ocr_returns_style_for_text_layer(monkeypatch):
+    """认出字且过了门槛：返回 layer.style。"""
+    routes, modules, payload, seen = _layer_ocr_route_modules(monkeypatch)
+
+    def fake_apply_ocr(ctx, layers, failed):
+        layers[0].kind = "text"
+        layers[0].text = "标题文字"
+        layers[0].style = {"fontSize": 42, "color": "#E5517B"}
+
+    monkeypatch.setattr(pipeline_cloud, "_apply_ocr", fake_apply_ocr)
+    body = routes._do_layer_ocr(modules, payload, "http://127.0.0.1:9")
+    assert body["textLayer"] is True
+    assert body["style"] == {"fontSize": 42, "color": "#E5517B"}
+    assert seen["begin"] == 0
+
