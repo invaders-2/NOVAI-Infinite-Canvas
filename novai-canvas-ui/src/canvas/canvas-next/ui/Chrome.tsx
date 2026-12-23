@@ -38,7 +38,6 @@ import { AnimateIcon } from "./AnimateIcon";
 import { CreditBar } from "./CreditBar";
 import { FloatMenu, FloatMenuButton } from "./FloatMenu";
 import { Icon, Logo } from "./Icon";
-import { ShotpadWordmark } from "./ShotpadWordmark";
 import { BeatAvatar } from "./BeatAvatar";
 import { useOrbActivity } from "./useOrbActivity";
 import { addMenu } from "./menus";
@@ -81,7 +80,7 @@ export function Chrome() {
   }, [ctl]);
   return <>
     <div id="tl" className="float cap">
-      <ShotpadWordmark className="tb-wordmark" /><span className="sep" />
+      <span className="logo"><img className="brand-logo" src="/static/images/logo.svg" alt="" draggable={false} /></span><span className="sep" />
       {renaming ? <input className="ttl" id="ttlIn" autoFocus defaultValue={name} onBlur={(e) => { const next = e.target.value.trim() || name; setRenaming(false); void store.rename(next); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setRenaming(false); }} />
         : <span className="ttl" id="ttl" title="点击重命名" onClick={() => setRenaming(true)}>{name}</span>}
       <button className="ib tipB" style={{ width: 28, height: 28 }} id="canvasMenu" data-tip="切换画布 · 设置" onClick={(e) => canvasMenu(ctl, e.currentTarget, () => setRenaming(true))}><Icon name="down" size="s" /></button>
@@ -633,7 +632,7 @@ function connectAgentPop(ctl: Ctl, anchor: Element) {
   const addr = "novai://canvas/" + ctl.store.state.canvasId;
   openPop(anchor, (close) => <>
     <div className="mh">在 Agent 中打开这张画布</div>
-    <button className="mi" onClick={() => { close(); ctl.store.setUI({ agentOpen: true }); }}><span className="ic"><ShotpadWordmark className="mi-wordmark" /></span><span>助手<span className="d">右侧面板，可直接改画布</span></span></button>
+    <button className="mi" onClick={() => { close(); ctl.store.setUI({ agentOpen: true }); }}><span className="ic"><Logo /></span><span>Shotpad 助手<span className="d">右侧面板，可直接改画布</span></span></button>
     <div className="msep" /><div className="row" style={{ font: "12px var(--mono)", color: "var(--fg2)" }}><span>{addr}</span><button className="btn" style={{ height: 26 }} onClick={async () => { try { await navigator.clipboard.writeText(addr); ctl.store.toast("已复制连接地址"); } catch { ctl.store.toast("复制失败，请手动选中地址"); } }}>复制</button></div>
   </>, "down", "right");
 }

@@ -90,8 +90,9 @@
   background: color-mix(in srgb, var(--panel) 76%, transparent);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.2);
 }
-/* 品牌官方横版组合字标：currentColor，随主题自动切换黑白 */
-.cn-root #tl .tb-wordmark { display: block; height: 18px; width: auto; flex: none; }
+/* 品牌 logo：20×20、contain、圆角 6；logo 本身纯黑，深色主题下反相成白 */
+.cn-root #tl .logo img.brand-logo { display: block; width: 20px; height: 20px; object-fit: contain; border-radius: 6px; }
+.cn-root[data-theme="dark"] #tl .logo img.brand-logo { filter: invert(1); }
 
 /* 左侧竖排工具栏（#lb）：原来近乎实底（浅色纯白 / 深色 #171717），改成和标题胶囊一致的磨砂玻璃；
    圆角 24 / padding 6 / gap 6 不动，按钮 hover 的软底也不动。 */
