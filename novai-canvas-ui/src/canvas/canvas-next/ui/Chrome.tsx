@@ -80,7 +80,10 @@ export function Chrome() {
   }, [ctl]);
   return <>
     <div id="tl" className="float cap">
-      <span className="logo"><img className="brand-logo" src="/static/images/logo.svg" alt="" draggable={false} /></span><span className="sep" />
+      {ctl.host.backToList
+        ? <button type="button" className="logo ib tipB" data-tip="返回画布列表" aria-label="返回画布列表" onClick={() => ctl.host.backToList!()}><img className="brand-logo" src="/static/images/logo.svg" alt="" draggable={false} /></button>
+        : <span className="logo"><img className="brand-logo" src="/static/images/logo.svg" alt="" draggable={false} /></span>}
+      <span className="sep" />
       {renaming ? <input className="ttl" id="ttlIn" autoFocus defaultValue={name} onBlur={(e) => { const next = e.target.value.trim() || name; setRenaming(false); void store.rename(next); }} onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Enter") (e.target as HTMLInputElement).blur(); if (e.key === "Escape") setRenaming(false); }} />
         : <span className="ttl" id="ttl" title="点击重命名" onClick={() => setRenaming(true)}>{name}</span>}
       <button className="ib tipB" style={{ width: 28, height: 28 }} id="canvasMenu" data-tip="切换画布 · 设置" onClick={(e) => canvasMenu(ctl, e.currentTarget, () => setRenaming(true))}><Icon name="down" size="s" /></button>

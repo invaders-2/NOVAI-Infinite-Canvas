@@ -75,16 +75,22 @@ assert.ok(!/<span>Shotpad<\/span>/.test(index) && !/<span class="logo-text-label
 const entry = read('novai-canvas-ui/src/canvas/canvas-next/entry.tsx');
 assert.ok(entry.includes('<ShotpadWordmark') && !entry.includes('<b>Shotpad</b>'), 'canvas-ui 列表页用横版字标');
 const chrome = read('novai-canvas-ui/src/canvas/canvas-next/ui/Chrome.tsx');
-assert.ok(chrome.includes('<span className="logo"><img className="brand-logo" src="/static/images/logo.svg" alt="" draggable={false} /></span>'), 'Chrome #tl 使用纯图形 Logo（不放 Shotpad 字）');
+const logoImg = '<img className="brand-logo" src="/static/images/logo.svg" alt="" draggable={false} />';
+assert.ok(chrome.includes('{ctl.host.backToList'), 'Chrome #tl Logo 有 backToList 条件分支');
+assert.ok(chrome.includes('<button type="button" className="logo ib tipB" data-tip="返回画布列表" aria-label="返回画布列表" onClick={() => ctl.host.backToList!()}>' + logoImg + '</button>'), 'Chrome #tl Logo 在 ctl.host.backToList 存在时是可点击按钮 + 返回画布列表提示');
+assert.ok(chrome.includes(': <span className="logo">' + logoImg + '</span>}'), 'Chrome #tl Logo 无 backToList 时退回静态 span（纯图形，不放 Shotpad 字）');
+assert.ok(chrome.includes('{ctl.host.backToList ? <button className="mi" onClick={() => { close(); ctl.host.backToList!(); }}>'), '下拉菜单里的返回画布列表保留');
 assert.ok(chrome.includes('<span className="ic"><Logo /></span><span>Shotpad 助手<span className="d">右侧面板，可直接改画布</span></span>'), 'connectAgentPop 恢复 Logo + Shotpad 助手 原样');
 assert.ok(!chrome.includes('tb-wordmark') && !chrome.includes('mi-wordmark'), 'Chrome 不含 tb-wordmark / mi-wordmark');
 assert.ok(!chrome.includes('ShotpadWordmark'), 'Chrome 不再引用 ShotpadWordmark');
 const canvasCss = read('novai-canvas-ui/src/canvas/canvas-next/ui/canvas-next.css');
-assert.ok(canvasCss.includes('.cn-root #tl .logo{width:28px;height:28px;border-radius:8px;display:grid;place-items:center}'), '#tl .logo 样式恢复');
+assert.ok(canvasCss.includes('.cn-root #tl .logo{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex:none;padding:0;border:0;background:none}'), '#tl .logo 28×28 同尺寸 / 无默认边框背景');
+assert.ok(canvasCss.includes('.cn-root #tl button.logo:hover{background:var(--hover)}'), '#tl Logo 按钮悬停显示 var(--hover) 软底');
 assert.ok(!canvasCss.includes('tb-wordmark'), 'canvas-next.css 删掉 tb-wordmark');
 const focusCss = read('novai-canvas-ui/src/canvas/canvas-next/ui/focus-ring.css');
 assert.ok(focusCss.includes('.cn-root #tl .logo img.brand-logo { display: block; width: 20px; height: 20px; object-fit: contain; border-radius: 6px; }'), 'focus-ring.css 恢复 20×20 图形 Logo');
 assert.ok(focusCss.includes('.cn-root[data-theme="dark"] #tl .logo img.brand-logo { filter: invert(1); }'), '深色主题 invert(1) 恢复');
+assert.ok(focusCss.includes(':root:not([data-input="pointer"]) .cn-root :is(button, a, summary, [role="button"]):focus-visible'), '键盘焦点仍用全局 focus-visible 描边');
 assert.ok(!focusCss.includes('tb-wordmark'), 'focus-ring.css 删掉 tb-wordmark');
 
 // 6. desktop/icons 仍是 348fbbd0 的版本（禁止覆盖）

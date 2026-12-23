@@ -236,7 +236,10 @@
 .cn-root .tipB[data-tip]:after{top:calc(100% + 8px);bottom:auto}
 /* 标题栏上边距跟随外壳（mac 6px），与红绿灯同一条水平线；左边距 84（灯后 20px），对齐 TapNow */
 .cn-root #tl{left:max(16px,var(--cn-chrome-left,0px));top:calc(var(--cn-chrome-top,16px) + env(safe-area-inset-top,0px));height:40px;display:flex;align-items:center;gap:8px;padding:0 10px 0 6px}
-.cn-root #tl .logo{width:28px;height:28px;border-radius:8px;display:grid;place-items:center}
+.cn-root #tl .logo{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex:none;padding:0;border:0;background:none}
+/* Logo 在宿主提供 backToList 时是按钮：悬停反馈与右侧 #canvasMenu 一致（.ib:hover），只是不会撑大 */
+.cn-root #tl button.logo{cursor:pointer}
+.cn-root #tl button.logo:hover{background:var(--hover)}
 .cn-root #tl .sep{width:1px;height:16px;background:var(--line)}
 .cn-root #tl .ttl{font-weight:500;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 6px;border-radius:6px}
 .cn-root #tl .ttl:hover{background:var(--hover)}
