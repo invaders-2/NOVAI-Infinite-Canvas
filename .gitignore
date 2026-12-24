@@ -23,6 +23,8 @@ assets/
 !static/v2/assets/
 # 新素材库源码目录也必须入库（上面的 assets/ 规则会连带命中 web/src/pages/assets）
 !web/src/pages/assets/
+# 前端静态品牌 SVG 源码也必须入库（上面的 assets/ 规则会连带命中 web/src/assets）
+!web/src/assets/
 data/api_providers.json
 data/asset_library.json
 data/prompt_libraries.json
