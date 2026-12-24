@@ -31,7 +31,7 @@ const firstInput = ref(null);
 
 const firstAccount = computed(() => !auth.hasUsers);
 const inviteMode = computed(() => (firstAccount.value ? 'none' : auth.inviteRequired ? 'required' : 'optional'));
-const title = computed(() => ({ login: '登录 Shotpad', register: '创建账号', reset: '找回密码' })[view.value]);
+const title = computed(() => ({ login: '登录账号', register: '创建账号', reset: '找回密码' })[view.value]);
 const subtitle = computed(() => {
     if (view.value === 'reset') return '向管理员索取 6 位重置码（15 分钟内有效），再设一个新密码';
     if (view.value === 'register') {

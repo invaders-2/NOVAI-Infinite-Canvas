@@ -344,7 +344,7 @@ onBeforeUnmount(() => {
             <!-- Step 1: Welcome -->
             <section class="clg-panel clg-welcome" :class="{ on: step === 'welcome' }" :aria-hidden="step !== 'welcome'">
                 <div class="clg-mark lg"><ShotpadWordmark /></div>
-                <h1>欢迎使用 Shotpad</h1>
+                <h1>开始创作</h1>
                 <p class="clg-sub">登录后使用云端积分</p>
                 <div class="clg-acts">
                     <button type="button" class="clg-primary lg" @click="go('form')">登录</button>
@@ -355,7 +355,7 @@ onBeforeUnmount(() => {
             <!-- Step 2: Email -->
             <section class="clg-panel clg-form" :class="{ on: step === 'form' }" :aria-hidden="step !== 'form'">
                 <div class="clg-mark sm"><ShotpadWordmark /></div>
-                <h2>登录 Shotpad</h2>
+                <h2>邮箱登录</h2>
                 <p class="clg-sub">输入邮箱继续，没有账号会自动创建</p>
                 <form class="clg-f" @submit.prevent="onSendEmail" novalidate>
                     <input ref="emailInput" v-model.trim="email" class="clg-field" type="email" autocomplete="email"

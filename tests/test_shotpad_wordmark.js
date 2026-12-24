@@ -66,6 +66,13 @@ assert.ok(auth.includes('<ShotpadWordmark') && !auth.includes('<span>Shotpad</sp
 const clg = read('web/src/shell/CloudLoginGate.vue');
 assert.strictEqual((clg.match(/<ShotpadWordmark/g) || []).length, 3, 'CloudLoginGate 三个 .clg-mark 都换字标');
 assert.ok(!clg.includes('<NvLogo'), 'CloudLoginGate 无 NvLogo 残留');
+// 2026-12-24 登录页去重：字标下方不再用系统字体重复写 Shotpad 标题
+assert.ok(clg.includes('<h1>开始创作</h1>'), 'CloudLoginGate Step 1 标题为「开始创作」');
+assert.ok(clg.includes('<h2>邮箱登录</h2>'), 'CloudLoginGate Step 2 标题为「邮箱登录」');
+assert.ok(!clg.includes('<h1>欢迎使用 Shotpad</h1>'), 'CloudLoginGate 不再有「欢迎使用 Shotpad」重复标题');
+assert.ok(!clg.includes('<h2>登录 Shotpad</h2>'), 'CloudLoginGate 不再有「登录 Shotpad」重复标题');
+assert.ok(auth.includes("login: '登录账号'"), 'AuthDialog 登录标题为「登录账号」');
+assert.ok(!auth.includes("login: '登录 Shotpad'"), 'AuthDialog 不再有「登录 Shotpad」重复标题');
 const about = read('web/src/shell/settings/AboutPanel.vue');
 assert.ok(about.includes('<ShotpadWordmark') && about.includes('#title'), 'AboutPanel 通过 title slot 显示官方字标');
 assert.ok(read('web/src/shell/settings/SetCard.vue').includes('<slot name="title">'), 'SetCard 支持 title slot');
