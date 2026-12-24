@@ -34,6 +34,24 @@ for (const [name, src] of [['Vue', vue], ['React', tsx]]) {
 }
 assert.strictEqual(read('static/images/logo-horizontal.svg'), official, 'static/images/logo-horizontal.svg 必须是官方 White 原件');
 
+// 1b. 2026-12-24 光学字阶统一：18 / 17 / 24 / 26·20（14 / 18·15 的顶栏、画布列表与 176 的 splash 不动）
+const opticalWordmark = [
+    ['web/src/shell/Sidebar.vue', '.sidebar-wordmark { display: none; height: 18px; width: auto; flex: none; color: var(--sb-text); }', 'Sidebar 字标 18px'],
+    ['static/index.html', '.sidebar-wordmark { display: none; height: 18px; width: auto; flex-shrink: 0; color: var(--text); }', '旧外壳侧栏字标 18px'],
+    ['static/css/share.css', '.share-brand-wordmark { display: block; height: 18px; width: auto; flex: none; }', '分享页字标 18px'],
+    ['static/account.html', '.brand-wordmark { display: block; height: 18px; width: auto; }', 'account 页字标 18px'],
+    ['static/admin.html', '.brand-wordmark { display: block; height: 18px; width: auto; }', 'admin 页字标 18px'],
+    ['web/src/shell/settings/AboutPanel.vue', '.about-wordmark { height: 17px; width: auto; color: var(--ink); }', '关于卡片字标 17px'],
+    ['static/login.html', '.brand-wordmark { display: block; height: 24px; width: auto; }', '登录页字标 24px'],
+    ['static/reset.html', '.brand-wordmark { display: block; height: 24px; width: auto; }', '重置页字标 24px'],
+    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.lg :deep(.shotpad-wordmark) { height: 26px; width: auto; }', '登录门禁主视图字标 26px'],
+    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.sm :deep(.shotpad-wordmark) { height: 20px; width: auto; }', '登录门禁次视图字标 20px'],
+];
+for (const [file, needle, label] of opticalWordmark) {
+    assert.ok(read(file).includes(needle), label);
+}
+assert.ok(read('desktop/splash.html').includes('width: 176px;') && read('desktop/splash.html').includes('max-width: 52vw;'), 'splash .wordmark-svg 仍为 176px / 52vw');
+
 // 2. 各品牌位已改用 ShotpadWordmark，而不是系统字体
 const titlebar = read('web/src/shell/Titlebar.vue');
 assert.ok(titlebar.includes('<ShotpadWordmark'), 'Titlebar 用 ShotpadWordmark');

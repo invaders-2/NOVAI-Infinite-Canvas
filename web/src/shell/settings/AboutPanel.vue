@@ -78,7 +78,7 @@ onMounted(loadBackups);
 
 <style scoped>
 .ver { font: 400 13px/1 var(--font-mono); color: var(--ink-2); }
-.about-wordmark { height: 20px; width: auto; color: var(--ink); }
+.about-wordmark { height: 17px; width: auto; color: var(--ink); }
 .prog { margin: 4px 0 12px; }
 .empty { padding: 20px 0; text-align: center; font: 400 12px/18px var(--font-sans); color: var(--ink-3); }
 .bk { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }

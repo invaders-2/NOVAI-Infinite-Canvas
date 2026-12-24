@@ -92,7 +92,7 @@ function openVersion() { emit('open-update'); }
 .sidebar:not(:hover):not(.is-pinned) .logo-text { padding-left: 0; margin-top: 10px; }
 .sidebar-logo-img { width: 24px; height: 24px; flex-shrink: 0; border-radius: 4px; transition: all 0.35s var(--sb-ease-out); }
 /* 官方横版组合标：展开 / 固定时显示；72px 折叠态只显示 Shotpad-Symbol 独立图形 */
-.sidebar-wordmark { display: none; height: 22px; width: auto; flex: none; color: var(--sb-text); }
+.sidebar-wordmark { display: none; height: 18px; width: auto; flex: none; color: var(--sb-text); }
 .sidebar:hover .sidebar-logo-symbol { display: none; }
 .sidebar:hover .sidebar-wordmark { display: block; }
 .sidebar:hover .logo-text { font-size: 20px; width: 190px; }

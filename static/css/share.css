@@ -101,7 +101,7 @@ button, input { font-family: inherit; }
     min-width: 0;
 }
 
-.share-brand-wordmark { display: block; height: 22px; width: auto; flex: none; }
+.share-brand-wordmark { display: block; height: 18px; width: auto; flex: none; }
 
 .share-brand-divider {
     width: 1px;

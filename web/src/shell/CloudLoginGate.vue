@@ -536,9 +536,9 @@ onBeforeUnmount(() => {
 
 .clg-mark { color: var(--ink); display: flex; align-items: center; justify-content: center; }
 .clg-mark.lg { margin-bottom: 24px; }
-.clg-mark.lg :deep(.shotpad-wordmark) { height: 30px; width: auto; }
+.clg-mark.lg :deep(.shotpad-wordmark) { height: 26px; width: auto; }
 .clg-mark.sm { margin-bottom: 18px; }
-.clg-mark.sm :deep(.shotpad-wordmark) { height: 24px; width: auto; }
+.clg-mark.sm :deep(.shotpad-wordmark) { height: 20px; width: auto; }
 
 .clg-welcome h1 { margin: 0; font: 600 28px/1.2 var(--font-sans); letter-spacing: -0.025em; }
 .clg-welcome .clg-sub { margin: 10px 0 36px; font: 400 14px/1.5 var(--font-sans); color: var(--ink-3); }
