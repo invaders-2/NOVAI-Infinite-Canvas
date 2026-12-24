@@ -9,7 +9,7 @@
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent do the work.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.38" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.39" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://novai.site/docs">Docs</a> · <a href="#recent-updates">Changelog</a></p>
 
@@ -240,6 +240,12 @@ The Electron client updates in this order: GitHub Releases (primary) → ModelSc
 ---
 
 ## Recent Updates
+
+### v2.0.39 · December 24, 2026
+
+- **Waffo checkout & terms** — top-up copy switched to Waffo supporting WeChat Pay, Alipay, Visa, Mastercard, Apple Pay, and Google Pay; updated Terms & Acceptable Use policies.
+- **Native desktop polish** — macOS auto-updater seamlessly renames legacy `NOVAI.app` to `Shotpad.app` with rollback safety; menubar tray icon tuned to 14pt optical scale; unified wordmark optical sizing across titlebar, splash screen, and dialogs; animated V6 morph logo on the login gate.
+- **Dual-theme materials & micro-interactions** — higher dark-mode muted text contrast, GPU-composited modal scrims across 13 dialogs, softer light-mode canvas shadows, instant tooltip dismissal on press/open, and theme-matched initial backgrounds to prevent tab-switch flicker.
 
 ### v2.0.38 · December 23, 2026
 

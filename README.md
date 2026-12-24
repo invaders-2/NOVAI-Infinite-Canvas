@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片与视频，用节点串联工作流；画布助手一句话就能自己规划并动手。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.38" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.39" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://novai.site/docs">帮助文档</a> · <a href="#最近更新">更新日志</a></p>
 
@@ -320,6 +320,12 @@ python3 tools/bump_version.py 2.0.08 --write  # 真正落盘：VERSION / desktop
 ---
 
 ## 最近更新
+
+### v2.0.39 · 2026-12-24
+
+- **Waffo 收款与条款更新**：充值页全面切换 Waffo 安全收款（支持微信支付、支付宝、Visa、Mastercard、Apple Pay、Google Pay），同步更新服务条款与内容安全举报机制。
+- **双端原生图标与比例**：macOS 从旧版 NOVAI.app 升级自动改名为 Shotpad.app；菜单栏托盘图标调整为标准 14pt 视觉占比；启动页、顶栏与全站字标统一视觉光学比例，登录页升级 V6 动态变形 Logo。
+- **深浅色材质与微交互**：提升深色模式次级文字对比度，统一 13 处全屏磨砂遮罩防闪烁，浅色画布浮层改用柔和微边投影；提示气泡按下/展开即隐，首页与素材库切页防闪白。
 
 ### v2.0.38 · 2026-12-23
 
