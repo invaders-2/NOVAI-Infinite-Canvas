@@ -99,6 +99,13 @@ ok(mac.appBundleFromExe('/usr/local/bin/NOVAI') === '', '非 .app 内运行返�
 ok(mac.versionFromZipName('/x/NOVAI-2.0.3-arm64-mac.zip') === '2.0.3', '从 zip 名解析版本');
 ok(mac.versionFromZipName('/x/NOVAI-2.0.3-beta.1-arm64-mac.zip') === '2.0.3-beta.1', '预发布版本也解析正确');
 
+console.log('[2.5] NOVAI.app → Shotpad.app 改名安装目标');
+ok(mac.resolveInstallDestination('/Applications/NOVAI.app', '/tmp/x/Shotpad.app') === '/Applications/Shotpad.app', 'NOVAI.app 升级 Shotpad.app：落点为同目录 Shotpad.app');
+ok(mac.resolveInstallDestination('/Applications/novai.APP', '/tmp/x/shotpad.app') === '/Applications/shotpad.app', '改名判定大小写不敏感（保留新包名大小写）');
+ok(mac.resolveInstallDestination('/Applications/Shotpad.app', '/tmp/x/Shotpad.app') === '/Applications/Shotpad.app', 'Shotpad.app 自身升级不改路径');
+ok(mac.resolveInstallDestination('/Applications/NOVAI.app', '/tmp/x/NOVAI.app') === '/Applications/NOVAI.app', '同名 NOVAI 升级不改路径');
+ok(mac.resolveInstallDestination('/Applications/Shotpad.app', '/tmp/x/NOVAI.app') === '/Applications/Shotpad.app', '不会从 Shotpad.app 改回 NOVAI.app');
+
 console.log('[2] sha512 校验');
 const hashDir = tmpDir('novai-sha512-');
 const hashFile = path.join(hashDir, 'payload.bin');
@@ -130,6 +137,28 @@ const goodSha = crypto.createHash('sha512').update(fs.readFileSync(hashFile)).di
     ok(/mv "\$BACKUP" "\$TARGET"/.test(script), 'ditto 失败时回滚分支');
     ok(/rm -rf "\$BACKUP"/.test(script) && /rm -rf "\$TMP_DIR"/.test(script), '成功后清理备份与解压目录');
     ok(!/^TARGET=\$/m.test(script), '路径变量用 shell 引号包裹');
+
+    console.log('[3.5] NOVAI.app → Shotpad.app 改名 install.sh');
+    const renameScript = mac.buildInstallScript({
+        pid: 4325,
+        targetApp: path.join(scriptDir, 'NOVAI.app'),
+        newApp: path.join(scriptDir, 'new', 'Shotpad.app'),
+        destApp: mac.resolveInstallDestination(path.join(scriptDir, 'NOVAI.app'), path.join(scriptDir, 'new', 'Shotpad.app')),
+        tmpDir: scriptDir,
+        logPath: path.join(scriptDir, 'install.log'),
+        waitSeconds: 2,
+    });
+    ok(renameScript.includes("DEST='" + path.join(scriptDir, 'Shotpad.app') + "'"), '改名脚本 DEST 指向同目录 Shotpad.app');
+    ok(/DEST_BACKUP="\$DEST\.old-\$PID"/.test(renameScript), 'DEST 原位置也备份为 DEST_BACKUP');
+    ok(/if \[ -d "\$DEST" \]; then/.test(renameScript), 'DEST 已存在时先备份');
+    ok(/ditto "\$NEW_APP" "\$DEST"/.test(renameScript), 'ditto 到 DEST 而不是旧 TARGET');
+    ok(/if \[ ! -f "\$DEST\/Contents\/Info\.plist" \]; then/.test(renameScript), '校验 DEST 的 Info.plist');
+    ok(/xattr -dr com\.apple\.quarantine "\$DEST"/.test(renameScript) && /codesign --force --deep --sign - "\$DEST"/.test(renameScript), '对 DEST 清 quarantine 与重签');
+    ok(/open -a "\$DEST"/.test(renameScript), 'open -a 重启新版 Shotpad.app');
+    ok(/rollback\(\)/.test(renameScript) && /\$BACKUP" "\$TARGET"/.test(renameScript) && /\$DEST_BACKUP" "\$DEST"/.test(renameScript), '失败时完整回滚 TARGET 与 DEST');
+    ok(/rm -rf "\$DEST_BACKUP"/.test(renameScript), '成功后清理 DEST_BACKUP');
+    ok(!/ditto "\$NEW_APP" "\$TARGET"/.test(renameScript), '改名场景不能把新包 ditto 进旧 NOVAI.app');
+    ok(!/^TARGET=\$/m.test(renameScript), '改名路径变量同样用 shell 引号包裹');
 
     // 真跑安装脚本依赖 macOS 的 ditto / xattr / codesign / open（CI 的 ubuntu runner 没有）。
     if (process.platform === 'darwin') {
@@ -211,6 +240,111 @@ const goodSha = crypto.createHash('sha512').update(fs.readFileSync(hashFile)).di
     } finally {
         try { sleepProc2.kill('SIGKILL'); } catch (_) {}
     }
+    console.log('[5b] 真跑改名安装：NOVAI.app → Shotpad.app');
+    const renameRunDir = tmpDir('novai-rename-run-');
+    const renameTarget = makeFakeApp(path.join(renameRunDir, 'target', 'NOVAI.app'), '2.0.37', 'old-novai');
+    const renameNew = makeFakeApp(path.join(renameRunDir, 'staging', 'Shotpad.app'), '2.0.38', 'new-shotpad');
+    const renameDest = path.join(renameRunDir, 'target', 'Shotpad.app');
+    const renameSleep = spawn('sleep', ['30'], { stdio: 'ignore' });
+    try {
+        const scriptText = mac.buildInstallScript({
+            pid: renameSleep.pid,
+            targetApp: renameTarget,
+            newApp: renameNew,
+            tmpDir: tmpDir('novai-rename-extract-'),
+            logPath: path.join(renameRunDir, 'install.log'),
+            waitSeconds: 1,
+        });
+        const renameScriptPath = path.join(renameRunDir, 'install.sh');
+        fs.writeFileSync(renameScriptPath, scriptText, { encoding: 'utf8', mode: 0o755 });
+        const renameStubBin = makeStubBin(path.join(renameRunDir, 'bin'));
+        execFileSync('/bin/sh', [renameScriptPath], {
+            timeout: 30000,
+            stdio: 'ignore',
+            env: Object.assign({}, process.env, { PATH: renameStubBin + ':' + process.env.PATH }),
+        });
+        ok(fs.existsSync(path.join(renameDest, 'Contents', 'new-shotpad')), '新包落在同目录 Shotpad.app');
+        ok(!fs.existsSync(renameTarget), '旧 NOVAI.app 已移除（不再按旧目录名显示）');
+        ok(!fs.existsSync(renameTarget + '.old-' + renameSleep.pid), '旧 NOVAI 备份已清理');
+        const renameLogText = fs.readFileSync(path.join(renameRunDir, 'install.log'), 'utf8');
+        ok(renameLogText.includes('install done'), '改名安装日志记录 install done');
+        const renameStubLog = fs.readFileSync(path.join(renameStubBin, 'stub.log'), 'utf8');
+        ok(renameStubLog.includes('-a ' + renameDest), '用 open -a 重启新版 Shotpad.app');
+    } finally {
+        try { renameSleep.kill('SIGKILL'); } catch (_) {}
+    }
+
+    console.log('[5c] 真跑改名安装：已有 Shotpad.app 先备份再替换');
+    const bothDir = tmpDir('novai-rename-both-');
+    const bothTarget = makeFakeApp(path.join(bothDir, 'target', 'NOVAI.app'), '2.0.37', 'old-novai');
+    const bothDest = makeFakeApp(path.join(bothDir, 'target', 'Shotpad.app'), '2.0.36', 'old-shotpad');
+    const bothNew = makeFakeApp(path.join(bothDir, 'staging', 'Shotpad.app'), '2.0.38', 'new-shotpad');
+    const bothSleep = spawn('sleep', ['30'], { stdio: 'ignore' });
+    try {
+        const bothScript = mac.buildInstallScript({
+            pid: bothSleep.pid,
+            targetApp: bothTarget,
+            newApp: bothNew,
+            tmpDir: tmpDir('novai-rename-both-extract-'),
+            logPath: path.join(bothDir, 'install.log'),
+            waitSeconds: 1,
+        });
+        const bothScriptPath = path.join(bothDir, 'install.sh');
+        fs.writeFileSync(bothScriptPath, bothScript, { encoding: 'utf8', mode: 0o755 });
+        const bothStubBin = makeStubBin(path.join(bothDir, 'bin'));
+        execFileSync('/bin/sh', [bothScriptPath], {
+            timeout: 30000,
+            stdio: 'ignore',
+            env: Object.assign({}, process.env, { PATH: bothStubBin + ':' + process.env.PATH }),
+        });
+        ok(fs.existsSync(path.join(bothDest, 'Contents', 'new-shotpad')), '已有 Shotpad.app 被新版本替换');
+        ok(!fs.existsSync(path.join(bothDest, 'Contents', 'old-shotpad')), '旧 Shotpad.app 内容不残留');
+        ok(!fs.existsSync(bothTarget), '旧 NOVAI.app 已移除');
+        ok(!fs.existsSync(bothDest + '.old-' + bothSleep.pid), 'DEST_BACKUP 已清理');
+    } finally {
+        try { bothSleep.kill('SIGKILL'); } catch (_) {}
+    }
+
+    console.log('[5d] 真跑改名回滚：缺 Info.plist 时 TARGET 与 DEST 都恢复');
+    const rbDir = tmpDir('novai-rename-rollback-');
+    const rbTarget = makeFakeApp(path.join(rbDir, 'target', 'NOVAI.app'), '2.0.37', 'old-novai');
+    const rbDest = makeFakeApp(path.join(rbDir, 'target', 'Shotpad.app'), '2.0.36', 'old-shotpad');
+    const rbNew = path.join(rbDir, 'staging', 'Shotpad.app');
+    fs.mkdirSync(path.join(rbNew, 'Contents'), { recursive: true });
+    fs.writeFileSync(path.join(rbNew, 'Contents', 'half-written'), 'partial', 'utf8');
+    const rbSleep = spawn('sleep', ['30'], { stdio: 'ignore' });
+    let rbStatus = 0;
+    try {
+        const rbScript = mac.buildInstallScript({
+            pid: rbSleep.pid,
+            targetApp: rbTarget,
+            newApp: rbNew,
+            tmpDir: tmpDir('novai-rename-rollback-extract-'),
+            logPath: path.join(rbDir, 'install.log'),
+            waitSeconds: 1,
+        });
+        const rbScriptPath = path.join(rbDir, 'install.sh');
+        fs.writeFileSync(rbScriptPath, rbScript, { encoding: 'utf8', mode: 0o755 });
+        const rbStubBin = makeStubBin(path.join(rbDir, 'bin'));
+        try {
+            execFileSync('/bin/sh', [rbScriptPath], {
+                timeout: 30000,
+                stdio: 'ignore',
+                env: Object.assign({}, process.env, { PATH: rbStubBin + ':' + process.env.PATH }),
+            });
+        } catch (err) {
+            rbStatus = err && typeof err.status === 'number' ? err.status : 1;
+        }
+        ok(rbStatus !== 0, '缺 Info.plist 时改名脚本非零退出');
+        ok(fs.existsSync(path.join(rbTarget, 'Contents', 'old-novai')), '回滚后旧 NOVAI.app 内容恢复');
+        ok(fs.existsSync(path.join(rbDest, 'Contents', 'old-shotpad')), '回滚后原 Shotpad.app 内容恢复');
+        ok(!fs.existsSync(path.join(rbDest, 'Contents', 'half-written')), '半成品已清理');
+        ok(!fs.existsSync(rbTarget + '.old-' + rbSleep.pid), '回滚后 TARGET 备份不残留');
+        ok(!fs.existsSync(rbDest + '.old-' + rbSleep.pid), '回滚后 DEST 备份不残留');
+        ok(fs.readFileSync(path.join(rbDir, 'install.log'), 'utf8').includes('回滚完成'), 'install.log 记录回滚完成');
+    } finally {
+        try { rbSleep.kill('SIGKILL'); } catch (_) {}
+    }
     } else {
         console.log('[4][5] 跳过真跑安装脚本：非 macOS（CI ubuntu runner）没有 ditto / codesign / open');
     }
@@ -245,6 +379,7 @@ const goodSha = crypto.createHash('sha512').update(fs.readFileSync(hashFile)).di
     ok(/installing: '正在替换安装'/.test(updateJs), '进度阶段文案包含替换安装');
     const pkg = JSON.parse(read('desktop/package.json'));
     ok(Array.isArray(pkg.build.files) && pkg.build.files.includes('mac-updater.js'), '打包 files 里包含 mac-updater.js');
+    ok(pkg.build.mac && pkg.build.mac.extendInfo && pkg.build.mac.extendInfo.CFBundleDisplayName === 'Shotpad', 'mac 包显式 CFBundleDisplayName=Shotpad');
     const ipcInstall = (main.match(/ipcMain\.handle\('novai:update-install'[\s\S]*?\n  \}\);/g) || [''])[0];
     ok(/process\.platform === 'darwin'\) \{/.test(ipcInstall) && /applyUpdateNow\(\)/.test(ipcInstall), 'renderer 点「立即重启」在 darwin 走自替换安装');
     ok(/MAC_UPDATE_ZIP_OVERRIDE/.test(ipcInstall) && /startMacSelfUpdate\(null, true\)/.test(ipcInstall), '离线测试钩子仍直接走自替换');
@@ -252,6 +387,16 @@ const goodSha = crypto.createHash('sha512').update(fs.readFileSync(hashFile)).di
     const downloadedBlock = downloadedAt >= 0 ? main.slice(downloadedAt, main.indexOf("autoUpdater.on('error'", downloadedAt)) : '';
     ok(!/showUpdateInstallPrompt|dialog\.showMessageBox/.test(downloadedBlock), 'darwin 不再弹旧的「手动覆盖安装」对话框');
     ok(/onUpdatePackageReady\(version, info\)/.test(downloadedBlock), 'darwin 下载完成同样推 downloaded 事件');
+
+    const installMacBlock = main.slice(main.indexOf('async function installMacPreparedUpdate'), main.indexOf('// 显式安装（前端「一键更新」/托盘操作）'));
+    ok(installMacBlock.includes('const destApp = macUpdater.resolveInstallDestination(targetApp, newApp);'), 'mac 安装前解析最终安装目录（NOVAI.app → Shotpad.app）');
+    ok(/buildInstallScript\(\{[\s\S]*?destApp: destApp/.test(installMacBlock), 'buildInstallScript 传入 destApp');
+    ok(/startHelperForMacUpdate\(\{[^}]*destApp: destApp/.test(installMacBlock), 'startHelperForMacUpdate 传入 destApp');
+    const helperMacBlock = main.slice(main.indexOf('async function startHelperForMacUpdate'), main.indexOf('async function applyUpdateNow'));
+    ok(helperMacBlock.includes("const destApp = String(info.destApp || '') || macUpdater.resolveInstallDestination(targetApp, '');"), 'helper 状态解析最终 destApp');
+    ok(helperMacBlock.includes("versionFile: path.join(destApp, 'Contents', 'Info.plist')"), 'helper versionFile 盯最终 Shotpad.app 的 Info.plist');
+    ok(helperMacBlock.includes('launchApp: destApp'), 'helper launchApp 指向最终 Shotpad.app');
+    ok(helperMacBlock.includes('appBundlePath: targetApp'), '失败回滚后重新打开旧 .app 的 appBundlePath 仍保留 targetApp');
 
     console.log('[6] 镜像 latest-mac.yml 解析与「镜像失败回退 GitHub」');
     function mainFunction(name) {

@@ -210,8 +210,10 @@ function buildState(input) {
         themeBg: normalizeColor(raw.themeBg),
         themePanel: normalizeColor(raw.themePanel),
         startedAt: toInt(raw.startedAt) || Date.now(),
-        // 协议之外只补一个 mac 专用字段：失败要把 .app 重新拉起来。
+        // 协议之外只补 mac 专用字段：appBundlePath 是回滚后的旧 .app（失败重新打开），
+        // launchApp 是改名升级后的最终 .app（成功收尾 / 需要重新打开时优先用存在的那个）。
         appBundlePath: toText(raw.appBundlePath),
+        launchApp: toText(raw.launchApp),
     };
 }
 

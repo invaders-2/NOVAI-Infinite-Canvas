@@ -92,4 +92,14 @@ if (violations.length) {
 // desktop/splash.html 单独扫文本
 const splash = fs.readFileSync(path.join(root, 'desktop/splash.html'), 'utf8');
 assert.ok(!/NOVAI/.test(splash) && !/Codex/i.test(splash), 'desktop/splash.html 不得有 NOVAI / Codex');
-console.log('[PASS] Shotpad 品牌残留：前端用户可见文案 + desktop/splash.html 零 NOVAI（' + files.length + ' 个源码文件；Codex 扫描见 test_novai_brand_copy.js；白名单=仓库 URL / 数据目录 / X-NOVAI 协议头 / NOVAI_ 环境变量）');
+// 充值页支付文案已整体切 Waffo：用户可见界面不得再出现 Creem 的旧收款 / 托管 / 到账文案。
+const rechargeFiles = [];
+walk(path.join(root, 'web', 'src', 'pages', 'recharge'), rechargeFiles);
+assert.ok(rechargeFiles.length > 0, 'web/src/pages/recharge 应有源码文件');
+const rechargeText = rechargeFiles.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+assert.ok(rechargeText.includes('Waffo 安全收款'), '充值页必须写「Waffo 安全收款」');
+assert.ok(!rechargeText.includes('由 Creem 安全收款'), '充值页不得残留「由 Creem 安全收款」');
+assert.ok(!rechargeText.includes('Creem 支付'), '充值页不得残留「Creem 支付」');
+assert.ok(!rechargeText.includes('由 Creem 托管'), '充值页不得残留「由 Creem 托管」');
+assert.ok(rechargeText.includes('paymentProviderLabel(o.provider)'), '历史订单要按 o.provider 决定支付方式标签');
+console.log('[PASS] Shotpad 品牌残留：前端用户可见文案 + desktop/splash.html 零 NOVAI（' + files.length + ' 个源码文件；Codex 扫描见 test_novai_brand_copy.js；白名单=仓库 URL / 数据目录 / X-NOVAI 协议头 / NOVAI_ 环境变量）；充值页 Waffo 收款文案已切且无 Creem 残留');

@@ -29,7 +29,8 @@ helper 不是主应用的一部分，而是 **便携 Electron 运行时副本**�
 `<userData>/updater/helper-state.json`（主应用写，helper 读）：
 schema / mode(nsis|install-script) / fromVersion / toVersion / appPid / installDir / installerPath /
 installerArgs / installLog / versionFile / exePath / helperLog / theme(dark|light) /
-themeBg(#rrggbb) / themePanel(#rrggbb) / startedAt（mac 另带 appBundlePath）。
+themeBg(#rrggbb) / themePanel(#rrggbb) / startedAt（mac 另带 appBundlePath 与 launchApp：
+改名升级后 appBundlePath 是回滚要重新打开的旧 .app，launchApp / versionFile 盯最终 Shotpad.app）。
 
 `<userData>/updater/helper-progress.json`（helper 写，页面读）：
 phase(waiting|preparing|replacing|verifying|done|error) / step(0|1|2) / percent(null|0-100) /

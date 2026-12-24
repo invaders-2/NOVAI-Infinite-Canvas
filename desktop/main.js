@@ -4254,6 +4254,8 @@ async function startHelperForMacUpdate(details) {
       clog('helper', 'mac 更新窗口跳过：反推不到 .app 路径');
       return { ok: false, error: 'no-app-bundle' };
     }
+    // 改名升级后最新版本在 Shotpad.app：版本轮询必须盯最终目录，不能盯旧 NOVAI.app。
+    const destApp = String(info.destApp || '') || macUpdater.resolveInstallDestination(targetApp, '');
     const prepared = await prepareHelperRuntimeInBackground('mac-apply-now');
     if (!prepared.ok) {
       clog('helper', 'mac 更新窗口运行时准备失败（install.sh 照旧执行）: ' + prepared.error);
@@ -4268,13 +4270,14 @@ async function startHelperForMacUpdate(details) {
       themeBg: themeInfo.bg,
       themePanel: themeInfo.panel,
       appPid: process.pid,
-      installDir: path.dirname(targetApp),
+      installDir: path.dirname(destApp),
       installerPath: '',
       installerArgs: [],
       installLog: String(info.installLog || path.join(userData, 'updates', 'install.log')),
-      versionFile: path.join(targetApp, 'Contents', 'Info.plist'),
+      versionFile: path.join(destApp, 'Contents', 'Info.plist'),
       exePath: path.join(targetApp, 'Contents', 'MacOS', path.basename(app.getPath('exe'))),
       appBundlePath: targetApp,
+      launchApp: destApp,
       helperLog: paths.logPath,
       startedAt: Date.now(),
     });
@@ -4996,6 +4999,9 @@ async function installMacPreparedUpdate(prepared, options) {
     } catch (_) {
       throw new Error('目标目录不可写: ' + path.dirname(targetApp));
     }
+    // NOVAI.app 老用户升级到 Shotpad.app：装到同目录的 Shotpad.app，否则访达仍按旧目录名显示。
+    const destApp = macUpdater.resolveInstallDestination(targetApp, newApp);
+    if (destApp !== targetApp) clog('updater', 'macOS 更新改名安装: ' + targetApp + ' → ' + destApp);
 
     const logPath = path.join(updatesDir, 'install.log');
     const scriptPath = path.join(updatesDir, 'install.sh');
@@ -5003,6 +5009,7 @@ async function installMacPreparedUpdate(prepared, options) {
       pid: process.pid,
       targetApp: targetApp,
       newApp: newApp,
+      destApp: destApp,
       tmpDir: tmpDir,
       logPath: logPath,
       waitSeconds: MAC_UPDATE_WAIT_SECONDS,
@@ -5014,12 +5021,12 @@ async function installMacPreparedUpdate(prepared, options) {
     // 用户主动点「立即重启」时才弹独立更新窗口（退出时静默安装不弹）；它只观察 install.log 与 Info.plist。
     // 这一步失败绝不影响安装：装不成还是老流程自己的错误态。
     if (opts.quitAfter !== false) {
-      await startHelperForMacUpdate({ targetVersion: version || appCheck.version, targetApp: targetApp, installLog: logPath });
+      await startHelperForMacUpdate({ targetVersion: version || appCheck.version, targetApp: targetApp, destApp: destApp, installLog: logPath });
     }
 
     const child = spawn('/bin/sh', [scriptPath], { detached: true, stdio: 'ignore' });
     child.unref();
-    clog('updater', 'mac 自替换脚本已启动: ' + scriptPath + ' target=' + targetApp + ' version=' + (version || appCheck.version || ''));
+    clog('updater', 'mac 自替换脚本已启动: ' + scriptPath + ' target=' + targetApp + (destApp !== targetApp ? ' dest=' + destApp : '') + ' version=' + (version || appCheck.version || ''));
     sendUpdateStage({ stage: 'installing', version: version || appCheck.version || stageVersion });
     updateStage = 'installing';
     macPreparedUpdate = null;

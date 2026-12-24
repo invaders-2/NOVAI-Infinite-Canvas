@@ -80,11 +80,11 @@ const FAQS = [
     },
     {
         q: '充值后多久到账？',
-        a: 'Creem 支付成功后通常几秒钟自动到账，不需要刷新页面。付款后 5 分钟仍未到账，把订单号发到 support@shotpad.cn 处理。',
+        a: 'Waffo 支付成功后通常几秒钟自动到账，不需要刷新页面。付款后 5 分钟仍未到账，把订单号发到 support@shotpad.cn 处理。',
     },
     {
         q: '支持哪些支付方式？',
-        a: '由 Creem 托管收银台，支持支付宝、Visa、Mastercard 等，具体方式以收银台页面为准。',
+        a: '由 Waffo 托管收银台，支持微信支付、支付宝、Visa、Mastercard、Apple Pay、Google Pay 等，具体方式以收银台页面为准。',
     },
     {
         q: '支付宝提示"被银行拒绝"怎么办？',
@@ -133,6 +133,11 @@ function formatDateTime(ts) {
     if (Number.isNaN(d.getTime())) return '—';
     const pad = v => String(v).padStart(2, '0');
     return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+// 历史订单的支付通道：老订单 provider 是 creem 时只显示「历史通道」，其余统一显示 Waffo。
+function paymentProviderLabel(provider) {
+    return String(provider || '').trim().toLowerCase() === 'creem' ? '历史通道' : 'Waffo';
 }
 
 const monthOptions = computed(() => {
@@ -697,7 +702,7 @@ onBeforeUnmount(() => {
                 <p v-if="hasAnyPackEstimate" class="rc-est-note">按 Seedream 5.5 图片与 Seedance 2.5 的 5 秒视频实价估算，积分全部模型通用，实际以所选模型和分辨率为准。</p>
                 <p class="rc-pay-note">
                     <NvIcon name="wallet" />
-                    <span>支持支付宝、Visa、Mastercard 付款 · 美元结算，由 Creem 安全收款</span>
+                    <span>支持微信支付、支付宝、Visa、Mastercard、Apple Pay、Google Pay 付款 · 美元结算，由 Waffo 安全收款</span>
                 </p>
                 <div class="rc-note-row">
                     <span>支付后自动到账。</span>
@@ -747,7 +752,7 @@ onBeforeUnmount(() => {
                                     <div class="rc-rdet-in">
                                         <span>订单号 <span class="mono">{{ o.orderId || '—' }}</span></span>
                                         <span>到账 <span class="mono">{{ formatCredits(o.credits) }} 积分</span></span>
-                                        <span>支付方式 Creem</span>
+                                        <span>支付方式 {{ paymentProviderLabel(o.provider) }}</span>
                                         <button type="button" class="rc-inline-link" @click="onRefundClick">退款政策</button>
                                     </div>
                                 </div>

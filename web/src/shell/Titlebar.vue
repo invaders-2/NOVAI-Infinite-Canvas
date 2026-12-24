@@ -292,7 +292,7 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 .tb.is-mac { padding: 0 14px 0 80px; }
 .tb.is-web { padding: 0 16px 0 20px; }
 .tb-brand { display: flex; align-items: center; gap: 8px; font: 600 13px/1 var(--font-sans); letter-spacing: .02em; color: var(--ink); }
-.tb-brand :deep(.shotpad-wordmark) { height: 19px; width: auto; }
+.tb-brand :deep(.shotpad-wordmark) { height: 14px; width: auto; }
 /* 主导航搬进 GooeyNav.vue（液体胶囊层 + 导航项都在那边） */
 .tb-actions { margin-left: auto; display: flex; align-items: center; gap: 2px; -webkit-app-region: no-drag; }
 /* 主题 / 积分 / 设置：垂直居中在 --tbh 里，Windows 右移 120px 让开最小化 / 最大化 / 关闭 */

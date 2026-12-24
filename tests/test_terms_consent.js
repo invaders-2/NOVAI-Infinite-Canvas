@@ -12,15 +12,15 @@ const { pathToFileURL } = require('url');
 (async () => {
     const mod = await import(pathToFileURL(path.join(__dirname, '..', 'web', 'src', 'lib', 'terms.js')).href);
 
-    assert.strictEqual(mod.TERM_VERSION, '2026-12-23', 'TERM_VERSION 必须是本次发布的版本号');
+    assert.strictEqual(mod.TERM_VERSION, '2026-12-24', 'TERM_VERSION 必须是本次发布的版本号');
     assert.deepStrictEqual(mod.TERM_POLICIES, ['terms', 'privacy', 'refund', 'acceptable']);
     assert.deepStrictEqual(mod.consentBody(), {
         version: mod.TERM_VERSION, policies: mod.TERM_POLICIES.slice(),
     });
 
     for (const key of mod.TERM_POLICIES) {
-        assert.ok(mod.TERMS[key].meta.includes('版本 2026-12-23'), key + ' 缺版本号');
-        assert.ok(mod.TERMS[key].meta.includes('生效日期 2026-12-23'), key + ' 缺生效日期');
+        assert.ok(mod.TERMS[key].meta.includes('版本 2026-12-24'), key + ' 缺版本号');
+        assert.ok(mod.TERMS[key].meta.includes('生效日期 2026-12-24'), key + ' 缺生效日期');
     }
 
     const split = mod.TERMS.terms.sections.find(section => section[0] === 'AI 处理与图层拆分');
@@ -40,7 +40,7 @@ const { pathToFileURL } = require('url');
     assert.ok(refundText.includes('重复扣款'), '退款政策要写重复扣款可退');
     assert.ok(refundText.includes('付款成功但积分未到账'), '退款政策要写付款后积分未到账可退');
     assert.ok(!refundText.includes('未消耗的积分在你提出申请'), '旧「未消耗可退」条款必须删掉');
-    assert.ok(refundText.includes('60 天'), '保留 Creem 60 天内自行决定退款');
+    assert.ok(refundText.includes('60 天'), '保留 Waffo 60 天内自行决定退款');
     assert.ok(refundText.includes('购买时公布的政策'), '保留旧购买按旧政策');
     const acceptableText = mod.TERMS.acceptable.sections.map(section => section.join('')).join('\n');
     assert.ok(acceptableText.includes('Shotpad 不提供换脸功能'), '可接受使用政策要写换脸禁止');
@@ -53,6 +53,28 @@ const { pathToFileURL } = require('url');
     assert.ok(privacyText.includes('support@shotpad.cn'), '隐私政策要写明支持邮箱');
     assert.ok(acceptableText.includes('音频驱动人物口播'), '可接受使用政策要写口播视频禁止');
     assert.ok(acceptableText.includes('未经本人同意使用真人形象'), '可接受使用政策要写真人形象同意');
+
+    // 2026-12-24 Waffo 过审版：NCII 独立章节 + 云端生成前审核 + 举报邮箱；去社区、去 Creem。
+    assert.ok(acceptableText.includes('非自愿性私密内容'), '可接受使用政策要有 NCII 独立章节');
+    assert.ok(acceptableText.includes('NCII'), '可接受使用政策要提到 NCII');
+    assert.ok(acceptableText.includes('云端每次生成前均会进行自动内容安全审核'), '审核与处置要写云端生成前自动审核');
+    assert.ok(acceptableText.includes('24 小时内优先复核'), '紧急举报要写 24 小时内优先复核');
+    assert.ok(acceptableText.includes('support@shotpad.cn'), '可接受使用政策要写举报邮箱');
+    assert.ok(!acceptableText.includes('社区举报入口'), '已下线的社区举报入口不得残留');
+    const allTermsText = mod.TERM_POLICIES
+        .map(key => mod.TERMS[key].sections.map(section => section.join('')).join('\n'))
+        .join('\n');
+    assert.ok(allTermsText.includes('Waffo'), '四份条款要含 Waffo');
+    assert.ok(allTermsText.includes('support@shotpad.cn'), '四份条款要含 support@shotpad.cn');
+    assert.ok(!allTermsText.includes('Creem'), '四份条款不得残留 Creem');
+    assert.ok(!allTermsText.includes('社区'), '四份条款不得残留「社区」表述');
+    for (const text of [termsText, refundText]) {
+        assert.ok(text.includes('6 档'), '条款与退款政策要写 6 档积分包');
+        assert.ok(text.includes('1 积分 = $0.01'), '条款与退款政策要写 1 积分 = $0.01');
+        assert.ok(text.includes('无自动续费'), '条款与退款政策要写无自动续费');
+        assert.ok(text.includes('微信支付'), '条款与退款政策要写微信支付');
+        assert.ok(text.includes('Waffo.com Limited'), '条款与退款政策要写 Waffo.com Limited 记录商户');
+    }
 
     console.log('terms consent ok');
 })().catch(error => {

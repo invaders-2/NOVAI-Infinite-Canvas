@@ -38,6 +38,7 @@ assert.strictEqual(read('static/images/logo-horizontal.svg'), official, 'static/
 const titlebar = read('web/src/shell/Titlebar.vue');
 assert.ok(titlebar.includes('<ShotpadWordmark'), 'Titlebar 用 ShotpadWordmark');
 assert.ok(!/<span>Shotpad<\/span>/.test(titlebar) && !titlebar.includes('<NvLogo'), 'Titlebar 不再 Logo+系统字体拼装');
+assert.ok(titlebar.includes('.tb-brand :deep(.shotpad-wordmark) { height: 14px; width: auto; }'), 'Titlebar 字标高度 14px（约 79px 宽）');
 const sidebar = read('web/src/shell/Sidebar.vue');
 assert.ok(sidebar.includes('<ShotpadWordmark'), 'Sidebar 展开态用 ShotpadWordmark');
 assert.ok(sidebar.includes('sidebar-logo-symbol'), 'Sidebar 折叠态保留 Symbol 独立图形');
@@ -69,6 +70,10 @@ assert.ok(share.includes('share-brand-wordmark') && share.includes('logo-horizon
 assert.ok(!share.includes('share-brand-mark') && !share.includes('share-brand-name">Shotpad'), 'share.html 去掉标记字母/N 和系统字体');
 const index = read('static/index.html');
 assert.ok(index.includes('titlebar-wordmark') && index.includes('sidebar-wordmark'), 'index 顶栏与侧栏用官方字标');
+assert.ok(/\.titlebar-logo \.titlebar-wordmark\s*\{\s*height:\s*14px;/.test(index), 'index 顶栏字标高度 14px');
+const listCss = read('novai-canvas-ui/src/canvas/canvas-next/ui/list.css');
+assert.ok(listCss.includes('.cn-root .lp2-brand .lp2-wordmark{height:18px;width:auto;flex:none;color:var(--fg);}'), '画布列表字标默认 18px');
+assert.ok(listCss.includes('.cn-root .lp2-wordmark{height:15px;}'), '画布列表窄屏字标 15px');
 assert.ok(index.includes(officialD), 'index 内联官方原版 path');
 assert.ok(!/<span>Shotpad<\/span>/.test(index) && !/<span class="logo-text-label">Shotpad<\/span>/.test(index), 'index 无系统字体字标残留');
 

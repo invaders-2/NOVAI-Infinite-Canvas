@@ -135,6 +135,32 @@ test('状态文件：按协议字段构建，缺字段要能被 helper 识别', 
     assert.ok(mac.ok, 'mac 模式不需要 installerPath/installDir');
 });
 
+test('mac 改名升级状态：versionFile / launchApp 盯最终 Shotpad.app，appBundlePath 留旧版兜底', () => {
+    const state = core.buildState({
+        mode: 'install-script', toVersion: '2.0.39', appPid: 1,
+        installLog: '/data/updates/install.log',
+        versionFile: '/Applications/Shotpad.app/Contents/Info.plist',
+        exePath: '/Applications/NOVAI.app/Contents/MacOS/NOVAI',
+        appBundlePath: '/Applications/NOVAI.app',
+        launchApp: '/Applications/Shotpad.app',
+    });
+    assert.equal(state.versionFile, '/Applications/Shotpad.app/Contents/Info.plist');
+    assert.equal(state.launchApp, '/Applications/Shotpad.app');
+    assert.equal(state.appBundlePath, '/Applications/NOVAI.app');
+    assert.ok(core.normalizeState(state).ok);
+    assert.equal(core.normalizeState({ ...state, launchApp: '' }).state.launchApp, '');
+
+    const source = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+    const macState = source.slice(source.indexOf('async function startHelperForMacUpdate'), source.indexOf('async function applyUpdateNow'));
+    assert.match(macState, /versionFile: path\.join\(destApp, 'Contents', 'Info\.plist'\)/);
+    assert.match(macState, /launchApp: destApp/);
+    assert.match(macState, /appBundlePath: targetApp/);
+
+    const helperSource = fs.readFileSync(path.join(__dirname, '..', 'update-helper', 'main.js'), 'utf8');
+    assert.ok(helperSource.includes('[state.launchApp, state.appBundlePath]'), 'helper 重开候选优先 launchApp（最终 Shotpad.app）');
+    assert.ok(helperSource.includes('candidates.find((item) => { try { return fs.existsSync(item); } catch (_) { return false; } })'), 'helper 选中当前确实存在的 .app');
+});
+
 test('NSIS 安装器参数：照抄 electron-updater 的顺序和形式', () => {
     assert.deepEqual(
         core.installerArgsFor({ installDir: 'D:\\NOVAI', packageFile: 'C:\\cache\\package-2.0.33.7z' }),

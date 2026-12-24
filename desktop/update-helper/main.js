@@ -262,7 +262,11 @@ async function enterError(step, detail) {
 function tryReopen(reason) {
     if (!state) return false;
     if (state.mode === 'install-script') {
-        const appPath = state.appBundlePath || core.readMacAppBundle(state.exePath);
+        // 改名升级：launchApp 是最终 Shotpad.app，回滚后旧 NOVAI.app 还在 appBundlePath。
+        // 选当前确实存在的那个，避免把已回滚掉的 Shotpad.app 当旧版本重新打开。
+        const candidates = [state.launchApp, state.appBundlePath].filter(Boolean);
+        const appPath = candidates.find((item) => { try { return fs.existsSync(item); } catch (_) { return false; } })
+            || state.appBundlePath || core.readMacAppBundle(state.exePath);
         if (!appPath) {
             log('action', '找不到 .app，无法重新打开（' + reason + '）');
             return false;

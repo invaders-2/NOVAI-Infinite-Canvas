@@ -186,16 +186,29 @@ function shellQuote(value) {
     return "'" + String(value === undefined || value === null ? '' : value).replace(/'/g, "'\\''") + "'";
 }
 
+// 老用户从 NOVAI.app 升级到新版 Shotpad.app 时，最终安装目录必须换成同目录的 Shotpad.app，
+// 否则 macOS 启动台/访达仍按旧目录名显示 NOVAI。只在精确改名场景下换目录，其余一律沿用原路径。
+function resolveInstallDestination(targetApp, newApp) {
+    const target = String(targetApp || '');
+    const incoming = String(newApp || '');
+    if (path.basename(target).toLowerCase() === 'novai.app' && path.basename(incoming).toLowerCase() === 'shotpad.app') {
+        return path.join(path.dirname(target), path.basename(incoming));
+    }
+    return target;
+}
+
 function buildInstallScript(opts) {
     const options = opts || {};
     const pid = Number(options.pid);
     if (!Number.isInteger(pid) || pid <= 0) throw new Error('安装脚本需要有效的进程 pid: ' + options.pid);
     const targetApp = String(options.targetApp || '');
     const newApp = String(options.newApp || '');
+    const destApp = String(options.destApp || '') || resolveInstallDestination(targetApp, newApp);
     const tmpDir = String(options.tmpDir || '');
     const logPath = String(options.logPath || '');
     if (!path.isAbsolute(targetApp) || !/\.app\/?$/i.test(targetApp)) throw new Error('目标不是 .app 路径: ' + targetApp);
     if (!path.isAbsolute(newApp) || !/\.app\/?$/i.test(newApp)) throw new Error('新版本不是 .app 路径: ' + newApp);
+    if (!path.isAbsolute(destApp) || !/\.app\/?$/i.test(destApp)) throw new Error('安装目标不是 .app 路径: ' + destApp);
     if (!path.isAbsolute(logPath)) throw new Error('日志路径必须是绝对路径: ' + logPath);
     const waitSeconds = Math.max(1, Math.floor(Number(options.waitSeconds) || 120));
     const waitAttempts = waitSeconds * 2;
@@ -225,49 +238,114 @@ function buildInstallScript(opts) {
         '    sleep 0.5',
         'done',
         '',
-        'if [ ! -d "$TARGET" ]; then',
-        '    log "目标不存在，放弃：$TARGET"',
-        '    exit 1',
-        'fi',
-        '',
-        '# 2) 备份旧版本',
-        'if ! mv "$TARGET" "$BACKUP"; then',
-        '    log "备份旧版本失败，放弃"',
-        '    exit 1',
-        'fi',
-        'log "旧版本已备份：$BACKUP"',
-        '',
-        '# 3) 复制新版本；任何一步失败都回滚',
-        'if ! ditto "$NEW_APP" "$TARGET"; then',
-        '    log "ditto 复制失败，开始回滚"',
-        '    rm -rf "$TARGET"',
-        '    mv "$BACKUP" "$TARGET"',
-        '    log "回滚完成"',
-        '    exit 1',
-        'fi',
-        '',
-        'if [ ! -f "$TARGET/Contents/Info.plist" ]; then',
-        '    log "新版本缺少 Contents/Info.plist，开始回滚"',
-        '    rm -rf "$TARGET"',
-        '    mv "$BACKUP" "$TARGET"',
-        '    log "回滚完成"',
-        '    exit 1',
-        'fi',
-        '',
-        '# 4) 清 quarantine + ad-hoc 重签（失败只记录，不阻断）',
-        'xattr -dr com.apple.quarantine "$TARGET" >>"$LOG" 2>&1 || log "清除 quarantine 失败（忽略）"',
-        'codesign --force --deep --sign - "$TARGET" >>"$LOG" 2>&1 || log "ad-hoc 签名失败（忽略）"',
-        '',
-        '# 5) 重新打开新版本',
-        'open "$TARGET" >>"$LOG" 2>&1 || log "重新打开失败（忽略）"',
-        '',
-        '# 6) 清理备份与解压目录',
-        'rm -rf "$BACKUP" 2>/dev/null || log "清理备份失败（忽略）：$BACKUP"',
-        'rm -rf "$TMP_DIR" 2>/dev/null || log "清理解压目录失败（忽略）：$TMP_DIR"',
-        'log "install done"',
-        'exit 0',
-        '',
     ];
+    const sameTarget = path.resolve(destApp) === path.resolve(targetApp);
+    if (sameTarget) {
+        scriptLines.push(
+            'if [ ! -d "$TARGET" ]; then',
+            '    log "目标不存在，放弃：$TARGET"',
+            '    exit 1',
+            'fi',
+            '',
+            '# 2) 备份旧版本',
+            'if ! mv "$TARGET" "$BACKUP"; then',
+            '    log "备份旧版本失败，放弃"',
+            '    exit 1',
+            'fi',
+            'log "旧版本已备份：$BACKUP"',
+            '',
+            '# 3) 复制新版本；任何一步失败都回滚',
+            'if ! ditto "$NEW_APP" "$TARGET"; then',
+            '    log "ditto 复制失败，开始回滚"',
+            '    rm -rf "$TARGET"',
+            '    mv "$BACKUP" "$TARGET"',
+            '    log "回滚完成"',
+            '    exit 1',
+            'fi',
+            '',
+            'if [ ! -f "$TARGET/Contents/Info.plist" ]; then',
+            '    log "新版本缺少 Contents/Info.plist，开始回滚"',
+            '    rm -rf "$TARGET"',
+            '    mv "$BACKUP" "$TARGET"',
+            '    log "回滚完成"',
+            '    exit 1',
+            'fi',
+            '',
+            '# 4) 清 quarantine + ad-hoc 重签（失败只记录，不阻断）',
+            'xattr -dr com.apple.quarantine "$TARGET" >>"$LOG" 2>&1 || log "清除 quarantine 失败（忽略）"',
+            'codesign --force --deep --sign - "$TARGET" >>"$LOG" 2>&1 || log "ad-hoc 签名失败（忽略）"',
+            '',
+            '# 5) 重新打开新版本',
+            'open "$TARGET" >>"$LOG" 2>&1 || log "重新打开失败（忽略）"',
+            '',
+            '# 6) 清理备份与解压目录',
+            'rm -rf "$BACKUP" 2>/dev/null || log "清理备份失败（忽略）：$BACKUP"',
+            'rm -rf "$TMP_DIR" 2>/dev/null || log "清理解压目录失败（忽略）：$TMP_DIR"',
+            'log "install done"',
+            'exit 0',
+            '',
+        );
+    } else {
+        scriptLines.push(
+            'DEST=' + shellQuote(destApp),
+            'DEST_BACKUP="$DEST.old-$PID"',
+            '',
+            'rollback() {',
+            '    rm -rf "$DEST" 2>/dev/null || true',
+            '    if [ -d "$BACKUP" ]; then mv "$BACKUP" "$TARGET"; fi',
+            '    if [ -d "$DEST_BACKUP" ]; then mv "$DEST_BACKUP" "$DEST"; fi',
+            '    log "回滚完成"',
+            '}',
+            '',
+            'if [ ! -d "$TARGET" ]; then',
+            '    log "目标不存在，放弃：$TARGET"',
+            '    exit 1',
+            'fi',
+            '',
+            '# 2) 备份旧 NOVAI.app；同目录已存在的 Shotpad.app 也先备份',
+            'if ! mv "$TARGET" "$BACKUP"; then',
+            '    log "备份旧版本失败，放弃"',
+            '    exit 1',
+            'fi',
+            'log "旧版本已备份：$BACKUP"',
+            'if [ -d "$DEST" ]; then',
+            '    if ! mv "$DEST" "$DEST_BACKUP"; then',
+            '        log "备份已有 Shotpad.app 失败，回滚"',
+            '        mv "$BACKUP" "$TARGET"',
+            '        log "回滚完成"',
+            '        exit 1',
+            '    fi',
+            'fi',
+            '',
+            '# 3) 复制新版本到最终目录 Shotpad.app；任何一步失败都完整回滚',
+            'if ! ditto "$NEW_APP" "$DEST"; then',
+            '    log "ditto 复制失败，开始回滚"',
+            '    rollback',
+            '    exit 1',
+            'fi',
+            '',
+            'if [ ! -f "$DEST/Contents/Info.plist" ]; then',
+            '    log "新版本缺少 Contents/Info.plist，开始回滚"',
+            '    rollback',
+            '    exit 1',
+            'fi',
+            '',
+            '# 4) 对最终目录清 quarantine + ad-hoc 重签（失败只记录，不阻断）',
+            'xattr -dr com.apple.quarantine "$DEST" >>"$LOG" 2>&1 || log "清除 quarantine 失败（忽略）"',
+            'codesign --force --deep --sign - "$DEST" >>"$LOG" 2>&1 || log "ad-hoc 签名失败（忽略）"',
+            '',
+            '# 5) 重新打开新版 Shotpad.app',
+            'open -a "$DEST" >>"$LOG" 2>&1 || log "重新打开失败（忽略）"',
+            '',
+            '# 6) 清理备份与解压目录',
+            'rm -rf "$BACKUP" 2>/dev/null || log "清理备份失败（忽略）：$BACKUP"',
+            'rm -rf "$DEST_BACKUP" 2>/dev/null || log "清理备份失败（忽略）：$DEST_BACKUP"',
+            'rm -rf "$TMP_DIR" 2>/dev/null || log "清理解压目录失败（忽略）：$TMP_DIR"',
+            'log "install done"',
+            'exit 0',
+            '',
+        );
+    }
     return scriptLines.join('\n');
 }
 
@@ -286,5 +364,6 @@ module.exports = {
     validateAppBundle,
     findAppBundleInDir,
     versionFromZipName,
+    resolveInstallDestination,
     buildInstallScript,
 };

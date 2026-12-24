@@ -646,6 +646,7 @@ export async function fetchRechargeOrders(limit = 50) {
             orders: list.map(item => ({
                 orderId: String((item && (item.order_id || item.id)) || ''),
                 packCode: String((item && item.pack_code) || ''),
+                provider: String((item && item.provider) || ''),
                 label: String((item && item.label) || ''),
                 amountUsd: Number(item && item.amount_usd) || 0,
                 credits: Number(item && item.credits) || 0,
