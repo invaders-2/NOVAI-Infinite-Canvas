@@ -44,8 +44,8 @@ const opticalWordmark = [
     ['web/src/shell/settings/AboutPanel.vue', '.about-wordmark { height: 17px; width: auto; color: var(--ink); }', '关于卡片字标 17px'],
     ['static/login.html', '.brand-wordmark { display: block; height: 24px; width: auto; }', '登录页字标 24px'],
     ['static/reset.html', '.brand-wordmark { display: block; height: 24px; width: auto; }', '重置页字标 24px'],
-    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.lg :deep(.shotpad-wordmark) { height: 26px; width: auto; }', '登录门禁主视图字标 26px'],
-    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.sm :deep(.shotpad-wordmark) { height: 20px; width: auto; }', '登录门禁次视图字标 20px'],
+    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.lg :deep(.nv-logo) { width: 40px; height: 40px; }', '登录门禁主视图纯图形 Logo 40px'],
+    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.sm :deep(.nv-logo) { width: 32px; height: 32px; }', '登录门禁次视图纯图形 Logo 32px'],
 ];
 for (const [file, needle, label] of opticalWordmark) {
     assert.ok(read(file).includes(needle), label);
@@ -64,12 +64,10 @@ assert.ok(!/>Shotpad</.test(sidebar), 'Sidebar 不再用系统字体 Shotpad');
 const auth = read('web/src/shell/AuthDialog.vue');
 assert.ok(auth.includes('<ShotpadWordmark') && !auth.includes('<span>Shotpad</span>'), 'AuthDialog 换字标');
 const clg = read('web/src/shell/CloudLoginGate.vue');
-assert.strictEqual((clg.match(/<ShotpadWordmark/g) || []).length, 3, 'CloudLoginGate 三个 .clg-mark 都换字标');
-assert.ok(!clg.includes('<NvLogo'), 'CloudLoginGate 无 NvLogo 残留');
-// 2026-12-24 登录页去重：字标下方不再用系统字体重复写 Shotpad 标题
-assert.ok(clg.includes('<h1>开始创作</h1>'), 'CloudLoginGate Step 1 标题为「开始创作」');
+assert.strictEqual((clg.match(/<NvLogo\s*\/>/g) || []).length, 3, 'CloudLoginGate 三个 .clg-mark 使用纯图形 Logo（不与下方标题重名）');
+assert.ok(!clg.includes('<ShotpadWordmark'), 'CloudLoginGate 不再叠加横版字标造成两个 Shotpad');
+assert.ok(clg.includes('<h1>欢迎使用 Shotpad！</h1>'), 'CloudLoginGate Step 1 标题为「欢迎使用 Shotpad！」');
 assert.ok(clg.includes('<h2>邮箱登录</h2>'), 'CloudLoginGate Step 2 标题为「邮箱登录」');
-assert.ok(!clg.includes('<h1>欢迎使用 Shotpad</h1>'), 'CloudLoginGate 不再有「欢迎使用 Shotpad」重复标题');
 assert.ok(!clg.includes('<h2>登录 Shotpad</h2>'), 'CloudLoginGate 不再有「登录 Shotpad」重复标题');
 assert.ok(auth.includes("login: '登录账号'"), 'AuthDialog 登录标题为「登录账号」');
 assert.ok(!auth.includes("login: '登录 Shotpad'"), 'AuthDialog 不再有「登录 Shotpad」重复标题');
