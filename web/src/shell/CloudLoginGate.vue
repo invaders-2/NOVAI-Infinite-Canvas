@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
 import NvLogo from '../components/NvLogo.vue';
+import shotpadMorphAnimated from '../assets/shotpad/shotpad-canvas-morph-v6.svg';
 import { cloud, confirmPasswordReset, loadCloud, passwordLogin, requestPasswordReset, resetCloudFlow, sendCode, verifyCode } from '../lib/cloud.js';
 import { dismissByokGate } from '../lib/cloudHelpers.js';
 import { pyApi, getGeneralSettings } from '../lib/env.js';
@@ -343,7 +344,10 @@ onBeforeUnmount(() => {
         <main class="clg-stage">
             <!-- Step 1: Welcome -->
             <section class="clg-panel clg-welcome" :class="{ on: step === 'welcome' }" :aria-hidden="step !== 'welcome'">
-                <div class="clg-mark lg"><NvLogo /></div>
+                <div class="clg-mark lg" :class="{ 'is-dark': state.theme === 'dark' }" aria-hidden="true">
+                    <img class="clg-mark-motion" :src="shotpadMorphAnimated" width="56" height="56" alt="" draggable="false">
+                    <NvLogo class="clg-mark-static" />
+                </div>
                 <h1>欢迎使用 Shotpad！</h1>
                 <p class="clg-sub">登录后使用云端积分</p>
                 <div class="clg-acts">
@@ -354,7 +358,10 @@ onBeforeUnmount(() => {
 
             <!-- Step 2: Email -->
             <section class="clg-panel clg-form" :class="{ on: step === 'form' }" :aria-hidden="step !== 'form'">
-                <div class="clg-mark sm"><NvLogo /></div>
+                <div class="clg-mark sm" :class="{ 'is-dark': state.theme === 'dark' }" aria-hidden="true">
+                    <img class="clg-mark-motion" :src="shotpadMorphAnimated" width="44" height="44" alt="" draggable="false">
+                    <NvLogo class="clg-mark-static" />
+                </div>
                 <h2>邮箱登录</h2>
                 <p class="clg-sub">输入邮箱继续，没有账号会自动创建</p>
                 <form class="clg-f" @submit.prevent="onSendEmail" novalidate>
@@ -385,7 +392,10 @@ onBeforeUnmount(() => {
 
             <!-- Step 2b: Password -->
             <section class="clg-panel clg-form" :class="{ on: step === 'password' }" :aria-hidden="step !== 'password'">
-                <div class="clg-mark sm"><NvLogo /></div>
+                <div class="clg-mark sm" :class="{ 'is-dark': state.theme === 'dark' }" aria-hidden="true">
+                    <img class="clg-mark-motion" :src="shotpadMorphAnimated" width="44" height="44" alt="" draggable="false">
+                    <NvLogo class="clg-mark-static" />
+                </div>
                 <h2>密码登录</h2>
                 <p class="clg-sub">使用邮箱与密码登录</p>
                 <form class="clg-f" @submit.prevent="onPasswordLogin" novalidate>
@@ -535,10 +545,22 @@ onBeforeUnmount(() => {
 .clg-panel.on { opacity: 1; transform: translateY(0); pointer-events: auto; }
 
 .clg-mark { color: var(--ink); display: flex; align-items: center; justify-content: center; }
-.clg-mark.lg { margin-bottom: 20px; }
-.clg-mark.lg :deep(.nv-logo) { width: 40px; height: 40px; }
-.clg-mark.sm { margin-bottom: 16px; }
-.clg-mark.sm :deep(.nv-logo) { width: 32px; height: 32px; }
+.clg-mark.lg { margin-bottom: 16px; }
+.clg-mark.lg .clg-mark-motion { width: 56px; height: 56px; }
+.clg-mark.lg :deep(.clg-mark-static) { width: 40px; height: 40px; }
+.clg-mark.sm { margin-bottom: 12px; }
+.clg-mark.sm .clg-mark-motion { width: 44px; height: 44px; }
+.clg-mark.sm :deep(.clg-mark-static) { width: 32px; height: 32px; }
+.clg-mark-motion { display: block; filter: invert(1); }
+.clg-mark.is-dark .clg-mark-motion,
+:global(html.theme-dark) .clg-mark-motion,
+:global(html[data-theme="dark"]) .clg-mark-motion,
+:global([data-theme="dark"]) .clg-mark-motion { filter: none; }
+.clg-mark :deep(.clg-mark-static) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+    .clg-mark-motion { display: none; }
+    .clg-mark :deep(.clg-mark-static) { display: block; }
+}
 
 .clg-welcome h1 { margin: 0; font: 600 28px/1.2 var(--font-sans); letter-spacing: -0.025em; }
 .clg-welcome .clg-sub { margin: 10px 0 36px; font: 400 14px/1.5 var(--font-sans); color: var(--ink-3); }

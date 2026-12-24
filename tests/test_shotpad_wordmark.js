@@ -44,8 +44,8 @@ const opticalWordmark = [
     ['web/src/shell/settings/AboutPanel.vue', '.about-wordmark { height: 17px; width: auto; color: var(--ink); }', '关于卡片字标 17px'],
     ['static/login.html', '.brand-wordmark { display: block; height: 24px; width: auto; }', '登录页字标 24px'],
     ['static/reset.html', '.brand-wordmark { display: block; height: 24px; width: auto; }', '重置页字标 24px'],
-    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.lg :deep(.nv-logo) { width: 40px; height: 40px; }', '登录门禁主视图纯图形 Logo 40px'],
-    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.sm :deep(.nv-logo) { width: 32px; height: 32px; }', '登录门禁次视图纯图形 Logo 32px'],
+    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.lg .clg-mark-motion { width: 56px; height: 56px; }', '登录门禁主视图动态 V6 Logo 56px'],
+    ['web/src/shell/CloudLoginGate.vue', '.clg-mark.sm .clg-mark-motion { width: 44px; height: 44px; }', '登录门禁次视图动态 V6 Logo 44px'],
 ];
 for (const [file, needle, label] of opticalWordmark) {
     assert.ok(read(file).includes(needle), label);
@@ -64,7 +64,9 @@ assert.ok(!/>Shotpad</.test(sidebar), 'Sidebar 不再用系统字体 Shotpad');
 const auth = read('web/src/shell/AuthDialog.vue');
 assert.ok(auth.includes('<ShotpadWordmark') && !auth.includes('<span>Shotpad</span>'), 'AuthDialog 换字标');
 const clg = read('web/src/shell/CloudLoginGate.vue');
-assert.strictEqual((clg.match(/<NvLogo\s*\/>/g) || []).length, 3, 'CloudLoginGate 三个 .clg-mark 使用纯图形 Logo（不与下方标题重名）');
+assert.ok(clg.includes('shotpad-canvas-morph-v6.svg'), 'CloudLoginGate 引用官方 V6 动态 Logo');
+assert.strictEqual((clg.match(/class="clg-mark-motion"/g) || []).length, 3, 'CloudLoginGate 三个 .clg-mark 使用动态 V6 Logo');
+assert.strictEqual((clg.match(/<NvLogo class="clg-mark-static"\s*\/>/g) || []).length, 3, 'CloudLoginGate 三个 .clg-mark 均配静态减弱动效回退');
 assert.ok(!clg.includes('<ShotpadWordmark'), 'CloudLoginGate 不再叠加横版字标造成两个 Shotpad');
 assert.ok(clg.includes('<h1>欢迎使用 Shotpad！</h1>'), 'CloudLoginGate Step 1 标题为「欢迎使用 Shotpad！」');
 assert.ok(clg.includes('<h2>邮箱登录</h2>'), 'CloudLoginGate Step 2 标题为「邮箱登录」');
