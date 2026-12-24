@@ -188,7 +188,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey));
 .au-brand :deep(.shotpad-wordmark) { height: 24px; width: auto; }
 
 /* ── 弹层：遮罩轻微磨砂，卡片居中 ── */
-.au-scrim { position: fixed; inset: 0; z-index: 2000; background: var(--scrim); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: auFade var(--duration-base) var(--ease-out); }
+.au-scrim { position: fixed; inset: 0; z-index: 2000; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); transform: translateZ(0); will-change: transform; isolation: isolate; animation: auFade var(--duration-base) var(--ease-out); }
 .au-wrap { position: relative; z-index: 3; min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 72px 16px 40px; box-sizing: border-box; }
 .au-wrap.modal { position: fixed; inset: 0; z-index: 2001; pointer-events: none; }
 .au-wrap.modal .au-card { pointer-events: auto; animation: auIn var(--duration-slow) var(--ease-out); }

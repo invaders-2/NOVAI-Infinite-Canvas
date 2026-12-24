@@ -40,7 +40,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey, true));
 </template>
 
 <style scoped>
-.am-ask-scrim { position: fixed; inset: 0; z-index: 2360; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.am-ask-scrim { position: fixed; inset: 0; z-index: 2360; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; transform: translateZ(0); will-change: transform; isolation: isolate; }
 .am-ask { width: 380px; max-width: 100%; padding: 22px 24px 20px; border-radius: 20px; background: var(--solid); box-shadow: var(--shadow-dialog); display: flex; flex-direction: column; gap: 10px; color: var(--ink); }
 h2 { margin: 0; font: 500 16px/24px var(--font-sans); letter-spacing: -.01em; }
 p { margin: 0; font: 400 13px/20px var(--font-sans); color: var(--ink-2); white-space: pre-line; }

@@ -94,4 +94,14 @@ assert(small.y >= TOPBAR_BOTTOM + 8, '小窗口也让开顶栏');
 const oldTop = 16; // 改动前：scrim padding 16、dialog 100vh-32 → 贴到窗口顶
 assert(oldTop < TB_LIGHT_BOTTOM, '对照：改动前 dialog top=16 会压在红绿灯上');
 
-console.log('[PASS] 编辑器弹窗缩小 + 避开红绿灯：共用 1280×800 上限，顶部按 --cn-chrome-top 让位，refine 不再整屏，1680×963 实测几何不重叠');
+/* ---------- Windows 1080p @150% → 1280×720，@125% → 1536×864 ---------- */
+const win150 = layout({ w: 1280, h: 720 }, 16);
+assert.deepStrictEqual(win150, { x: 32, y: 64, w: 1216, h: 628 }, '1280×720（150%）：dialog 32,64 1216×628 不贴顶不出界');
+assert(win150.y >= 16 + 40 + 8, '1280×720：dialog 顶边在 Windows 画布顶栏 + 8px 缝之下（64 ≥ 64）');
+assert(win150.y + win150.h === 720 - 28, '1280×720：底边保留 28px 安全留白');
+const win125 = layout({ w: 1536, h: 864 }, 16);
+assert.deepStrictEqual(win125, { x: 128, y: 64, w: 1280, h: 772 }, '1536×864（125%）：dialog 128,64 1280×772 走 1280×800 上限');
+assert(win125.y >= 16 + 40 + 8, '1536×864：dialog 顶边仍在 Windows 画布顶栏下方（64）');
+assert(win125.x >= 32 && win125.y + win125.h <= 864 - 28, '1536×864：左右 128 / 底 28 留白，不裁切');
+
+console.log('[PASS] 编辑器弹窗缩小 + 避开红绿灯：共用 1280×800 上限，顶部按 --cn-chrome-top 让位，refine 不再整屏，1680×963 实测几何不重叠；Windows 1280×720 / 1536×864 也全部通过');

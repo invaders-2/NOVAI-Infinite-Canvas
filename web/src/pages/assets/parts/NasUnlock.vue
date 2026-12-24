@@ -47,7 +47,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey, true));
 </template>
 
 <style scoped>
-.nu-scrim { position: fixed; inset: 0; z-index: 2330; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.nu-scrim { position: fixed; inset: 0; z-index: 2330; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; transform: translateZ(0); will-change: transform; isolation: isolate; }
 .nu-panel { width: 440px; max-width: 100%; display: flex; flex-direction: column; border-radius: 18px; background: var(--glass-strong); backdrop-filter: var(--material-thick); -webkit-backdrop-filter: var(--material-thick); box-shadow: var(--shadow-dialog); color: var(--ink); overflow: hidden; }
 .nu-head { display: flex; align-items: flex-start; gap: 10px; padding: 20px 18px 10px 22px; }
 .nu-head .tt { flex: 1; min-width: 0; }

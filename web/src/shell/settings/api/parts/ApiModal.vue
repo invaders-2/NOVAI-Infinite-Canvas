@@ -21,7 +21,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
 </template>
 
 <style scoped>
-.am-scrim { position: fixed; inset: 0; z-index: 2400; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.am-scrim { position: fixed; inset: 0; z-index: 2400; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; transform: translateZ(0); will-change: transform; isolation: isolate; }
 .am-card { max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); display: flex; flex-direction: column; border-radius: 20px; background: var(--solid); box-shadow: var(--shadow-dialog); overflow: hidden; color: var(--ink); font-family: var(--font-sans); }
 .am-enter-active { transition: opacity 220ms var(--ease-out); }
 .am-enter-active .am-card { transition: transform 320ms var(--ease-sheet), opacity 320ms var(--ease-sheet); }

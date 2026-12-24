@@ -25,7 +25,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
 </template>
 
 <style>
-.wflb { position: fixed; inset: 0; z-index: 2550; display: flex; align-items: center; justify-content: center; padding: 48px; background: rgba(10,10,10,.82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); cursor: zoom-out; }
+.wflb { position: fixed; inset: 0; z-index: 2550; display: flex; align-items: center; justify-content: center; padding: 48px; background: rgba(10,10,10,.82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); transform: translateZ(0); will-change: transform; isolation: isolate; cursor: zoom-out; }
 .wflb img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 12px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.6); cursor: default; }
 .wflb-x { position: absolute; top: 18px; right: 18px; width: 32px; height: 32px; border: 0; border-radius: 999px; background: rgba(255,255,255,.12); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .wflb-x:hover { background: rgba(255,255,255,.2); }

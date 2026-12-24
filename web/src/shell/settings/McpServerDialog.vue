@@ -217,7 +217,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
 </template>
 
 <style scoped>
-.msd-scrim { position: fixed; inset: 0; z-index: 2400; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); font-family: var(--font-sans); color: var(--ink); }
+.msd-scrim { position: fixed; inset: 0; z-index: 2400; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); font-family: var(--font-sans); color: var(--ink); transform: translateZ(0); will-change: transform; isolation: isolate; }
 .msd { width: min(560px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; padding: 22px 22px 16px; border-radius: 20px; background: var(--solid); box-shadow: var(--shadow-dialog); display: flex; flex-direction: column; gap: 14px; animation: nv-dialog-in var(--duration-slow) var(--ease-sheet) both; }
 .msd-head { display: flex; align-items: flex-start; gap: 10px; }
 .msd-head > div { flex: 1; min-width: 0; }

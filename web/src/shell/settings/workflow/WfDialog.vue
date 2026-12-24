@@ -58,7 +58,7 @@ function ok() {
 </template>
 
 <style>
-.wfd-scrim { position: fixed; inset: 0; z-index: 2500; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); }
+.wfd-scrim { position: fixed; inset: 0; z-index: 2500; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); transform: translateZ(0); will-change: transform; isolation: isolate; }
 .wfd { width: 100%; max-width: 400px; padding: 22px 22px 18px; border-radius: 20px; background: var(--solid); box-shadow: var(--shadow-dialog); display: flex; flex-direction: column; gap: 6px; font-family: var(--font-sans); color: var(--ink); }
 .wfd-t { margin: 0; font: 500 15px/22px var(--font-sans); letter-spacing: -.01em; }
 .wfd-d { margin: 0; font: 400 12.5px/19px var(--font-sans); color: var(--ink-2); word-break: break-all; }

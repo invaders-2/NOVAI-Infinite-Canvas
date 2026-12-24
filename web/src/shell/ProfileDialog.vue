@@ -353,7 +353,7 @@ onBeforeUnmount(() => {
 <style scoped>
 /* 弹窗层级介于用户菜单（1500）和设置弹窗（2200）之间：设置弹窗永远能盖住它。
    「我的」页正常走这个默认值；设置里的「用户」面板从设置内部打开，用 layer 属性显式抬高。 */
-.pd-scrim { position: fixed; inset: 0; z-index: 1700; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 16px; color: var(--ink); font-family: var(--font-sans); }
+.pd-scrim { position: fixed; inset: 0; z-index: 1700; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 16px; color: var(--ink); font-family: var(--font-sans); transform: translateZ(0); will-change: transform; isolation: isolate; }
 .pd { width: 440px; max-width: 100%; max-height: calc(100vh - 32px); display: flex; flex-direction: column; border: 0; border-radius: 20px; background: var(--solid); color: var(--ink); box-shadow: var(--shadow-dialog); overflow: hidden; animation: pd-in .2s var(--ease-out); }
 @keyframes pd-in { from { opacity: 0; transform: translateY(6px) scale(.99); } }
 .pd-hd { display: flex; align-items: center; gap: 10px; padding: 20px 16px 10px 22px; }

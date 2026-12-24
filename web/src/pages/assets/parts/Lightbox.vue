@@ -75,7 +75,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey, true));
 
 <style scoped>
 /* 预览遮罩固定为暗底（看图专用，深浅色一致），上面的控件用白字 */
-.am-lb { position: fixed; inset: 0; z-index: 2350; background: rgba(10,10,10,.82); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); display: flex; align-items: center; justify-content: center; }
+.am-lb { position: fixed; inset: 0; z-index: 2350; background: rgba(10,10,10,.82); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); display: flex; align-items: center; justify-content: center; transform: translateZ(0); will-change: transform; isolation: isolate; }
 .stage { position: absolute; inset: 64px 48px 84px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .media { max-width: 100%; max-height: 100%; border-radius: 6px; box-shadow: 0 40px 100px -30px rgba(0,0,0,.8); user-select: none; }
 .img { transition: transform .12s ease-out; cursor: zoom-in; touch-action: none; }

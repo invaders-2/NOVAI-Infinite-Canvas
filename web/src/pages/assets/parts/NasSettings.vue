@@ -189,7 +189,7 @@ function testForm() { void testSource('form'); }
 </template>
 
 <style scoped>
-.ns-scrim { position: fixed; inset: 0; z-index: 2320; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.ns-scrim { position: fixed; inset: 0; z-index: 2320; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; transform: translateZ(0); will-change: transform; isolation: isolate; }
 .ns-panel { width: 780px; max-width: 100%; max-height: calc(100vh - 48px); display: flex; flex-direction: column; border-radius: 20px; background: var(--glass-strong); backdrop-filter: var(--material-thick); -webkit-backdrop-filter: var(--material-thick); box-shadow: var(--shadow-dialog); overflow: hidden; color: var(--ink); }
 .ns-head { display: flex; align-items: flex-start; gap: 10px; padding: 22px 20px 12px 24px; }
 .ns-head .tt { flex: 1; min-width: 0; }

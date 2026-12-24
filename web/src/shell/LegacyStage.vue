@@ -201,6 +201,8 @@ onBeforeUnmount(() => {
     :global(html[data-theme="dark"]) .ls-canvas-loader .is-static-white,
     :global([data-theme="dark"]) .ls-canvas-loader .is-static-white { display: block; }
     .ls-canvas-loader, .ls-frame.is-canvas-reveal { transition: none; }
+    .ls-frame { transition: none; }
+    .ls-skel { animation: none; }
 }
 @keyframes fade-in { from { opacity: 0; } }
 </style>

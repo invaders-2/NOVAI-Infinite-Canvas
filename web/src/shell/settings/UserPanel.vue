@@ -638,6 +638,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown, true));
     display: flex; align-items: center; justify-content: center; padding: 40px 24px;
     background: var(--scrim);
     backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin);
+    transform: translateZ(0); will-change: transform; isolation: isolate;
     -webkit-app-region: no-drag;
 }
 .up-panel {

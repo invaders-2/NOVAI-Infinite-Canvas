@@ -170,7 +170,7 @@ async function deleteFiles() {
 </template>
 
 <style scoped>
-.am-pscrim { position: fixed; inset: 0; z-index: 2300; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; }
+.am-pscrim { position: fixed; inset: 0; z-index: 2300; background: var(--scrim); backdrop-filter: var(--material-thin); -webkit-backdrop-filter: var(--material-thin); display: flex; align-items: center; justify-content: center; padding: 24px; transform: translateZ(0); will-change: transform; isolation: isolate; }
 .am-pm { width: 600px; max-width: 100%; max-height: calc(100vh - 48px); display: flex; flex-direction: column; background: var(--solid); border-radius: 20px; box-shadow: var(--shadow-dialog); overflow: hidden; color: var(--ink); transition: width 240ms var(--ease-out); }
 .am-pm.wide { width: 640px; }
 .mh { display: flex; align-items: flex-start; gap: 10px; padding: 22px 20px 12px 24px; }
