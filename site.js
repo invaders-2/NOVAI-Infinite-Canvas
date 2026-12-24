@@ -256,7 +256,7 @@ function renderDownloads(catalog) {
     } else row.replaceChildren(link,info);
   }
   const count = all('[data-package] a').length;
-  releaseStatus.textContent = count ? '正式版 v2.0.38 · 官方节点高速直连下载。' : '暂时无法获取安装包，请查看「安装指南」。';
+  releaseStatus.textContent = count ? '正式版 v2.0.39 · 官方节点高速直连下载。' : '暂时无法获取安装包，请查看「安装指南」。';
 }
 async function refreshDownloads() {
   const controller = new AbortController();
