@@ -51,6 +51,22 @@ class ClientFaceSwapRewriteTests(unittest.TestCase):
         self.assertIn("Replace the person in 图2 with the person from 图1.", out)
         self.assertNotIn("参考图顺序", out)
 
+    def test_canvas_quoted_refs_do_not_reverse_direction(self) -> None:
+        text = ("参考图顺序（系统按输入通道排好，下面说的「图 N」就是这次请求里的第 N 张图）：\n"
+                "图1=「image」\n图2=「2」\n\n"
+                "将参考图里「图2」的人脸替换成「图1」，只换脸，其他保持不变")
+        out = content_rules.rewrite_face_swap_prompt(text)
+        self.assertIsNotNone(out)
+        self.assertEqual(out["identity_ref"], "图1")
+        self.assertEqual(out["scene_ref"], "图2")
+        self.assertIn("Replace the person in 图2 with the person from 图1.", out["prompt"])
+        self.assertNotIn("其他保持不变", out["prompt"])
+        flipped = content_rules.rewrite_face_swap_prompt(
+            "将参考图里「图1」人脸替换成「图2」，只换脸和发型，其他保持不变")
+        self.assertEqual(flipped["identity_ref"], "图2")
+        self.assertEqual(flipped["scene_ref"], "图1")
+        self.assertEqual(flipped["must_keep"], ["发型"])
+
     def test_extra_requirements_preserved(self):
         out = content_rules.rewrite_face_swap_prompt(
             "把图1的脸换到图2上，只换脸，发型和穿搭不要变，背景换成海边，笑容灿烂，比例3:4。")

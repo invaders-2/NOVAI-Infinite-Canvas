@@ -486,6 +486,10 @@ def _face_swap_roles(text: str, refs: List[Dict[str, Any]]
     先看不到「换成 / 放到 / 当脸 / 当身体 / with image 1 / in image 2」这类
     所指，再退回到用户先说到的第一张为身份、第二张为场景。拿不准就不改写。
     """
+    # 画布 resolveMentions 会把 @ 引用当正文解析成「图1」/「图2」（带中文引号）。
+    # 不抹掉这些引号，「人脸替换成「图1」」匹配不到，就会退回到
+    # 「先说的图是身份」默认，方向正好反了（用户实测在 2.0.40 画布上）。
+    text = re.sub(r'''[「」『』“”‘’"\'()（）\[\]【】]''', '', text)
     if len(refs) != 2:
         return None
     identity_keys = set()
@@ -571,6 +575,9 @@ def _extract_must_keep(text: str) -> List[str]:
     return out
 
 
+_GENERIC_KEEP_EXTRA_RE = re.compile(r"^(?:其他|其它|其余|别的|剩余|剩下).{0,6}(?:不变|保持原样|不用变|无需变|别变).*$")
+
+
 def _extract_extra_requirements(text: str, refs: List[Dict[str, Any]]) -> List[str]:
     """保留「只替换用词」之外用户真正写下的其他要求（场景、表情、比例等）。"""
     extras: List[str] = []
@@ -585,6 +592,8 @@ def _extract_extra_requirements(text: str, refs: List[Dict[str, Any]]) -> List[s
         if _KEEP_SIGNAL_RE.search(c) and _KEEP_ATTR_RE.search(c):
             continue
         if c in ("只换脸", "只改脸", "只替换脸", "只修改脸"):
+            continue
+        if _GENERIC_KEEP_EXTRA_RE.match(c):
             continue
         extras.append(c)
     return extras
