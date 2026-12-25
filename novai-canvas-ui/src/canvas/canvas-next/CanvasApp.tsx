@@ -19,7 +19,11 @@ import { Editors } from "./ui/Editors";
 import { grabVideoFrame } from "./ui/editors/registry";
 import { SelectionUI } from "./ui/GenPanel";
 import { OverlayHost } from "./ui/overlay";
+import { promptPortraitAckModal } from "./ui/PortraitAckModal";
+import { registerPortraitAckPrompter } from "./portraitAck";
 import { dispatchShortcut } from "./ui/shortcuts";
+
+registerPortraitAckPrompter(promptPortraitAckModal);
 import { applyTheme, watchSystemTheme } from "./ui/theme";
 import { isTyping, Viewport } from "./ui/Viewport";
 import "./ui/canvas-next.css";

@@ -31530,6 +31530,106 @@ def http_error_detail(exc):
     readable = _HTTP_ERROR_READABLE.get(name)
     return f"{name}（{readable}）" if readable else name
 
+PORTRAIT_ACK_VERSION = "v1.0"
+
+
+def _portrait_ack_file() -> str:
+    return os.path.join(DATA_DIR, "portrait_ack.json")
+
+
+def _portrait_ack_scope_key() -> str:
+    try:
+        info = cloud_account.load() if hasattr(cloud_account, "load") else {}
+        if isinstance(info, dict):
+            uid = str(info.get("user_id") or info.get("id") or "").strip()
+            email = str(info.get("email") or "").strip().lower()
+            if uid:
+                return f"cloud:{uid}"
+            if email:
+                return f"cloud:{email}"
+    except Exception:
+        pass
+    return "local"
+
+
+def _load_portrait_ack_store() -> Dict[str, Any]:
+    path = _portrait_ack_file()
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_portrait_ack_store(data: Dict[str, Any]) -> None:
+    path = _portrait_ack_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _portrait_ack_status(scope: str = "") -> Dict[str, Any]:
+    key = scope or _portrait_ack_scope_key()
+    store = _load_portrait_ack_store()
+    entry = store.get(key) if isinstance(store.get(key), dict) else {}
+    accepted = bool(entry.get("accepted")) and str(entry.get("version") or "") == PORTRAIT_ACK_VERSION
+    return {
+        "accepted": accepted,
+        "version": PORTRAIT_ACK_VERSION,
+        "accepted_at": str(entry.get("accepted_at") or "") if accepted else "",
+        "scope": key,
+    }
+
+
+class PortraitAckPayload(BaseModel):
+    version: str = PORTRAIT_ACK_VERSION
+    accepted: bool = True
+
+
+class PortraitCheckPayload(BaseModel):
+    kind: str = "image"
+    prompt: str = ""
+    model: str = ""
+
+
+@app.get("/api/content-rules/portrait-ack")
+async def get_portrait_ack():
+    """查询当前账号/本机是否已签署人物形象替换使用协议（签过一次后续不再弹窗）。"""
+    return _portrait_ack_status()
+
+
+@app.post("/api/content-rules/portrait-ack")
+async def save_portrait_ack(payload: PortraitAckPayload):
+    """记录用户一次性签署《Shotpad 人物形象与角色一致性使用协议》。"""
+    if not payload.accepted:
+        raise HTTPException(status_code=400, detail="请先勾选同意使用协议")
+    version = str(payload.version or PORTRAIT_ACK_VERSION).strip() or PORTRAIT_ACK_VERSION
+    if version != PORTRAIT_ACK_VERSION:
+        raise HTTPException(status_code=400, detail=f"协议版本已更新，请签署 {PORTRAIT_ACK_VERSION}")
+    key = _portrait_ack_scope_key()
+    now_iso = datetime.datetime.now().isoformat(timespec="seconds")
+    store = _load_portrait_ack_store()
+    store[key] = {"accepted": True, "version": version, "accepted_at": now_iso}
+    _save_portrait_ack_store(store)
+    return {"ok": True, "accepted": True, "version": version, "accepted_at": now_iso, "scope": key}
+
+
+@app.post("/api/content-rules/portrait-check")
+async def check_portrait_ack(payload: PortraitCheckPayload):
+    """生成前轻量预检：未签署且命中可改写的人物形象替换时返回 need_ack=true；
+    已签署、普通生图或硬拦截场景（明星/合脸等）均返回 need_ack=false。"""
+    status = _portrait_ack_status()
+    if status["accepted"] or str(payload.kind or "").strip().lower() != "image":
+        return {"need_ack": False, **status}
+    rewritten = _content_rules.rewrite_face_swap_prompt(payload.prompt)
+    return {"need_ack": rewritten is not None, **status}
+
+
 def _content_rules_guard(kind, model, body, prompt) -> str:
     """Creem 二次审核（2026-12-23）：自带 Key 直连上游的图片 / 视频提交前，也跑和网关同一套内容规则。
     可归一化的换脸话术先改写成角色一致性提示词；其余换脸 / 音频驱动人物说话 → 400，不提交、不扣费。

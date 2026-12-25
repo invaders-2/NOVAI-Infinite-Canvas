@@ -14,6 +14,7 @@ import { fitMediaBox, isAdaptiveRatio, ratioOf, refitNodeBox } from "./mediaFit"
 import { batchSourceSize, sourceBoxInDoc, sourceSizeForTier, wantedRatio } from "./originalRatio";
 import { applyElements, elementInputs, referenceInputs } from "./elements";
 import { cloudGenerationBlockReason, getCloudAccount, notifyParentCloudUpdated, refreshCloudAccount } from "./cloudState";
+import { ensurePortraitAckBeforeRun } from "./portraitAck";
 import { nodeError } from "./errorText";
 import { excludeSelfRefsFlag, filterSelfRefs } from "./agent/selfRefs";
 import { autoSelfUrl, materialUrlOf, mentionedIds, plainPrompt, remapMention, replaceSourceInput, resolveMentions, selfSourceOf, sourceIdOf, sourceInputsOf, unmentionedInputs, type SentRef } from "./mentions";
@@ -352,6 +353,11 @@ export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}
       ? `已连接的 ${allIns.length} 个输入都没在提示词里 @ 引用，这次不会发送。点面板里的「全部引用」，或把提示词里的 @ 删掉`
       : "先写一句提示词，或者连一个上游节点");
     return false;
+  }
+  // 首次触发人物形象替换时先弹一次使用协议（签署一次后永久免弹；放新建结果节点前，取消不留空节点）
+  if (node.kind === "image" && !opts.chain && store.backend.kind === "bridge") {
+    const previewReq = requestForNode(store, node, undefined, { excludeSelfRefs, ...(opts.referenceImages?.length ? { referenceImages: opts.referenceImages } : {}) });
+    if (previewReq && !(await ensurePortraitAckBeforeRun(previewReq.resolvedPrompt))) return false;
   }
   // 自动种子的候选版本快照：必须在下面「切到已有结果节点 / 新建结果节点」之前取
   const seedVersions = seedVersionsOf(store, id);
