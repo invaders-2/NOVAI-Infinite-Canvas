@@ -37,6 +37,10 @@ export function closePop() {
   setTimeout(() => { if (pop && pop.key === k) { pop = null; syncOverlayBlur(); emit(); } }, combo ? 200 : 130);
 }
 export const popOpen = () => !!pop && !pop.closing;
+export const isPopOn = (el: Element | null | undefined) => !!el && !!pop && !pop.closing && pop.anchor === el;
+export function usePopAnchor(): Element | null {
+  return useSyncExternalStore(sub, () => (pop && !pop.closing && pop.anchor instanceof Element ? pop.anchor : null));
+}
 export function openModal(render: (close: () => void) => ReactNode, cls?: string) { modalSt = { key: ++seq, render, cls }; syncOverlayBlur(); emit(); }
 export function closeModal() {
   if (!modalSt || modalSt.closing) return; const k = modalSt.key; modalSt = { ...modalSt, closing: true }; emit();

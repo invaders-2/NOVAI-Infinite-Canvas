@@ -4,7 +4,7 @@
 /* ---------- 面板壳 ---------- */
 /* #modal 前缀：canvas-next.css 末尾用 .cn-root #modal .modal 把玻璃底压在通用弹层上，这里要盖回来 */
 .cn-root #modal .modal.chlib{position:relative;width:min(1728px,100%);height:min(869px,calc(100vh - 32px));max-height:calc(100vh - 32px);padding:0;overflow:hidden;border-radius:20px;background:color-mix(in srgb,var(--panel) 99%,transparent);-webkit-backdrop-filter:blur(24px) saturate(150%);backdrop-filter:blur(24px) saturate(150%);box-shadow:0 30px 90px rgba(0,0,0,.5)}
-.cn-root .chlib-panel,.cn-root .chgen,.cn-root #pop.chfilter-pop{--ch-fs-1:22px;--ch-fs-2:15px;--ch-fs-3:13.5px;--ch-fs-4:12.5px;--ch-lh-1:1.2;--ch-lh-2:1.5}
+.cn-root .chlib-panel,.cn-root .chgen,.cn-root #pop.chfilter-pop,.cn-root #pop.chgen-attr-pop,.cn-root #pop.chgen-vendor-pop,.cn-root #pop.chgen-model-pop{--ch-fs-1:22px;--ch-fs-2:15px;--ch-fs-3:13.5px;--ch-fs-4:12.5px;--ch-lh-1:1.2;--ch-lh-2:1.5}
 .cn-root .chlib-panel{position:relative;display:flex;flex-direction:column;height:100%;min-height:0}
 .cn-root .chlib-head{display:flex;align-items:baseline;gap:10px;flex:none;padding:16px 16px 8px 20px}
 .cn-root .chlib-head b{font-size:var(--ch-fs-1);font-weight:700;line-height:var(--ch-lh-1);letter-spacing:-.6px;padding-left:2px;color:var(--fg)}
@@ -149,14 +149,15 @@
 .cn-root .chgen-f.wide{grid-column:1/-1}
 .cn-root .chgen-f .rg-input{padding:6px 8px;font-size:var(--ch-fs-3);font-weight:500}
 .cn-root .chgen-hint{font-size:var(--ch-fs-4);font-weight:400;line-height:var(--ch-lh-2);color:var(--bad)}
-.cn-root .chgen-f select.rg-input{appearance:none;-webkit-appearance:none;background-image:var(--select-caret);background-repeat:no-repeat;background-position:calc(100% - 8px) 50%;background-size:10px;padding-right:24px;cursor:pointer}
-/* 模型选择：外观跟 .rg-input 一致，后缀标出「支持参考图」 */
-.cn-root .chgen-model{display:flex;align-items:center;gap:8px;width:100%;text-align:left;cursor:pointer;padding:6px 8px;font-size:var(--ch-fs-3);font-weight:500;line-height:var(--ch-lh-2)}
-.cn-root .chgen-model .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg)}
+/* 属性 / 模型选择触发按钮：外观跟 .rg-input 一致，统一走软件自研 #pop.combo-pop 动效弹层，不再用系统原生 <select> */
+.cn-root .chgen-select,.cn-root .chgen-model{display:flex;align-items:center;gap:8px;width:100%;text-align:left;cursor:pointer;padding:6px 8px;font-size:var(--ch-fs-3);font-weight:500;line-height:var(--ch-lh-2);color:var(--fg);transition:background-color var(--d-feedback) var(--e-std)}
+.cn-root .chgen-select .nm,.cn-root .chgen-model .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg)}
 .cn-root .chgen-model .cap{flex:none;font-size:var(--ch-fs-4);font-weight:400;color:var(--fg2);background:color-mix(in srgb,var(--fg) 8%,transparent);padding:1px 6px;border-radius:6px;white-space:nowrap}
 .cn-root .chgen-model .cap.off{color:var(--fg3)}
-.cn-root .chgen-model svg.i{flex:none;color:var(--fg3)}
-.cn-root .chgen-model:disabled{cursor:default;opacity:.6}
+.cn-root .chgen-select svg.i,.cn-root .chgen-model svg.i{flex:none;color:var(--fg3);transition:transform var(--d-quick) var(--e-std),color var(--d-feedback) var(--e-std)}
+.cn-root .chgen-select:hover:not(:disabled),.cn-root .chgen-select[aria-expanded="true"],.cn-root .chgen-model:hover:not(:disabled),.cn-root .chgen-model[aria-expanded="true"]{background:var(--hover)}
+.cn-root .chgen-select[aria-expanded="true"] svg.i,.cn-root .chgen-model[aria-expanded="true"] svg.i{transform:rotate(180deg);color:var(--fg2)}
+.cn-root .chgen-select:disabled,.cn-root .chgen-model:disabled{cursor:default;opacity:.6}
 .cn-root #pop.chfilter-pop{z-index:80;min-width:168px;padding:6px;border-radius:12px;background:var(--panel);-webkit-backdrop-filter:none;backdrop-filter:none;box-shadow:0 16px 40px #00000066}
 .cn-root #pop.chfilter-pop .mh{padding:8px 10px 4px;font-size:var(--ch-fs-4);font-weight:400;line-height:var(--ch-lh-2);color:var(--fg3)}
 .cn-root .mi.chk{min-height:44px;padding:0 10px;border-radius:8px;gap:10px;font-size:var(--ch-fs-3);font-weight:500}
@@ -164,8 +165,13 @@
 .cn-root .mi.chk .chk-box.on{background:var(--fg);border-color:var(--fg)}
 .cn-root .mi.chk .chk-box svg{width:12px;height:12px}
 .cn-root .mi.chk .chk-name{font-size:var(--ch-fs-3);font-weight:500}
-.cn-root #pop.chgen-model-pop{z-index:80;min-width:340px}
-.cn-root #pop.chgen-vendor-pop{z-index:80;min-width:240px}
+.cn-root #pop.chgen-attr-pop,.cn-root #pop.chgen-vendor-pop,.cn-root #pop.chgen-model-pop{z-index:80;color:var(--fg)}
+.cn-root #pop.chgen-attr-pop{min-width:168px}
+.cn-root #pop.chgen-model-pop{min-width:340px}
+.cn-root #pop.chgen-vendor-pop{min-width:240px}
+.cn-root #pop.chgen-attr-pop .mh,.cn-root #pop.chgen-vendor-pop .mh,.cn-root #pop.chgen-model-pop .mh{font-size:var(--ch-fs-4);color:var(--fg2)}
+.cn-root #pop.chgen-attr-pop .combo .mi,.cn-root #pop.chgen-vendor-pop .combo .mi,.cn-root #pop.chgen-model-pop .combo .mi{font-size:var(--ch-fs-3);color:var(--fg)}
+@media (prefers-reduced-motion:reduce){.cn-root .chgen-select svg.i,.cn-root .chgen-model svg.i{transition:none}}
 /* 参考图：三个 54×72 的位子，空的显示加号；没有描边 */
 .cn-root .chgen-refs{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .cn-root .chgen-ref{position:relative;width:54px;height:72px;border-radius:8px;overflow:hidden;background:var(--sunken);flex:none}

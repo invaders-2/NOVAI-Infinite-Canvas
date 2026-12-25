@@ -15,9 +15,10 @@ import { useStore } from "../store";
 import type { Ctl } from "./ctx";
 import { CHARACTER_OPTIONS } from "./characterOptions";
 import { VendorLogo } from "./VendorLogo";
+import { ComboMenu } from "./combo";
 import { Icon } from "./Icon";
 import { ImageViewer, type ViewItem } from "./ImageViewer";
-import { openPop } from "./overlay";
+import { closePop, isPopOn, openPop, popOpen, usePopAnchor } from "./overlay";
 import { PreviewImg, ThumbImg } from "./thumb";
 import { resolveMediaUrl, useAssetUrl } from "./useAsset";
 import { whitenBackground } from "./whiteBg";
@@ -378,7 +379,9 @@ export function GenerateCharacter({ ctl, defaultEra, jobId, onClose, onSaved }: 
   const [view, setView] = useState<{ items: ViewItem[]; start: number } | null>(null);
   const [refs, setRefs] = useState<string[]>(() => openedJob ? [...openedJob.spec.refs] : []);
   const [uploading, setUploading] = useState(false);
+  const popAnchor = usePopAnchor();
   const nameRef = useRef<HTMLInputElement>(null); const fileRef = useRef<HTMLInputElement>(null);
+  useEffect(() => () => { if (popOpen()) closePop(); }, []);
   // 模型清单可能在面板打开后才加载完，订阅一下，避免一直显示「没有可用模型」
   const models = useStore(ctl.store, (s) => s.models).filter((m) => m.kind === "image");
   const remembered = ctl.store.defaultModel("image")?.id || "";
@@ -452,18 +455,53 @@ export function GenerateCharacter({ ctl, defaultEra, jobId, onClose, onSaved }: 
     if (msg) setErr(msg);
   };
 
+  const pickAttr = (k: ElementAttrKey, label: string, values: string[], anchor: HTMLButtonElement) => {
+    if (busy) return;
+    if (isPopOn(anchor)) { closePop(); return; }
+    const current = form.attrs[k] || "";
+    const opts = k === "era"
+      ? values.map((v) => ({ value: v, label: v }))
+      : [{ value: "", label: "不指定" }, ...values.map((v) => ({ value: v, label: v }))];
+    const minW = Math.max(158, Math.round(anchor.getBoundingClientRect().width) - 10);
+    openPop(anchor, (done) => <ComboMenu
+      autoFocus
+      empty={null}
+      header={<div className="mh">{label}</div>}
+      itemAttrs={(it) => ({ "data-ch-attr-option": it.value, "data-value": it.value })}
+      itemClassName={(it) => "mi combo-item" + (it.value === current ? " on" : "")}
+      items={opts}
+      label={(it) => it.label}
+      onPick={(it) => { done(); setAttr(k, it.value); }}
+      renderItem={(it) => <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{it.label}</span>}
+      style={{ minWidth: minW }}
+    />, "down", "left", "chgen-attr-pop combo-pop");
+  };
+
   const pickVendor = (anchor: HTMLButtonElement) => {
     if (busy || !models.length) return;
-    openPop(anchor, (done) => <>
-      <div className="mh">供应商</div>
-      <button type="button" className={"mi" + (vendor ? "" : " on")} data-ch-vendor-option="" onClick={() => { done(); setVendorSel(""); }}>全部<span className="k">{models.length} 个模型</span></button>
-      {vendors.map(([v, n]) => <button type="button" key={v} className={"mi" + (vendor === v ? " on" : "")} data-ch-vendor-option={v} onClick={() => { done(); setVendorSel(v); }}><VendorLogo name={v} size={16} />{v}<span className="k">{n} 个模型</span></button>)}
-    </>, "down", "left", "chgen-vendor-pop");
+    if (isPopOn(anchor)) { closePop(); return; }
+    const items = [{ value: "", label: "全部", count: models.length }, ...vendors.map(([v, n]) => ({ value: v, label: v, count: n }))];
+    openPop(anchor, (done) => <ComboMenu
+      autoFocus
+      empty={null}
+      header={<div className="mh">供应商</div>}
+      itemAttrs={(it) => ({ "data-ch-vendor-option": it.value })}
+      itemClassName={(it) => "mi combo-item" + (it.value === vendor ? " on" : "")}
+      items={items}
+      label={(it) => it.label}
+      onPick={(it) => { done(); setVendorSel(it.value); }}
+      renderItem={(it) => <>
+        {it.value ? <VendorLogo name={it.value} size={16} /> : null}
+        <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{it.label}</span>
+        <span className="k">{it.count} 个模型</span>
+      </>}
+    />, "up", "left", "chgen-vendor-pop combo-pop");
   };
   const pickModel = (anchor: HTMLButtonElement) => {
     if (busy) return;
     if (!models.length) { setErr("还没有可用的图片模型：到 设置 › 模型 里添加一个再试"); return; }
-    openPop(anchor, (done) => <ModelMenu models={vendorModels} currentId={model?.id} onPick={(m) => { done(); setModelId(m.id); ctl.store.rememberModel("image", m.id); setErr(""); }} />, "down", "left", "chgen-model-pop");
+    if (isPopOn(anchor)) { closePop(); return; }
+    openPop(anchor, (done) => <ModelMenu models={vendorModels} currentId={model?.id} onPick={(m) => { done(); setModelId(m.id); ctl.store.rememberModel("image", m.id); setErr(""); }} />, "up", "left", "chgen-model-pop combo-pop");
   };
 
   /** 关闭弹窗但不打断生成：任务在模块级单例里继续跑，完成后照常入库 + toast（只有显式「停止并关闭」才 abort） */
@@ -480,7 +518,7 @@ export function GenerateCharacter({ ctl, defaultEra, jobId, onClose, onSaved }: 
     <div className="chgen" role="dialog" aria-label="AI 生成角色" onPointerDown={(ev) => ev.stopPropagation()}>
       <div className="chgen-hd"><b>{jobView ? `AI 生成角色 · ${jobView.name}` : "AI 生成角色"}</b><span className="chgen-sub">四张纯白底设定图，生成完自动入库</span><span className="sp" /><button className="chdt-ib" aria-label="关闭" onClick={dismiss}><Icon name="x" size="s" /></button></div>
       <div className="chgen-main">
-        <div className="chgen-left">
+        <div className="chgen-left" onScroll={() => { if (popAnchor?.closest(".chgen-left")) closePop(); }}>
         <div className="chgen-f wide"><span>名字（必填，之后用 @名字 引用）</span><input ref={nameRef} className="rg-input" autoFocus data-ch-gen-name aria-invalid={!!nameIssue} value={form.name} maxLength={20} placeholder="例如：墨青" disabled={busy} onChange={(e) => { setForm((f) => ({ ...f, name: e.target.value })); setErr(""); }} onKeyDown={(e) => e.stopPropagation()} />{nameIssue ? <span className="chgen-hint" data-ch-gen-name-hint>{nameIssue}</span> : null}</div>
         <div className="chgen-f wide"><span>参考图（可选，最多 {MAX_USER_REFS} 张）</span>
           <div className={"chgen-refs" + (canRef ? "" : " off")} data-ch-gen-refs>
@@ -497,7 +535,12 @@ export function GenerateCharacter({ ctl, defaultEra, jobId, onClose, onSaved }: 
             <em>生成后把浅灰底刷成 #FFFFFF</em>
           </label>
           <div className="chgen-grid">
-            {CHARACTER_OPTIONS.map(([k, values]) => <label key={k} className="chgen-f"><span>{LABEL[k] || k}</span><select className="rg-input" data-ch-gen-attr={k} value={form.attrs[k] || ""} onChange={(e) => setAttr(k, e.target.value)}>{k === "era" ? null : <option value="">不指定</option>}{values.map((v) => <option key={v} value={v}>{v}</option>)}</select></label>)}
+            {CHARACTER_OPTIONS.map(([k, values]) => {
+              const label = LABEL[k] || k;
+              const cur = form.attrs[k] || "";
+              const open = popAnchor?.getAttribute("data-ch-gen-attr") === k;
+              return <div key={k} className="chgen-f"><span>{label}</span><button type="button" className="rg-input chgen-select" data-ch-gen-attr={k} data-value={cur} aria-label={label} aria-haspopup="listbox" aria-expanded={open} disabled={busy} onClick={(ev) => pickAttr(k, label, values, ev.currentTarget)}><span className="nm">{cur || "不指定"}</span><Icon name="down" size="xs" /></button></div>;
+            })}
           </div>
           {FREE_FIELDS.map(([k, label, ph]) => <label key={k} className="chgen-f wide"><span>{label}</span><input className="rg-input" data-ch-gen-attr={k} value={form.attrs[k] || ""} maxLength={160} placeholder={ph} onChange={(e) => setAttr(k, e.target.value)} onKeyDown={(e) => e.stopPropagation()} /></label>)}
           <label className="chgen-f wide"><span>补充描述（可选，会一起写进提示词和元素描述）</span><textarea className="rg-input" data-ch-gen-extra rows={2} value={form.extra} maxLength={300} placeholder="例如：随身带一块旧怀表，语气疏离" onChange={(e) => setForm((f) => ({ ...f, extra: e.target.value }))} onKeyDown={(e) => e.stopPropagation()} /></label>
@@ -511,11 +554,11 @@ export function GenerateCharacter({ ctl, defaultEra, jobId, onClose, onSaved }: 
       <div className="chgen-ft">
         <div className="chgen-ft-left">
           {models.length ? <>
-            <button type="button" className="rg-input chgen-model chgen-model-vendor" data-ch-gen-vendor aria-haspopup="menu" disabled={busy} title={vendor ? `${vendor} · ${vendorModels.length} 个模型` : `全部供应商 · ${models.length} 个模型`} onClick={(ev) => pickVendor(ev.currentTarget)}>
+            <button type="button" className="rg-input chgen-model chgen-model-vendor" data-ch-gen-vendor aria-haspopup="menu" aria-expanded={!!popAnchor?.hasAttribute("data-ch-gen-vendor")} disabled={busy} title={vendor ? `${vendor} · ${vendorModels.length} 个模型` : `全部供应商 · ${models.length} 个模型`} onClick={(ev) => pickVendor(ev.currentTarget)}>
               <span className="nm">{vendor || "全部供应商"}</span>
               <Icon name="down" size="xs" />
             </button>
-            <button type="button" className="rg-input chgen-model chgen-model-name" data-ch-gen-model aria-haspopup="menu" disabled={busy} title={model ? `${model.name} · ${refOk(model) ? "支持参考图" + (model.maxRefs ? " ×" + model.maxRefs : "") : "不支持参考图"}` : "还没有可用的图片模型"} onClick={(ev) => pickModel(ev.currentTarget)}>
+            <button type="button" className="rg-input chgen-model chgen-model-name" data-ch-gen-model aria-haspopup="menu" aria-expanded={!!popAnchor?.hasAttribute("data-ch-gen-model")} disabled={busy} title={model ? `${model.name} · ${refOk(model) ? "支持参考图" + (model.maxRefs ? " ×" + model.maxRefs : "") : "不支持参考图"}` : "还没有可用的图片模型"} onClick={(ev) => pickModel(ev.currentTarget)}>
               <span className="nm">{model?.name || "还没有可用的图片模型"}</span>
               {model ? <span className="cap">{has4K(model) ? "4K" : bestSize(model)}</span> : null}
               <Icon name="down" size="xs" />
@@ -538,16 +581,26 @@ export function GenerateCharacter({ ctl, defaultEra, jobId, onClose, onSaved }: 
 // 54×72 的参考图：缩略图就够（72 档 → 256），失败留转圈占位而不是空白
 function RefThumb({ src }: { src: string }) { return <ThumbImg src={src} width={72} fallback={<span className="chgen-ref-wait"><i className="chgen-spin" /></span>} />; }
 
-/** 模型下拉：只列当前供应商的模型（供应商是上面另一个下拉） */
+/** 模型下拉：只列当前供应商的模型（供应商是上面另一个下拉），走 ComboMenu 动效弹层 */
 function ModelMenu({ models, currentId, onPick }: { models: ModelSpec[]; currentId?: string; onPick: (m: ModelSpec) => void }) {
-  return <>
-    <div className="mh">模型</div>
-    {models.map((m) => <button type="button" key={m.id} className={"mi" + (m.id === currentId ? " on" : "")} data-ch-model-option={m.id} onClick={() => onPick(m)}>
+  return <ComboMenu
+    autoFocus
+    empty={<span>{models.length ? "没有匹配的模型" : "这个供应商没有图片模型"}</span>}
+    filterText={(m) => `${m.name} ${m.id} ${vendorOf(m)}`}
+    header={<div className="mh">模型</div>}
+    itemAttrs={(m) => ({ "data-ch-model-option": m.id })}
+    itemClassName={(m) => "mi combo-item" + (m.id === currentId ? " on" : "")}
+    items={models}
+    label={(m) => m.name}
+    onPick={onPick}
+    renderItem={(m) => <>
       <span className="ic"><VendorLogo name={vendorOf(m)} model={m.name} size={16} /></span>
-      <span>{m.name}<span className="d">{has4K(m) ? "4K · " : ""}{vendorOf(m)} · {refOk(m) ? "支持参考图" + (m.maxRefs ? " ×" + m.maxRefs : "") : "不支持参考图"}</span></span>
-    </button>)}
-    {models.length ? null : <div className="mh">这个供应商没有图片模型</div>}
-  </>;
+      <span style={{ flex: 1, minWidth: 0 }}>{m.name}<span className="d">{has4K(m) ? "4K · " : ""}{vendorOf(m)} · {refOk(m) ? "支持参考图" + (m.maxRefs ? " ×" + m.maxRefs : "") : "不支持参考图"}</span></span>
+    </>}
+    searchPlaceholder="搜索模型"
+    searchable={models.length > 6}
+    value={(m) => m.id}
+  />;
 }
 
 /** 右栏的四张白底预览卡：待生成 / 进度 / 完成（可点开放大）/ 失败原因 + 重试 */
