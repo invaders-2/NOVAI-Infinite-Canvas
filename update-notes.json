@@ -1,6 +1,28 @@
 {
   "versions": [
     {
+      "version": "2.0.40",
+      "date": "2026-12-25",
+      "changes": [
+        {
+          "type": "feature",
+          "text": "MCP 接入统一为 Shotpad：服务器名 shotpad-canvas、工具名 shotpad_*；旧 novai_* 配置仍兼容，可在 MCP 中心一键迁移。"
+        },
+        {
+          "type": "improve",
+          "text": "自定义 Key 模式也支持「换脸」话术归一化为角色一致性提示词；修复画布「参考图顺序」前缀导致被误拦截的问题。"
+        },
+        {
+          "type": "improve",
+          "text": "AI 生成角色子菜单改用 ComboMenu 动效弹层，适配深浅色主题并修正悬停与选中态叠底。"
+        },
+        {
+          "type": "feature",
+          "text": "服务条款升级至 2026-12-25，补充真人上传素材来源限制与审核记录留存要求。"
+        }
+      ]
+    },
+    {
       "version": "2.0.39",
       "date": "2026-12-24",
       "changes": [

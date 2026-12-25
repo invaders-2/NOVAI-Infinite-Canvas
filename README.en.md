@@ -9,7 +9,7 @@
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent do the work.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.39" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.40" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://novai.site/docs">Docs</a> · <a href="#recent-updates">Changelog</a></p>
 
@@ -240,6 +240,12 @@ The Electron client updates in this order: GitHub Releases (primary) → ModelSc
 ---
 
 ## Recent Updates
+
+### v2.0.40 · December 25, 2026
+
+- **Shotpad MCP naming** — server name `shotpad-canvas`, tools `shotpad_*`; legacy config remains compatible with one-click migration in MCP Center.
+- **Prompt normalization** — custom-key mode now normalizes face-swap wording into character-consistency prompts and handles the canvas reference-order prefix correctly.
+- **AI character menu & terms** — the AI character submenu uses the new ComboMenu transition layer; Terms updated December 25, 2026.
 
 ### v2.0.39 · December 24, 2026
 

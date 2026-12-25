@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片与视频，用节点串联工作流；画布助手一句话就能自己规划并动手。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.39" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.40" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://novai.site/docs">帮助文档</a> · <a href="#最近更新">更新日志</a></p>
 
@@ -320,6 +320,12 @@ python3 tools/bump_version.py 2.0.08 --write  # 真正落盘：VERSION / desktop
 ---
 
 ## 最近更新
+
+### v2.0.40 · 2026-12-25
+
+- **MCP 接入统一 Shotpad**：服务器名改为 `shotpad-canvas`，工具名统一为 `shotpad_*`；旧配置可继续识别，并可在 MCP 中心一键迁移。
+- **换脸话术归一化**：自定义 Key 模式同样支持「换脸」话术归一化为角色一致性提示词；修复画布「参考图顺序」前缀导致的误拦截。
+- **AI 生成角色菜单与条款**：AI 生成角色子菜单改用 ComboMenu 动效弹层；服务条款升级至 2026-12-25，补充真人上传素材来源限制。
 
 ### v2.0.39 · 2026-12-24
 
