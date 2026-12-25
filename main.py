@@ -31391,17 +31391,24 @@ def http_error_detail(exc):
     readable = _HTTP_ERROR_READABLE.get(name)
     return f"{name}（{readable}）" if readable else name
 
-def _content_rules_guard(kind, model, body, prompt) -> None:
+def _content_rules_guard(kind, model, body, prompt) -> str:
     """Creem 二次审核（2026-12-23）：自带 Key 直连上游的图片 / 视频提交前，也跑和网关同一套内容规则。
-    换脸 / 音频驱动人物说话 → 400，不提交、不扣费。"""
-    hit = _content_rules.check_generation(kind, "", str(model or ""), body or {}, str(prompt or ""))
+    可归一化的换脸话术先改写成角色一致性提示词；其余换脸 / 音频驱动人物说话 → 400，不提交、不扣费。
+    返回最终应提交给上游的提示词。"""
+    text = str(prompt or "")
+    rewritten = _content_rules.rewrite_face_swap_request(kind, "", body or {}, text)
+    if rewritten is not None:
+        text = str(rewritten.get("prompt") or text)
+        _content_rules.record_rewrite(0, str(rewritten.get("rule") or ""))
+    hit = _content_rules.check_generation(kind, "", str(model or ""), body or {}, text)
     if hit:
         _content_rules.record_hit(0, hit[2])
         raise HTTPException(status_code=400, detail=hit[1])
+    return text
 
 
 async def build_online_image_result(payload: OnlineImageRequest, disconnect_check=None, on_stage=None):
-    _content_rules_guard("image", payload.model, payload.dict(), payload.prompt)
+    payload.prompt = _content_rules_guard("image", payload.model, payload.dict(), payload.prompt)
     provider = get_api_provider(payload.provider_id)
     model = preferred_image_model(provider, payload.model)
     refs = [ref.dict() for ref in payload.reference_images if ref.url]
@@ -35829,7 +35836,7 @@ async def generate_pixverse_lipsync(payload: CanvasVideoRequest, provider):
 
 
 async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
-    _content_rules_guard("video", payload.model, payload.dict(), payload.prompt)
+    payload.prompt = _content_rules_guard("video", payload.model, payload.dict(), payload.prompt)
     provider = get_api_provider(payload.provider_id)
     # 判类上下文：真正提交给上游的参考图顺序元数据（参数错误的「第 N 张」靠它点名），
     # 只在「提交 + 轮询」这段有值，退出必须 reset，否则错误上下文会污染同进程的其它请求。
@@ -41436,7 +41443,7 @@ async def poll_angle_cloud(req: CloudPollRequest):
 
 @app.post("/api/angle/generate")
 async def generate_angle_cloud(req: CloudGenRequest):
-    _content_rules_guard("image", req.model, req.dict(), str(req.prompt or ""))
+    req.prompt = _content_rules_guard("image", req.model, req.dict(), str(req.prompt or ""))
     api_root = modelscope_image_api_root()
     clean_token = modelscope_api_key(req.api_key)
     if not clean_token:
@@ -41620,7 +41627,7 @@ async def generate_cloud(req: CloudGenRequest):
 
 @app.post("/api/ms/generate")
 async def ms_generate(req: MsGenerateRequest):
-    _content_rules_guard("image", req.model, req.dict(), str(req.prompt or ""))
+    req.prompt = _content_rules_guard("image", req.model, req.dict(), str(req.prompt or ""))
     member_provider("modelscope")   # 普通成员不允许绕过 APIMart 走 ModelScope
     api_root = modelscope_image_api_root()
     clean_token = modelscope_api_key(req.api_key)
@@ -45125,7 +45132,7 @@ async def generate_apimart_midjourney_provider_image(prompt, size, reference_ima
 
 @app.post("/api/midjourney/submit")
 async def submit_midjourney(payload: MidjourneySubmitRequest):
-    _content_rules_guard("image", "midjourney", payload.dict(), str(payload.prompt or ""))
+    payload.prompt = _content_rules_guard("image", "midjourney", payload.dict(), str(payload.prompt or ""))
     provider = apimart_midjourney_provider(payload.provider_id)
     speed = str(payload.speed or "relax").strip().lower()
     if speed not in MIDJOURNEY_SPEEDS:

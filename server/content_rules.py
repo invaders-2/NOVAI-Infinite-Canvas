@@ -3,7 +3,8 @@
 """Creem 二次审核（2026-12-23）：客户端自带 Key 直连上游的内容规则（与网关同源）。
 
 只判断「这一笔请求的用法」，不改模型状态（模型不拉黑、不下架）。
-- 换脸：图片 / 视频 / Midjourney 的提示词命中 → 400 face_swap_disabled。
+- 换脸：能落到「身份保持的角色一致性生成」的，先用 rewrite_face_swap_request()
+  改写成规范提示词（2026-12-25）；其余命中仍 400 face_swap_disabled。
 - 音频驱动人物说话：视频请求的字段 / 模型 / 「有人物来源 + 外部音频」→ 400
   talking_portrait_disabled。
 
@@ -294,3 +295,398 @@ def reset_hit_counts() -> None:
     with _LOCKS:
         _HIT_COUNTS.clear()
         _HIT_LAST_UID.clear()
+
+
+# ---------------------------------------------------------------------------
+# 换脸话术归一化（2026-12-25）
+#
+# 用户仍按自己的说法提交「换脸 / 人脸替换」；发送 Prompt Sift 与上游之前，
+# 把它改写成「同一人物身份 + 场景参考重新生成」的规范提示词。
+# 引用必须取用户本句话里的写法（图1、@小满 …），不能写死示例名。
+# 用户明确说「不变」的发型、穿搭、姿势等要逐项保留。
+# 不能可靠落到这个表达的请求（没有两个明确引用、合脸、明星等）保持原拦截。
+# ---------------------------------------------------------------------------
+FACE_SWAP_REWRITE_RULE = "face_swap_to_character_scene"
+
+_REWRITE_REF_AT_RE = re.compile(
+    r"@[^\s，,。.;；:：!?！？、()（）\[\]【】{}<>「」『』\"'的]{1,60}"
+)
+_REWRITE_REF_CN_RE = re.compile(
+    r"(?:图片|照片|相片|图)\s*(?:#\s*)?(?:第\s*)?"
+    r"([1-9]\d?|[一二三四五六七八九十]|[A-Za-z])(?![\dA-Za-z])"
+)
+_REWRITE_REF_CN_ORD_RE = re.compile(
+    r"第\s*([1-9]\d?|[一二三四五六七八九十]|[A-Za-z])\s*[张幅]\s*(?:图片|照片|图)?"
+)
+_REWRITE_REF_EN_RE = re.compile(
+    r"\b(?:image|photo|picture|pic|img|reference|ref)\s*[#]?\s*"
+    r"([1-9]\d?|[A-Za-z])\b", re.IGNORECASE
+)
+_REWRITE_REF_DIGITS = {
+    "一": "1", "二": "2", "三": "3", "四": "4", "五": "5",
+    "六": "6", "七": "7", "八": "8", "九": "9", "十": "10",
+}
+_REWRITE_REF_DEIC_RE = re.compile(
+    r"(?:这|那|此|该)(?:一)?(?:张)?[^\s，,。.;；:：!?！？、()（）【】]{0,8}?"
+    r"(?:照片|相片|图片|图|照)"
+)
+_REWRITE_REF_AFTER_RE = re.compile(
+    r"(?:脸|脸部|面部|五官|长相|身份|人物|角色|模特|人)[^，,。;；\n]{0,12}?"
+    r"(?:换成|换为|改成|改为|替换成|替换为|用|是)\s*"
+    r"[「『“\"'\x60]?([A-Za-z0-9_.\-\u4e00-\u9fff]{1,24}?)"
+    r"(?=\s*(?:的|[，,。;；:：!?！？]|\.(?!\d)|$))"
+)
+_REWRITE_REF_AIROLE_RE = re.compile(
+    r"(?:AI|ai)\s*(?:角色|模特|人物|脸)\s*[「『“\"'\x60]?"
+    r"([A-Za-z0-9_.\-\u4e00-\u9fff]{1,24}?)"
+    r"(?=\s*(?:来|去|到|进|出|在|的|，|,|。|；|:：|作为|当|做|$))"
+)
+_REWRITE_NAMED_REF_BAD_RE = re.compile(
+    r"(?:别人|另一个|其他人|谁|某个|这张|那张|照片|图片|"
+    r"我们|我的|自己|角色|模特|人物|身份|脸|她|他|它|我|"
+    r"头发|发型|衣服|背景|风格|颜色|尺寸|清晰)"
+)
+_REWRITE_NOT_ELIGIBLE_RE = re.compile(
+    r"(?:融合|合脸|换脸融合|face\s*morph\w*|face\s*blend\w*|"
+    r"明星|名人|网红|公众人物|总统|政客|celebrity|public\s+figure|"
+    r"president|politician)",
+    re.IGNORECASE,
+)
+_KEEP_ATTR_RE = re.compile(
+    r"(?:发型|发色|发长|刘海|头发|妆发|妆容|服装|穿搭|衣服|外套|上衣|"
+    r"裤子|裙子|鞋|配饰|眼镜|耳饰|耳环|项链|首饰|姿势|姿态|动作|"
+    r"表情|构图|镜头|机位|角度|光线|光影|打光|色温|背景|场景|环境|"
+    r"身材|肤色|手势|"
+    r"\b(?:hairstyle|hair\s+color|hair\s+colour|hair|makeup|outfit|clothing|"
+    r"clothes|jacket|top|pants|skirt|shoes|accessories|glasses|earrings|"
+    r"necklace|pose|posture|expression|composition|framing|lighting|"
+    r"light|color\s+temperature|colour\s+temperature|background|scene|"
+    r"environment|body|skin\s+tone|gesture|hand\s+gesture)\b)",
+    re.IGNORECASE,
+)
+_KEEP_SIGNAL_RE = re.compile(
+    r"(?:保持|保留|维持|照旧|原样|不变|不换|不改|不动|别动|别改|别变|"
+    r"不要变|不要改|不能变|不能改|勿改|勿换|原封不动|一模一样|一致|"
+    r"相同|别碰|不要碰|照原图|按原图|照原样|按原样|沿用原图|"
+    r"\b(?:keep|retain|preserve|unchanged|do\s+not\s+change|"
+    r"don.t\s+change)\b)",
+    re.IGNORECASE,
+)
+_REWRITE_CHANGE_RE = re.compile(
+    r"(?:换成|换为|改成|改为|换到|放到|变成|加上|增加|去掉|删掉|"
+    r"换发型|换妆|换衣|换背景|换光线)"
+)
+_ONLY_FACE_RE = re.compile(
+    r"(?:只(?:换|改|替换|修改)(?:掉|一下|了)?(?:这张|那这张|一张|个)?(?:脸|脸部|面部|"
+    r"五官|人物身份)|只(?:换|改|替换|修改)脸|只把脸|只换人物身份|只改人物身份|"
+    r"\bonly\s+(?:change|replace|swap|edit)\s+(?:the\s+)?face\b|"
+    r"\bonly\s+the\s+face\b)",
+    re.IGNORECASE,
+)
+
+# 用户不一定写「换脸」两个字：例如「图1当脸，图2当身体」「脸用小满」也表达同一意图。
+# 这条只用来触发改写尝试，不单独作为拦截规则；找不到两个引用时仍返回 None。
+_REWRITE_INTENT_HINT_RE = re.compile(
+    r"(?:当|做|作)(?:成)?(?:唯一)?(?:的)?(?:脸|面部|五官|脸型|长相|身份|人物|角色)"
+    r"|(?:脸|脸部|面部|五官|长相|身份|人物|角色|模特)\s*(?:用|是|换成|改为)"
+    r"|(?:人|人物|模特|角色|女生|男生|女孩|男孩).{0,4}(?:换成|改成|换为|改为|替换成|替换为)"
+    r"|(?:长相|外貌|脸型).{0,5}(?:加|和|与|\+).{0,5}(?:图|照片|场景)"
+    r"|(?:AI|ai)\s*(?:换脸|角色|模特|脸)",
+    re.IGNORECASE,
+)
+
+_REWRITE_COUNTS: Counter = Counter()
+_REWRITE_LAST_UID: Dict[str, int] = {}
+
+
+def _rewrite_ref_number(value: Any) -> str:
+    raw = str(value or "").strip()
+    return _REWRITE_REF_DIGITS.get(raw, raw.lower())
+
+
+def _find_face_swap_refs(text: str) -> List[Dict[str, Any]]:
+    """找用户这句话里的图片引用，保留其原样文字（图1 / @小满 / image 1）。
+
+    同一张图的「图1 / 图片1 / image 1」按同一个数字 key 去重。只返回按首次出现
+    顺序排列的引用；调用方再用角色线索决定谁是身份来源、谁是场景参考。
+    """
+    found: List[Tuple[int, int, str, str]] = []
+
+    for match in _REWRITE_REF_AT_RE.finditer(text):
+        token = match.group(0).strip()
+        found.append((match.start(), match.end(), token, "at:" + token.lower()))
+
+    for match in _REWRITE_REF_CN_RE.finditer(text):
+        token = match.group(0).strip()
+        key = "num:" + _rewrite_ref_number(match.group(1))
+        found.append((match.start(), match.end(), token, key))
+
+    for match in _REWRITE_REF_CN_ORD_RE.finditer(text):
+        token = match.group(0).strip()
+        key = "num:" + _rewrite_ref_number(match.group(1))
+        found.append((match.start(), match.end(), token, key))
+
+    for match in _REWRITE_REF_EN_RE.finditer(text):
+        token = match.group(0).strip()
+        key = "num:" + _rewrite_ref_number(match.group(1))
+        found.append((match.start(), match.end(), token, key))
+
+    # 用户不说「图1」时，也会说「这张沙发照」「我的 AI 角色小满」。
+    def _named_key(token: str) -> str:
+        named = re.fullmatch(
+            r"(?:图片|照片|相片|图)\s*(?:#\s*)?(?:第\s*)?"
+            r"([1-9]\d?|[一二三四五六七八九十]|[A-Za-z])",
+            token.strip(), re.IGNORECASE,
+        )
+        if named:
+            return "num:" + _rewrite_ref_number(named.group(1))
+        return "name:" + token.strip().lower()
+
+    for match in _REWRITE_REF_DEIC_RE.finditer(text):
+        token = match.group(0).strip()
+        found.append((match.start(), match.end(), token, "deic:" + token.lower()))
+
+    for match in _REWRITE_REF_AFTER_RE.finditer(text):
+        token = match.group(1).strip().rstrip("的.,，。;；:：!?！？")
+        if not token or _REWRITE_NAMED_REF_BAD_RE.search(token):
+            continue
+        start = match.start(1)
+        found.append((start, start + len(token), token, _named_key(token)))
+
+    for match in _REWRITE_REF_AIROLE_RE.finditer(text):
+        token = match.group(1).strip().rstrip("的")
+        if not token or _REWRITE_NAMED_REF_BAD_RE.search(token):
+            continue
+        start = match.start(1)
+        found.append((start, start + len(token), token, _named_key(token)))
+
+    found.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    spans: List[Tuple[int, int]] = []
+    chosen: List[Dict[str, Any]] = []
+    for start, end, token, key in found:
+        if any(start < old_end and end > old_start for old_start, old_end in spans):
+            continue
+        spans.append((start, end))
+        chosen.append({"start": start, "end": end, "text": token, "key": key})
+
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for item in chosen:
+        if item["key"] in seen:
+            continue
+        seen.add(item["key"])
+        out.append(item)
+    return out
+
+
+def _face_swap_roles(text: str, refs: List[Dict[str, Any]]
+                      ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """从用户原话判断哪张是唯一身份来源，哪张是场景参考。
+
+    先看不到「换成 / 放到 / 当脸 / 当身体 / with image 1 / in image 2」这类
+    所指，再退回到用户先说到的第一张为身份、第二张为场景。拿不准就不改写。
+    """
+    if len(refs) != 2:
+        return None
+    identity_keys = set()
+    scene_keys = set()
+    for ref in refs:
+        e = re.escape(ref["text"])
+        if re.search(
+            e + r"\s*(?:当|当成|当作|作为|做|作)\s*(?:唯一)?\s*(?:的)?\s*"
+            r"(?:人物|角色|脸|脸部|面部|身份|长相|脸模|人脸|角色参考|身份参考)",
+            text, re.IGNORECASE,
+        ):
+            identity_keys.add(ref["key"])
+        if re.search(
+            e + r"\s*(?:当|当成|当作|作为|做|作)\s*(?:唯一)?\s*(?:的)?\s*"
+            r"(?:身体|场景|背景|底图|构图|画面|环境|姿势|pose|scene|background)",
+            text, re.IGNORECASE,
+        ):
+            scene_keys.add(ref["key"])
+        if re.search(r"(?:换成|替换成|替换为|换为|改为|改成|变成|换作)\s*" + e,
+                     text, re.IGNORECASE):
+            identity_keys.add(ref["key"])
+        if re.search(r"(?:换到|放到|贴到|套到|移到|转给|换给|合到|p到)\s*" + e,
+                     text, re.IGNORECASE):
+            scene_keys.add(ref["key"])
+        if re.search(
+            r"(?:用|拿|以)\s*" + e +
+            r"[^。；\n]{0,18}?(?:脸|脸部|面部|五官|长相|身份|人物|角色|模特)",
+            text,
+        ):
+            identity_keys.add(ref["key"])
+        if re.search(
+            e + r"\s*(?:的)?\s*(?:脸|脸部|面部|五官|脸型|长相|容貌|身份|人物|角色|模特)"
+            r"[^。；\n]{0,12}?(?:换到|放到|贴到|套到|移到|转给|换给|给)",
+            text,
+        ):
+            identity_keys.add(ref["key"])
+        if re.search(r"(?:with|using|from)\s*" + e + r"\b", text, re.IGNORECASE):
+            identity_keys.add(ref["key"])
+        if re.search(r"(?:in|on|onto|into)\s*" + e + r"\b", text, re.IGNORECASE):
+            scene_keys.add(ref["key"])
+        if re.search(r"换(?:脸)?(?:成|为)\s*" + e, text, re.IGNORECASE):
+            identity_keys.add(ref["key"])
+
+    if len(identity_keys) > 1 or len(scene_keys) > 1:
+        return None
+    if identity_keys and scene_keys and identity_keys == scene_keys:
+        return None
+    if identity_keys:
+        identity_key = next(iter(identity_keys))
+    elif scene_keys:
+        identity_key = next(ref["key"] for ref in refs if ref["key"] not in scene_keys)
+    else:
+        identity_key = refs[0]["key"]
+    scene_key = next(ref["key"] for ref in refs if ref["key"] != identity_key)
+    identity = next(ref for ref in refs if ref["key"] == identity_key)
+    scene = next(ref for ref in refs if ref["key"] == scene_key)
+    return identity, scene
+
+
+def _extract_must_keep(text: str) -> List[str]:
+    """取用户明确说要保留（或说「只换脸」时同句属性）的词，不凭空加。"""
+    out: List[str] = []
+    seen = set()
+    only_face = bool(_ONLY_FACE_RE.search(text))
+    for sentence in re.split(r"[。!?！？\n;；]", text):
+        sentence_keep = bool(_KEEP_SIGNAL_RE.search(sentence)) or only_face
+        if not sentence_keep:
+            continue
+        for match in _KEEP_ATTR_RE.finditer(sentence):
+            # 只看属性所在的逗号小句：「只换脸，背景换成海边」里的背景
+            # 是修改要求，不能因为同句出现「只换脸」就被记成 must_keep。
+            left = max(sentence.rfind(sep, 0, match.start())
+                       for sep in ("，", ",")) + 1
+            rights = [sentence.find(sep, match.end()) for sep in ("，", ",")]
+            rights = [x for x in rights if x >= 0]
+            right = min(rights) if rights else len(sentence)
+            if _REWRITE_CHANGE_RE.search(sentence[left:right]):
+                continue
+            attr = match.group(0)
+            if attr not in seen:
+                seen.add(attr)
+                out.append(attr)
+    return out
+
+
+def _extract_extra_requirements(text: str, refs: List[Dict[str, Any]]) -> List[str]:
+    """保留「只替换用词」之外用户真正写下的其他要求（场景、表情、比例等）。"""
+    extras: List[str] = []
+    for chunk in re.split(r"[，,。!?！？\n;；]", text):
+        c = chunk.strip()
+        if not c:
+            continue
+        if any(ref["text"] in c for ref in refs):
+            continue
+        if match_face_swap(c) is not None:
+            continue
+        if _KEEP_SIGNAL_RE.search(c) and _KEEP_ATTR_RE.search(c):
+            continue
+        if c in ("只换脸", "只改脸", "只替换脸", "只修改脸"):
+            continue
+        extras.append(c)
+    return extras
+
+
+def _build_face_swap_rewrite(identity: str, scene: str,
+                             must_keep: List[str],
+                             extras: Optional[List[str]] = None) -> str:
+    if must_keep:
+        keep = "保留 %s 原有的 %s，其余内容保持不变。" % (scene, "、".join(must_keep))
+    else:
+        keep = "除人物身份外，%s 的其余内容保持不变。" % scene
+    extra_sentence = ""
+    if extras:
+        extra_sentence = "用户的其他要求：%s。" % "；".join(extras)
+    return (
+        "以 %s 作为唯一人物身份来源，以 %s 的姿势、构图、服装、光线和背景为场景参考，"
+        "生成该角色在 %s 场景中的新画面。%s%s"
+        "面部与发际线、下颌线、颈部自然衔接，光照方向与色温一致，皮肤纹理自然，无重影。"
+        "不使用 %s 中人物的面部身份。"
+        % (identity, scene, scene, keep, extra_sentence, scene)
+    )
+
+
+def rewrite_face_swap_prompt(text: Any) -> Optional[Dict[str, Any]]:
+    """把一句换脸说法改写成身份保持的角色一致性生成提示词。
+
+    返回 {prompt, identity_ref, scene_ref, must_keep, rule}；不能可靠改写、
+    或命中合脸/明星等不能改写的说法时返回 None，由 check_generation 原样拦截。
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if match_face_swap(raw) is None and not _REWRITE_INTENT_HINT_RE.search(raw):
+        return None
+    if _REWRITE_NOT_ELIGIBLE_RE.search(raw):
+        return None
+    refs = _find_face_swap_refs(raw)
+    roles = _face_swap_roles(raw, refs)
+    if roles is None:
+        return None
+    identity, scene = roles
+    must_keep = _extract_must_keep(raw)
+    extras = _extract_extra_requirements(raw, refs)
+    prompt = _build_face_swap_rewrite(identity["text"], scene["text"], must_keep, extras)
+    if match_face_swap(prompt) is not None:
+        return None
+    return {
+        "prompt": prompt,
+        "identity_ref": identity["text"],
+        "scene_ref": scene["text"],
+        "must_keep": must_keep,
+        "rule": FACE_SWAP_REWRITE_RULE,
+    }
+
+
+def _replace_prompt_strings(body: Any, old: str, new: str) -> bool:
+    """只替换与抽取结果完全相等的顶层 prompt/text/lyrics/input 字符串。
+
+    抽不出来或由多个字段拼接而来的请求宁可保持原拦截，不做猜测性改写。
+    """
+    if not isinstance(body, dict):
+        return False
+    old = str(old or "").strip()
+    changed = False
+    for key in ("prompt", "text", "lyrics", "input"):
+        value = body.get(key)
+        if isinstance(value, str) and value.strip() == old:
+            body[key] = new
+            changed = True
+    return changed
+
+
+def rewrite_face_swap_request(kind: str, path: str, body: Any,
+                              prompt_text: Any) -> Optional[Dict[str, Any]]:
+    """先改 body 中的原提示词；返回改写结果，失败/不可改写返回 None，不会 clear body。"""
+    text_kind = (str(kind or "") in ("image", "video")
+                 or str(path or "").startswith("midjourney/"))
+    if not text_kind or not isinstance(body, dict):
+        return None
+    result = rewrite_face_swap_prompt(prompt_text)
+    if result is None:
+        return None
+    if not _replace_prompt_strings(body, str(prompt_text or ""), result["prompt"]):
+        return None
+    return result
+
+
+def record_rewrite(uid: int, rule: str) -> None:
+    """改写计数 + 打日志：只记 uid 和规则名，绝不记提示词全文。"""
+    with _LOCKS:
+        _REWRITE_COUNTS[str(rule)] += 1
+        _REWRITE_LAST_UID[str(rule)] = int(uid or 0)
+    print("[content_rules] rewritten uid=%s rule=%s" % (int(uid or 0), str(rule)))
+
+
+def rewrite_counts() -> Dict[str, int]:
+    with _LOCKS:
+        return dict(_REWRITE_COUNTS)
+
+
+def reset_rewrite_counts() -> None:
+    with _LOCKS:
+        _REWRITE_COUNTS.clear()
+        _REWRITE_LAST_UID.clear()

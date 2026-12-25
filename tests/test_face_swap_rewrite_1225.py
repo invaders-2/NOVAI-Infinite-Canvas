@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""2026-12-25：Shotpad 客户端（自带 Key 路径）的换脸话术归一化测试。"""
+from __future__ import annotations
+
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import main  # noqa: E402
+from server import content_rules  # noqa: E402
+
+
+class ClientFaceSwapRewriteTests(unittest.TestCase):
+    def test_rewrite_uses_dynamic_refs_and_keeps(self):
+        out = content_rules.rewrite_face_swap_prompt(
+            "把图1的脸换到图2上，只换脸，发型和穿搭不要变。")
+        self.assertIsNotNone(out)
+        self.assertEqual(out["identity_ref"], "图1")
+        self.assertEqual(out["scene_ref"], "图2")
+        self.assertEqual(out["must_keep"], ["发型", "穿搭"])
+        self.assertIsNone(content_rules.match_face_swap(out["prompt"]))
+
+    def test_at_mentions_are_user_specific(self):
+        out = content_rules.rewrite_face_swap_prompt(
+            "把 @小满 的脸换到 @沙发照 上，发型、穿搭不变。")
+        self.assertIsNotNone(out)
+        self.assertEqual(out["identity_ref"], "@小满")
+        self.assertEqual(out["scene_ref"], "@沙发照")
+        self.assertNotIn("测试2.2", out["prompt"])
+
+    def test_colloquial_deictic_and_named_refs(self):
+        out = content_rules.rewrite_face_swap_prompt(
+            "把这张沙发照里的人换成测试2.2，姿势、衣服、光线别动。")
+        self.assertIsNotNone(out)
+        self.assertEqual(out["identity_ref"], "测试2.2")
+        self.assertEqual(out["scene_ref"], "这张沙发照")
+        self.assertEqual(out["must_keep"], ["姿势", "衣服", "光线"])
+
+    def test_extra_requirements_preserved(self):
+        out = content_rules.rewrite_face_swap_prompt(
+            "把图1的脸换到图2上，只换脸，发型和穿搭不要变，背景换成海边，笑容灿烂，比例3:4。")
+        self.assertIsNotNone(out)
+        self.assertEqual(out["must_keep"], ["发型", "穿搭"])
+        self.assertIn("背景换成海边", out["prompt"])
+        self.assertIn("笑容灿烂", out["prompt"])
+        self.assertIn("比例3:4", out["prompt"])
+
+    def test_guard_returns_rewritten_prompt(self):
+        text = "把图1的脸换到图2上，只换脸，发型和穿搭不要变。"
+        out = main._content_rules_guard("image", "gpt-image-1", {"prompt": text}, text)
+        self.assertIsInstance(out, str)
+        self.assertNotIn("换脸", out)
+        self.assertIn("图1", out)
+        self.assertIn("图2", out)
+
+    def test_guard_still_blocks_non_rewritable(self):
+        for text in ("给我换一张脸", "把图1的脸换成明星的脸"):
+            with self.assertRaises(main.HTTPException) as caught:
+                main._content_rules_guard("image", "gpt-image-1", {"prompt": text}, text)
+            self.assertEqual(caught.exception.status_code, 400)
+            self.assertEqual(caught.exception.detail, "Shotpad 不提供换脸功能")
+
+    def test_online_image_entry_assigns_rewritten_prompt(self):
+        text = "把图1的脸换到图2上，只换脸，发型和穿搭不要变。"
+        payload = main.OnlineImageRequest(prompt=text, model="gpt-image-1")
+        class Stop(Exception):
+            pass
+        def stop(_provider_id):
+            raise Stop()
+        with mock.patch.object(main, "get_api_provider", side_effect=stop):
+            with self.assertRaises(Stop):
+                asyncio.run(main.build_online_image_result(payload))
+        self.assertNotIn("换脸", payload.prompt)
+        self.assertIn("唯一人物身份来源", payload.prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()
