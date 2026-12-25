@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片、视频、音频与文本，用节点串联工作流；AI 画布助手一句话就能自己规划、动手，把整条创作流程跑完。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.40" alt="release: v2.0.40" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.41" alt="release: v2.0.41" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://www.novai.club/docs.html">帮助文档</a></p>
 
@@ -17,7 +17,7 @@
 
 </div>
 
-**NOVAI 2.0.40** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，图片、视频、音频、文本自由组合。
+**NOVAI 2.0.41** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，图片、视频、音频、文本自由组合。
 
 ---
 
@@ -25,17 +25,17 @@
 
 | 首页 | 无限画布 · 节点工作流 |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png?v=2.0.40" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.40" width="440" alt="无限画布 · 节点工作流" /> |
+| <img src="static/images/screenshots/home.png?v=2.0.41" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.41" width="440" alt="无限画布 · 节点工作流" /> |
 | 一句话开干，最近画布与精选模板 | 参考图、生图与视频节点连成一条流水线 |
 
 | AI 画布助手 | 素材库与网盘 |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png?v=2.0.40" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.40" width="440" alt="素材库与网盘" /> |
+| <img src="static/images/screenshots/agent.png?v=2.0.41" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.41" width="440" alt="素材库与网盘" /> |
 | 自己规划、逐步执行，每一步都在画布上可见 | 个人素材、分类筛选与 WebDAV / NAS 网盘 |
 
 | 应用市场 | 暗色主题 |
 |:---:|:---:|
-| <img src="static/images/screenshots/market.png?v=2.0.40" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.40" width="440" alt="暗色主题" /> |
+| <img src="static/images/screenshots/market.png?v=2.0.41" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.41" width="440" alt="暗色主题" /> |
 | 创作技能与 Photoshop 联动，一键加到助手 | 深色磨砂玻璃下的同一张画布 |
 
 ---
@@ -123,6 +123,12 @@ NOVAI 把 AI 生成能力收进同一张无限画布。图片、视频、音频�
 ---
 
 ## 最近更新
+
+**v2.0.41**
+
+- **OpenAI Responses API 适配与自动兜底**：自定义 API 平台支持 /v1/responses 对话接口，遇停用 /v1/chat/completions 的中转站自动切换兜底，也可在 API 设置手动选择。
+- **人物形象替换一次性合规确认**：首次触发人物形象替换/角色一致性生成时弹出一次性协议确认，签署一次后后续创作免重复确认。
+- **Seedream 5.5 原图比例与换脸边界修复**：seedream-5-5 原图比例保留源图比例与所选 2K 档位；修复画布引号引用方向反转、「只换脸和发型」及「其他不变但…」吞掉后续要求的问题。
 
 **v2.0.40**
 
