@@ -2748,8 +2748,10 @@
 .cn-root .combo .mi{min-height:34px;padding:7px var(--combo-row-pad-x);border-radius:8px;overflow:hidden}
 .cn-root .combo .mi > span{min-width:0}
 .cn-root .combo .mi .d{overflow:hidden;text-overflow:ellipsis}
-/* 滑动高亮已经负责列表项的 hover 底色，这里只关列表项，别把头部返回行/底部操作区的 .mi:hover 也抹掉 */
-.cn-root .combo .combo-item:hover:not(:disabled){background:transparent}
+/* 滑动高亮已经负责列表项的 hover 底色，这里只关列表项，别把头部返回行/底部操作区的 .mi:hover 也抹掉；
+   必须带 #pop 压过 agent-panel-v2.css 的 .cn-root #pop .mi:hover，避免外层整行灰底 + 内缩高亮形成两层底色 */
+.cn-root .combo .combo-item:hover:not(:disabled),
+.cn-root #pop .combo .combo-item:hover:not(:disabled){background:transparent}
 /* BEAT 里 #pop.model-pop / .model-flyout 的软底写的是 color-mix(in srgb,var(--ink) N%,transparent)，
    而 --ink 是 "0,0,0" 这种通道三元组，替换后不是合法颜色 → 声明在 computed-value 阶段失效、退回 transparent
    （所以模型菜单的 hover/选中软底一直没真正生效）。这里给头部返回行 / 底部操作区补一条合法的软底，
@@ -2757,9 +2759,10 @@
 .cn-root #pop .combo > .mi:hover:not(:disabled),
 .cn-root #pop .combo > .combo-foot > .mi:hover:not(:disabled),
 .cn-root .combo-flyout .combo > .mi:hover:not(:disabled){background:rgba(var(--ink),.07)}
-/* 选中态不再整行铺底：和滑动高亮同一几何（左右 6px、上下 3px、圆角 8），hover 时两层完全重合 */
+/* 选中态不再整行铺底：和滑动高亮同一几何（左右 6px、上下 3px、圆角 8）；已被 .combo-hl 盖住时隐藏 ::before，不叠两层 */
 .cn-root .combo-item.on{background:transparent;font-weight:600}
-.cn-root .combo-item.on::before{content:"";position:absolute;left:var(--combo-inset);right:var(--combo-inset);top:3px;bottom:3px;border-radius:8px;background:rgba(var(--ink),.09);z-index:-1;pointer-events:none}
+.cn-root .combo-item.on::before{content:"";position:absolute;left:var(--combo-inset);right:var(--combo-inset);top:3px;bottom:3px;border-radius:8px;background:rgba(var(--ink),.09);z-index:-1;pointer-events:none;transition:opacity var(--d-feedback) var(--e-std)}
+.cn-root .combo-item.on[data-highlighted]::before{opacity:0}
 /* 参数弹层把行内距压成 0（为了 14px 网格，见上面 #pop.param-pop .mi{padding:8px 0}），
    combobox 行内容就会顶到灰块外面：这里把这份内距还给行，弹层外沿只留 (14px - 内距)，
    文字绝对位置不变（2 + 12 = 14），灰块左右各内缩 6px 后内容仍完整落在灰块里。

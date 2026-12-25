@@ -43,6 +43,8 @@ assert(/#pop\.chgen-attr-pop,\s*\.cn-root #pop\.chgen-vendor-pop,\s*\.cn-root #p
 assert(/#pop\.chgen-attr-pop,\s*\.cn-root #pop\.chgen-vendor-pop,\s*\.cn-root #pop\.chgen-model-pop\{[^}]*color:var\(--fg\)/.test(css), '弹层文字应走主题变量 var(--fg)');
 assert(css.includes('.cn-root .chgen-select[aria-expanded="true"] svg.i'), '展开态箭头应有旋转反馈');
 assert(canvasCss.includes('.cn-root #pop.combo-pop{') && canvasCss.includes('animation:comboIn'), 'canvas-next.css 应提供 combo-pop 开合动效');
+assert(canvasCss.includes('.cn-root #pop .combo .combo-item:hover:not(:disabled){background:transparent}'), 'canvas-next.css 应压过 #pop .mi:hover，避免列表项出现两层底色');
+assert(canvasCss.includes('.cn-root .combo-item.on[data-highlighted]::before{opacity:0}'), '选中项被滑动高亮覆盖时隐藏 ::before，避免叠底');
 assert(agentCss.includes('.cn-root #pop.combo-pop.combo-pop.combo-pop') && agentCss.includes('.cn-root[data-theme=light] #pop.combo-pop.combo-pop.combo-pop'), 'combo-pop 应具备深/浅双主题磨砂底');
 
 console.log('[PASS] AI 生成角色子菜单弹层：移除原生 select、统一 ComboMenu + combo-pop 动效与双主题样式');
