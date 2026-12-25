@@ -9,7 +9,7 @@
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent do the work.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.40" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.41" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://novai.site/docs">Docs</a> · <a href="#recent-updates">Changelog</a></p>
 
@@ -240,6 +240,12 @@ The Electron client updates in this order: GitHub Releases (primary) → ModelSc
 ---
 
 ## Recent Updates
+
+### v2.0.41 · December 25, 2026
+
+- **OpenAI Responses API & automatic fallback** — custom API providers now support `/v1/responses` (text, multimodal images, tool calls, streaming), auto-fallback when `/v1/chat/completions` returns `chat_completions_disabled`, and expose a manual toggle in API Settings.
+- **One-time portrait replacement agreement** — first-time portrait/character-consistency replacement prompts a one-time compliance acknowledgment dialog before generating; once signed, future runs proceed seamlessly.
+- **Seedream 5.5 source ratio & face-swap edge fixes** — `seedream-5-5` keeps the original 4:5 aspect ratio and selected 2K resolution tier without false 3:4 notices; fixed quoted canvas image reference reversal, multi-part replacements (e.g. face + hairstyle), and trailing requirements after "keep everything else unchanged, but…".
 
 ### v2.0.40 · December 25, 2026
 

@@ -1,6 +1,6 @@
 {
   "name": "novai-desktop",
-  "version": "2.0.40",
+  "version": "2.0.41",
   "description": "Shotpad 无限画布 AI 创作平台 — 桌面客户端 (Electron)",
   "main": "main.js",
   "homepage": "https://shotpad.cn",

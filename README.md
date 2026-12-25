@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片与视频，用节点串联工作流；画布助手一句话就能自己规划并动手。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.40" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.41" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://novai.site/docs">帮助文档</a> · <a href="#最近更新">更新日志</a></p>
 
@@ -320,6 +320,12 @@ python3 tools/bump_version.py 2.0.08 --write  # 真正落盘：VERSION / desktop
 ---
 
 ## 最近更新
+
+### v2.0.41 · 2026-12-25
+
+- **OpenAI Responses API 适配与自动兜底**：自定义 API 平台支持 `/v1/responses` 对话接口（含多模态、工具调用与流式输出），遇到已停用 `/v1/chat/completions` 的中转站会自动切换兜底，也可在「API 设置」手动选择接口类型。
+- **人物形象替换一次性合规确认**：首次触发人物形象替换/角色一致性生成时弹出一次性协议确认，签署一次后后续创作免重复弹窗。
+- **Seedream 5.5 原图比例与换脸边界修复**：`seedream-5-5` 选「原图比例」不再被收敛成 3:4 也不丢失 2K 档位；修复画布引号引用方向反转、「只换脸和发型」以及「其他不变但…」吞掉后续要求的问题。
 
 ### v2.0.40 · 2026-12-25
 
