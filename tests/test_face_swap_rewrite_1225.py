@@ -78,7 +78,7 @@ class ClientFaceSwapRewriteTests(unittest.TestCase):
             with self.assertRaises(Stop):
                 asyncio.run(main.build_online_image_result(payload))
         self.assertNotIn("换脸", payload.prompt)
-        self.assertIn("唯一人物身份来源", payload.prompt)
+        self.assertIn("Replace the person in 图2 with the person from 图1.", payload.prompt)
 
 
 if __name__ == "__main__":

@@ -590,22 +590,34 @@ def _extract_extra_requirements(text: str, refs: List[Dict[str, Any]]) -> List[s
     return extras
 
 
+_BASE_KEEP_TERMS = {
+    "发型", "头发", "服装", "穿搭", "衣服", "姿势", "姿态", "动作", "构图",
+    "镜头", "机位", "角度", "光线", "光影", "打光", "色温", "背景", "场景", "环境",
+    "hairstyle", "hair", "outfit", "clothing", "clothes", "pose", "posture",
+    "composition", "framing", "lighting", "light", "background", "scene", "environment",
+}
+
+
 def _build_face_swap_rewrite(identity: str, scene: str,
                              must_keep: List[str],
                              extras: Optional[List[str]] = None) -> str:
-    if must_keep:
-        keep = "保留 %s 原有的 %s，其余内容保持不变。" % (scene, "、".join(must_keep))
-    else:
-        keep = "除人物身份外，%s 的其余内容保持不变。" % scene
+    # 这是实际跑通 nano-banana-3 的写法：直接说 Replace the person，别绕成
+    # 「以…为身份来源」的抽象句（实测中文抽象句模型会照抄原脸）。
+    # 基础句已写明的保留项（发型、穿搭、姿势、构图、光线、背景等）不再重复
+    # 追加；实测重复一长串 must_keep 会把模型拉回「照抄原图」。
+    keep_extra = ""
+    remaining = [a for a in must_keep if str(a).strip().lower() not in _BASE_KEEP_TERMS]
+    if remaining:
+        keep_extra = " Also keep these from %s unchanged: %s." % (
+            scene, "、".join(remaining))
     extra_sentence = ""
     if extras:
-        extra_sentence = "用户的其他要求：%s。" % "；".join(extras)
+        extra_sentence = " Additional requirements (take precedence): %s." % "；".join(extras)
     return (
-        "以 %s 作为唯一人物身份来源，以 %s 的姿势、构图、服装、光线和背景为场景参考，"
-        "生成该角色在 %s 场景中的新画面。%s%s"
-        "面部与发际线、下颌线、颈部自然衔接，光照方向与色温一致，皮肤纹理自然，无重影。"
-        "不使用 %s 中人物的面部身份。"
-        % (identity, scene, scene, keep, extra_sentence, scene)
+        "Replace the person in %s with the person from %s. "
+        "Keep the pose, composition, outfit, hairstyle, lighting and background of %s unchanged."
+        "%s%s"
+        % (scene, identity, scene, keep_extra, extra_sentence)
     )
 
 
