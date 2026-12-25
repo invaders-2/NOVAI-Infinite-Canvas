@@ -12,15 +12,15 @@ const { pathToFileURL } = require('url');
 (async () => {
     const mod = await import(pathToFileURL(path.join(__dirname, '..', 'web', 'src', 'lib', 'terms.js')).href);
 
-    assert.strictEqual(mod.TERM_VERSION, '2026-12-24', 'TERM_VERSION 必须是本次发布的版本号');
+    assert.strictEqual(mod.TERM_VERSION, '2026-12-25', 'TERM_VERSION 必须是本次发布的版本号');
     assert.deepStrictEqual(mod.TERM_POLICIES, ['terms', 'privacy', 'refund', 'acceptable']);
     assert.deepStrictEqual(mod.consentBody(), {
         version: mod.TERM_VERSION, policies: mod.TERM_POLICIES.slice(),
     });
 
     for (const key of mod.TERM_POLICIES) {
-        assert.ok(mod.TERMS[key].meta.includes('版本 2026-12-24'), key + ' 缺版本号');
-        assert.ok(mod.TERMS[key].meta.includes('生效日期 2026-12-24'), key + ' 缺生效日期');
+        assert.ok(mod.TERMS[key].meta.includes('版本 2026-12-25'), key + ' 缺版本号');
+        assert.ok(mod.TERMS[key].meta.includes('生效日期 2026-12-25'), key + ' 缺生效日期');
     }
 
     const split = mod.TERMS.terms.sections.find(section => section[0] === 'AI 处理与图层拆分');
@@ -74,6 +74,13 @@ const { pathToFileURL } = require('url');
         assert.ok(text.includes('无自动续费'), '条款与退款政策要写无自动续费');
         assert.ok(text.includes('微信支付'), '条款与退款政策要写微信支付');
         assert.ok(text.includes('Waffo.com Limited'), '条款与退款政策要写 Waffo.com Limited 记录商户');
+    }
+
+    // 2026-12-25 Waffo 合规补强：真人上传素材来源限制、同意不豁免换脸/Deepfake、审核记录关联留存。
+    assert.ok(termsText.includes('合法来源') && termsText.includes('书面授权'), '服务条款要写明真人上传素材的合法来源与书面授权要求');
+    assert.ok(acceptableText.includes('真人形象与上传素材来源限制'), '可接受使用政策要有「真人形象与上传素材来源限制」章节');
+    for (const word of ['合法来源', '书面授权', '公众人物', '未成年人', '不构成豁免', '无论是否获得同意', '审核记录']) {
+        assert.ok(acceptableText.includes(word), '可接受使用政策缺合规关键词：' + word);
     }
 
     console.log('terms consent ok');
