@@ -7,6 +7,7 @@ const nameInput = document.getElementById('nameInput');
 const idInput = document.getElementById('idInput');
 const baseInput = document.getElementById('baseInput');
 const protocolInput = document.getElementById('protocolInput');
+const chatApiModeInput = document.getElementById('chatApiModeInput');
 const imageRequestModeInput = document.getElementById('imageRequestModeInput');
 const imageEditRouteInput = document.getElementById('imageEditRouteInput');
 const keyInput = document.getElementById('keyInput');
@@ -968,6 +969,11 @@ function syncEditor(){
     // 固定平台不从协议下拉读取
     item.protocol = selectedProtocol;
     const isLovart = isLovartContext(item, selectedProtocol);
+    item.chat_api_mode = normalizeChatApiMode(
+        item.id === 'modelscope' || item.id === 'runninghub' || item.id === 'volcengine' || isLovart || CLI_PROTOCOLS.has(selectedProtocol) || selectedProtocol === 'gemini'
+            ? 'chat'
+            : (chatApiModeInput?.value || item.chat_api_mode)
+    );
     item.image_request_mode = normalizeImageRequestMode(
         item.id === 'modelscope' || item.id === 'runninghub' || item.id === 'volcengine' || isLovart || CLI_PROTOCOLS.has(selectedProtocol)
             ? 'openai'
@@ -2723,6 +2729,11 @@ function renderEditor(){
         imageRequestModeInput.disabled = Boolean(lockedApi) || item.id === 'modelscope' || item.id === 'runninghub' || item.id === 'volcengine' || isLovart || CLI_PROTOCOLS.has(String(protocolInput?.value || item.protocol || '').toLowerCase());
         imageRequestModeInput.title = lockedApi ? '推荐平台使用固定图片协议' : '';
     }
+    if(chatApiModeInput){
+        const protoNow = String(protocolInput?.value || item.protocol || 'openai').toLowerCase();
+        chatApiModeInput.value = normalizeChatApiMode(item.chat_api_mode);
+        chatApiModeInput.disabled = item.id === 'modelscope' || item.id === 'runninghub' || item.id === 'volcengine' || isLovart || CLI_PROTOCOLS.has(protoNow) || protoNow === 'gemini';
+    }
     if(imageEditRouteInput){
         imageEditRouteInput.value = normalizeImageEditRoute(item.image_edit_route);
         imageEditRouteInput.disabled = item.id === 'modelscope' || item.id === 'runninghub' || item.id === 'volcengine' || isLovart || CLI_PROTOCOLS.has(String(protocolInput?.value || item.protocol || '').toLowerCase());
@@ -3179,6 +3190,16 @@ function applyDetectedImageRequestMode(mode){
     item.image_request_mode = detected;
     return changed;
 }
+function applyDetectedChatApiMode(mode){
+    const item = provider();
+    if(!item || !chatApiModeInput) return false;
+    const detected = normalizeChatApiMode(mode);
+    const changed = normalizeChatApiMode(item.chat_api_mode) !== detected || normalizeChatApiMode(chatApiModeInput.value) !== detected;
+    chatApiModeInput.value = detected;
+    item.chat_api_mode = detected;
+    if(changed) renderBento();
+    return changed;
+}
 function applyDetectedProtocol(protocol){
     const item = provider();
     const detected = String(protocol || '').toLowerCase();
@@ -3291,6 +3312,7 @@ async function probeAsync(opts = {}){
             applyDetectedProtocol(detectedProtocol || (isAsync ? 'apimart' : 'openai'));
         }
         if(data.image_request_mode) applyDetectedImageRequestMode(data.image_request_mode);
+        if(data.chat_api_mode) applyDetectedChatApiMode(data.chat_api_mode);
         const rawJson = JSON.stringify(data.raw, null, 2);
         const probeMessage = String(data.message || '');
         const hideTasksEndpointTip = probeMessage.includes('/v1/tasks/');
@@ -3360,6 +3382,7 @@ async function testConnection(opts = {}){
                 applyDetectedProtocol(detectedProtocol);
             }
             if(data.image_request_mode) applyDetectedImageRequestMode(data.image_request_mode);
+        if(data.chat_api_mode) applyDetectedChatApiMode(data.chat_api_mode);
             // 存入 picker 状态并启用「选择模型」按钮，但不自动弹出
             lastFetchedAll = data.all || [];
             lastFetchedSuggestion = {
@@ -3677,6 +3700,7 @@ async function fetchModels(){
             applyDetectedProtocol(detectedProtocol);
         }
         if(data.image_request_mode) applyDetectedImageRequestMode(data.image_request_mode);
+        if(data.chat_api_mode) applyDetectedChatApiMode(data.chat_api_mode);
         // 启用「选择模型」按钮，并 statusbar 显示已拉取数量
         const openBtn = document.getElementById('openPickerBtn');
         if(openBtn){ openBtn.disabled = false; openBtn.style.opacity = '1'; }
@@ -4067,7 +4091,7 @@ function addProvider(){
     let index = 2;
     while(providers.some(item => item.id === id)) id = `custom-api-${index++}`;
     requestAnimationFrame(playPanelEnter);
-    providers.push({id, name:'API', base_url:'', protocol:'openai', image_request_mode:'openai', image_edit_route:'general', image_generation_endpoint:'', image_edit_endpoint:'', enabled:true, primary:false, image_models:[], chat_models:[], video_models:[], audio_models:[], has_key:false, key_preview:''});
+    providers.push({id, name:'API', base_url:'', protocol:'openai', chat_api_mode:'chat', image_request_mode:'openai', image_edit_route:'general', image_generation_endpoint:'', image_edit_endpoint:'', enabled:true, primary:false, image_models:[], chat_models:[], video_models:[], audio_models:[], has_key:false, key_preview:''});
     selectedId = id;
     renderEditor();
 }
@@ -4408,6 +4432,7 @@ async function saveProviders(){
                 name:item.name,
                 base_url:item.base_url,
                 protocol:(item.id === 'modelscope') ? 'openai' : item.id === 'runninghub' ? 'runninghub' : item.id === 'volcengine' ? 'volcengine' : item.id === 'lovart' ? 'lovart' : (item.protocol || 'openai'),
+                chat_api_mode:normalizeChatApiMode(item.chat_api_mode),
                 image_request_mode:item.image_request_mode || 'openai',
                 image_edit_route:item.image_edit_route || 'general',
                 image_generation_endpoint:item.image_generation_endpoint || '',
@@ -4535,7 +4560,12 @@ window.onload = () => {
         if(!item) return;
         item.image_edit_route = normalizeImageEditRoute(imageEditRouteInput.value);
     });
-    [imageRequestModeInput, maxConcurrencyInput, useProxyInput, protocolInput].forEach(el => el && el.addEventListener('change', () => { updateProviderAdvancedBrief(); renderBento(); }));
+    if(chatApiModeInput) chatApiModeInput.addEventListener('change', () => {
+        const item = provider();
+        if(!item) return;
+        item.chat_api_mode = normalizeChatApiMode(chatApiModeInput.value);
+    });
+    [chatApiModeInput, imageRequestModeInput, maxConcurrencyInput, useProxyInput, protocolInput].forEach(el => el && el.addEventListener('change', () => { updateProviderAdvancedBrief(); renderBento(); }));
     if(baseInput) baseInput.addEventListener('input', renderBentoHead);
     if(nameInput) nameInput.addEventListener('input', () => { if(editorTitle) editorTitle.textContent = nameInput.value.trim() || provider()?.id || ''; });
     if(maxConcurrencyInput) maxConcurrencyInput.addEventListener('change', () => {
@@ -4848,6 +4878,10 @@ function recordConnResult(id, result){
 }
 const PROTOCOL_LABELS = {openai:'OpenAI 直连', apimart:'异步协议', gemini:'Gemini', volcengine:'方舟 / Ark', runninghub:'RunningHub', jimeng:'即梦 CLI', codex:'Codex CLI', 'gemini-cli':'Antigravity CLI', lovart:'Lovart 设计代理'};
 const IMAGE_MODE_LABELS = {'openai':'OpenAI 标准', 'openai-json':'OpenAI JSON', 'openai-video-proxy':'OpenAI 中转', 'openai-responses':'OpenAI RS'};
+const CHAT_API_MODE_LABELS = {'chat':'Chat Completions（标准）', 'responses':'Responses API（/v1/responses）'};
+function normalizeChatApiMode(value){
+    return String(value || '').trim().toLowerCase() === 'responses' ? 'responses' : 'chat';
+}
 const CONCURRENCY_STEPS = [0, 1, 2, 3, 4, 6, 8];
 function providerGroupName(item){
     if(!item) return '平台';
@@ -4911,6 +4945,12 @@ function renderBento(){
     renderConnTile();
     optionButtons(document.getElementById('protoOpts'), protocolInput, ['openai', 'apimart', 'gemini', 'volcengine'], PROTOCOL_LABELS, {lockedNote:'固定协议'});
     optionButtons(document.getElementById('imgModeOpts'), imageRequestModeInput, ['openai', 'openai-json', 'openai-video-proxy', 'openai-responses'], IMAGE_MODE_LABELS, {lockedNote:'固定图片协议'});
+    const protoCur = String(protocolInput?.value || item.protocol || 'openai').toLowerCase();
+    const chatTile = document.getElementById('chatModeTile');
+    const hideChatMode = item.id === 'modelscope' || item.id === 'runninghub' || item.id === 'volcengine' || isLovartContext(item, protoCur) || CLI_PROTOCOLS.has(protoCur) || protoCur === 'gemini';
+    if(chatApiModeInput) chatApiModeInput.disabled = hideChatMode;
+    if(chatTile) chatTile.hidden = hideChatMode;
+    optionButtons(document.getElementById('chatModeOpts'), chatApiModeInput, ['chat', 'responses'], CHAT_API_MODE_LABELS);
     const proxyOpts = document.getElementById('proxyOpts');
     optionButtons(proxyOpts, useProxyInput, ['auto', 'on', 'off'], {auto:'跟随全局', on:'走代理', off:'直连'});
     const n = normalizeMaxConcurrency(maxConcurrencyInput?.value);

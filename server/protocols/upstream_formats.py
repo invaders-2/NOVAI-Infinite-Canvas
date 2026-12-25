@@ -15,13 +15,14 @@ import os
 import re
 from typing import Any, Dict
 
-from server.protocols import thinking
+from server.protocols import chat_to_responses, thinking
 
 ENV_RESPONSES_PASSTHROUGH = "NOVAI_RESPONSES_PASSTHROUGH"
 ENV_CLAUDE_MESSAGES = "NOVAI_CLAUDE_MESSAGES"
 ENV_NATIVE_WEB_SEARCH = "NOVAI_NATIVE_WEB_SEARCH"
 
 FLAG_RESPONSES_API = "responses_api"
+FLAG_CHAT_API_MODE = "chat_api_mode"
 FLAG_MESSAGES_API = "messages_api"
 FLAG_NATIVE_WEB_SEARCH = "native_web_search"
 
@@ -57,6 +58,13 @@ def _switch(name: str) -> str:
     return ""
 
 
+def chat_api_mode_is_responses(provider: Any) -> bool:
+    """平台在设置页显式选择了「对话接口：Responses API」。"""
+    if not isinstance(provider, dict):
+        return False
+    return str(provider.get(FLAG_CHAT_API_MODE) or "").strip().lower() == "responses"
+
+
 def responses_passthrough_enabled(provider: Any) -> bool:
     """D3：这个平台要不要把 /v1/responses 原样转给上游 Responses 接口。"""
     mode = _switch(ENV_RESPONSES_PASSTHROUGH)
@@ -64,7 +72,11 @@ def responses_passthrough_enabled(provider: Any) -> bool:
         return False
     if mode == SWITCH_ON:
         return True
-    return provider_flag(provider, FLAG_RESPONSES_API)
+    if chat_api_mode_is_responses(provider) or provider_flag(provider, FLAG_RESPONSES_API):
+        return True
+    if isinstance(provider, dict) and chat_to_responses.is_auto_responses_base(provider.get("base_url")):
+        return True
+    return False
 
 
 # 平台没声明 responses_api 时，只有「直连实测过 /v1/responses 可用」的平台 + 模型族才走透传。

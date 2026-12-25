@@ -1479,6 +1479,18 @@ input[type="checkbox"].toggle-switch { transition: all 0.2s cubic-bezier(0.22,0.
                                             </select>
                             </div>
                         </div>
+                        <!-- 对话接口 -->
+                        <div class="bt s2 bt-chatmode chat-api-mode-field" id="chatModeTile">
+                            <div class="bt-h"><i data-lucide="message-square"></i><span>对话接口</span></div>
+                            <div class="bt-opts bt-opts-row" id="chatModeOpts"></div>
+                            <div class="bt-sub">大多数平台选标准；若站点提示已停用 /v1/chat/completions，请切换为 Responses API</div>
+                            <div class="bt-hidden-select chat-api-mode-wrap">
+                                            <select id="chatApiModeInput" title="对话接口">
+                                                <option value="chat">Chat Completions（标准）</option>
+                                                <option value="responses">Responses API（/v1/responses）</option>
+                                            </select>
+                            </div>
+                        </div>
                         <!-- 同时生成 -->
                         <div class="bt s2 bt-conc" id="concTile">
                             <div class="bt-h"><i data-lucide="timer"></i><span>同时生成</span></div>

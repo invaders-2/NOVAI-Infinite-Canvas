@@ -126,6 +126,8 @@ from server.mcp import registry as _mcp_registry
 # 思考强度真值源 / 协议更新包（纯数据与映射，无反向依赖）
 from server.protocols import thinking as _thinking
 from server.protocols import protocol_updates as _protocol_updates
+from server.protocols import chat_to_responses as _chat_responses
+from server.protocols import upstream_formats as _upstream_formats
 
 # Windows 上 stdout/stderr 默认用本地代码页（英文系统为 cp1252），打印中文会抛
 # UnicodeEncodeError——后端启动阶段一行中文日志就能让 FastAPI 启动失败、整个后端起不来。
@@ -2828,6 +2830,12 @@ def normalize_endpoint_override(value, label):
         raise HTTPException(status_code=400, detail=f"{label} 需要以 /v1/... 开头，或填写完整 http(s) 地址")
     return endpoint
 
+SUPPORTED_CHAT_API_MODES = {"chat", "responses"}
+
+def normalize_chat_api_mode(value):
+    mode = str(value or "").strip().lower()
+    return mode if mode in SUPPORTED_CHAT_API_MODES else "chat"
+
 def normalize_image_request_mode(value):
     mode = str(value or "").strip().lower()
     return mode if mode in SUPPORTED_IMAGE_REQUEST_MODES else "openai"
@@ -2968,6 +2976,7 @@ def normalize_provider(item):
         "name": name,
         "base_url": base_url,
         "protocol": protocol,
+        "chat_api_mode": normalize_chat_api_mode(item.get("chat_api_mode")),
         "image_request_mode": image_request_mode,
         "image_generation_endpoint": image_generation_endpoint,
         "image_edit_endpoint": image_edit_endpoint,
@@ -3566,7 +3575,7 @@ def provider_view_video_models(provider, models):
 
 # 注册表（config/providers.json）的只读下发：前端「推荐平台」卡片与「添加平台」预填都从这里取，
 # 供应商的地址 / 协议 / 模型清单不再各自在前端源码里抄一份。注册表本来就不含密钥，这里也不再补。
-REGISTRY_PRESET_FIELDS = ("id", "name", "base_url", "protocol", "image_request_mode", "auth",
+REGISTRY_PRESET_FIELDS = ("id", "name", "base_url", "protocol", "chat_api_mode", "image_request_mode", "auth",
                           "docs_url", "register_url", "base_url_aliases", "default_models", "notes")
 
 def public_registry_presets() -> List[Dict[str, Any]]:
@@ -7150,6 +7159,7 @@ class ApiProviderPayload(BaseModel):
     name: str = ""
     base_url: str = ""
     protocol: str = "openai"
+    chat_api_mode: str = "chat"
     image_request_mode: str = "openai"
     image_generation_endpoint: str = ""
     image_edit_endpoint: str = ""
@@ -9132,30 +9142,113 @@ def apply_chat_think_fields(body, think_fields):
     return body
 
 
-async def post_chat_with_think(client, url, headers, body, think_fields):
-    """发上游对话请求；推理参数被 400 拒绝时去掉这些字段再重试一次，不让用户请求失败。"""
+def _responses_fallback_allowed() -> bool:
+    return str(os.environ.get(_upstream_formats.ENV_RESPONSES_PASSTHROUGH) or "").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _should_use_responses_api(url, provider=None) -> bool:
+    raw_url = str(url or "").strip().rstrip("/").lower()
+    if not raw_url.endswith("/chat/completions"):
+        return False
+    if not _responses_fallback_allowed():
+        return False
+    if isinstance(provider, dict):
+        if _upstream_formats.chat_api_mode_is_responses(provider):
+            return True
+        if _upstream_formats.provider_flag(provider, _upstream_formats.FLAG_RESPONSES_API):
+            return True
+    return _chat_responses.is_auto_responses_base(url)
+
+
+def _remember_responses_for(url, provider=None) -> None:
+    _chat_responses.remember_responses_base(url)
+    if isinstance(provider, dict) and provider.get("base_url"):
+        _chat_responses.remember_responses_base(provider.get("base_url"))
+
+
+async def _post_chat_via_responses(client, url, headers, body, think_fields):
+    responses_url = _chat_responses.responses_url_from_chat_url(url)
+    resp_body = _chat_responses.chat_request_to_responses(body)
+    response = await client.post(responses_url, headers=headers, json=resp_body)
+    if (think_fields or resp_body.get("reasoning")) and _thinking.think_fields_rejected(response.status_code, response.text):
+        retry_body = {k: v for k, v in resp_body.items() if k != "reasoning"}
+        _log_think_fallback(responses_url, think_fields or {"reasoning": resp_body.get("reasoning")})
+        response = await client.post(responses_url, headers=headers, json=retry_body)
+    return _chat_responses.adapt_non_stream_response(response, fallback_model=str((body or {}).get("model") or ""))
+
+
+async def post_chat_with_think(client, url, headers, body, think_fields=None, provider=None):
+    """发上游对话请求；支持 Responses API 切换与自动兜底，以及推理参数 400 自动降级。"""
     think_fields = think_fields or {}
+    if _should_use_responses_api(url, provider):
+        return await _post_chat_via_responses(client, url, headers, body, think_fields)
     response = await client.post(url, headers=headers, json=body)
-    if think_fields and _thinking.think_fields_rejected(response.status_code, response.text):
+    resp_status = int(getattr(response, "status_code", 0) or 0)
+    resp_text = str(getattr(response, "text", "") or "") if resp_status >= 400 else ""
+    if (_responses_fallback_allowed()
+            and resp_status >= 400
+            and str(url or "").strip().rstrip("/").lower().endswith("/chat/completions")
+            and _chat_responses.is_chat_completions_disabled(resp_status, resp_text)):
+        _remember_responses_for(url, provider)
+        print(f"[Chat] 上游停用 /chat/completions，自动切换 /responses：{url}", flush=True)
+        return await _post_chat_via_responses(client, url, headers, body, think_fields)
+    if think_fields and resp_status >= 400 and _thinking.think_fields_rejected(resp_status, resp_text):
         retry_body = _thinking.strip_think_fields(body, think_fields)
         _log_think_fallback(url, think_fields)
         return await client.post(url, headers=headers, json=retry_body)
     return response
 
+
 @contextlib.asynccontextmanager
-async def chat_stream_with_think(client, url, headers, body, think_fields):
+async def _stream_chat_via_responses(client, url, headers, body, think_fields):
+    responses_url = _chat_responses.responses_url_from_chat_url(url)
+    request_body = _chat_responses.chat_request_to_responses(body)
+    fallback_model = str((body or {}).get("model") or "")
+    for attempt in (0, 1):
+        request = client.build_request("POST", responses_url, headers=headers, json=request_body)
+        response = await client.send(request, stream=True)
+        if attempt == 0 and (think_fields or request_body.get("reasoning")) and response.status_code == 400:
+            body_text = (await response.aread()).decode("utf-8", errors="ignore")
+            if _thinking.think_fields_rejected(response.status_code, body_text):
+                _log_think_fallback(responses_url, think_fields or {"reasoning": request_body.get("reasoning")})
+                request_body = {k: v for k, v in request_body.items() if k != "reasoning"}
+                await response.aclose()
+                continue
+        adapted = _chat_responses.AdaptedStreamResponse(response, fallback_model=fallback_model)
+        try:
+            yield adapted, request_body
+        finally:
+            await adapted.aclose()
+        return
+
+
+@contextlib.asynccontextmanager
+async def chat_stream_with_think(client, url, headers, body, think_fields=None, provider=None):
     """流式请求的上下文管理器：yield (response, 实际发出的 body)。
 
+    支持平台声明或自动检测到 /chat/completions 停用时无缝切换 /responses；
     推理参数被上游 400 拒绝时，关掉这次响应、去掉这些字段再开一次，不让用户请求失败。
     """
     think_fields = think_fields or {}
+    if _should_use_responses_api(url, provider):
+        async with _stream_chat_via_responses(client, url, headers, body, think_fields) as pair:
+            yield pair
+        return
     request_body = body
+    is_chat_url = str(url or "").strip().rstrip("/").lower().endswith("/chat/completions")
     for attempt in (0, 1):
         request = client.build_request("POST", url, headers=headers, json=request_body)
         response = await client.send(request, stream=True)
-        if attempt == 0 and think_fields and response.status_code == 400:
+        if attempt == 0 and 400 <= response.status_code < 500 and response.status_code not in (401, 403):
             body_text = (await response.aread()).decode("utf-8", errors="ignore")
-            if _thinking.think_fields_rejected(response.status_code, body_text):
+            if is_chat_url and _responses_fallback_allowed() and _chat_responses.is_chat_completions_disabled(response.status_code, body_text):
+                await response.aclose()
+                _remember_responses_for(url, provider)
+                print(f"[Chat] 流式请求上游停用 /chat/completions，自动切换 /responses：{url}", flush=True)
+                async with _stream_chat_via_responses(client, url, headers, body, think_fields) as pair:
+                    yield pair
+                return
+            if think_fields and response.status_code == 400 and _thinking.think_fields_rejected(response.status_code, body_text):
                 _log_think_fallback(url, think_fields)
                 request_body = _thinking.strip_think_fields(body, think_fields)
                 await response.aclose()
@@ -20040,6 +20133,8 @@ def friendly_image_error_detail(text, size="", model=""):
         return "上游（Azure/OpenAI 系）内容安全系统拒绝了本次生图请求。可能是提示词或参考图触发了内容审核。请改写提示词、避免敏感/暴力/成人/名人/版权角色等描述；若使用了人物参考图，可换一张图再试。这是上游平台的审核策略，并非本系统报错。"
     if "rate limit" in lower_text or "429" in lower_text:
         return "请求过于频繁，已被上游限流（已自动退避重试 3 次仍失败）。请稍等一分钟再试，或减少同时生成的数量。"
+    if _chat_responses.is_chat_completions_disabled(400, raw_text):
+        return "该平台已停用常规对话接口（/v1/chat/completions），请在「API 设置」中将该平台的「对话接口」切换为「Responses API」后重试。"
     if "unauthorized" in lower_text or "401" in lower_text:
         return "API Key 无效或已过期，请到「API 设置」检查 Key。"
     friendly_common = friendly_upstream_common_error(text)
@@ -20085,6 +20180,8 @@ def friendly_chat_error_detail(text, model="", provider=None):
                 f"如果你现在填的是模型名，请改成已开通的推理接入点 ID（`ep-...`）；"
                 f"如果已经是 `ep-...`，请检查这个接入点是否绑定了聊天模型、区域是否正确、以及账号是否有调用权限。"
             )
+    if _chat_responses.is_chat_completions_disabled(400, raw_text):
+        return "该平台已停用常规对话接口（/v1/chat/completions），请在「API 设置」中将该平台的「对话接口」切换为「Responses API」后重试。"
     if "unauthorized" in lower_text or "401" in lower_text:
         return "API Key 无效或已过期，请到「API 设置」检查 Key。"
     if "rate limit" in lower_text or "429" in lower_text:
@@ -22824,10 +22921,13 @@ async def decide_chat_agent_action(payload, conversation, refs):
             req_body = {"model": model, "messages": upstream_messages}
             if is_apimart_provider(provider_cfg):
                 req_body["stream"] = False
-            response = await client.post(
+            response = await post_chat_with_think(
+                client,
                 f"{chat_base}/chat/completions",
-                headers=chat_hdrs,
-                json=req_body,
+                chat_hdrs,
+                req_body,
+                None,
+                provider=provider_cfg,
             )
             response.raise_for_status()
             raw = response.json()
@@ -22866,10 +22966,13 @@ async def stream_chat_agent_decision(payload, conversation, refs, decision_out):
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, **provider_httpx_proxy(provider_cfg), timeout=AI_REQUEST_TIMEOUT) as client:
             if is_apimart_provider(provider_cfg):
                 # APIMart 不支持流式：仍然整包拿回来，拿到后一次性转发思考内容
-                response = await client.post(
+                response = await post_chat_with_think(
+                    client,
                     f"{chat_base}/chat/completions",
-                    headers=chat_hdrs,
-                    json={"model": model, "messages": upstream_messages, "stream": False},
+                    chat_hdrs,
+                    {"model": model, "messages": upstream_messages, "stream": False},
+                    None,
+                    provider=provider_cfg,
                 )
                 response.raise_for_status()
                 raw = response.json()
@@ -22879,12 +22982,14 @@ async def stream_chat_agent_decision(payload, conversation, refs, decision_out):
                     reasoning_parts.append(reasoning_text)
                     yield {"type": "reasoning", "delta": reasoning_text}
             else:
-                async with client.stream(
-                    "POST",
+                async with chat_stream_with_think(
+                    client,
                     f"{chat_base}/chat/completions",
-                    headers=chat_hdrs,
-                    json={"model": model, "messages": upstream_messages, "stream": True},
-                ) as response:
+                    chat_hdrs,
+                    {"model": model, "messages": upstream_messages, "stream": True},
+                    None,
+                    provider=provider_cfg,
+                ) as (response, _sent_body):
                     if response.status_code >= 400:
                         body = (await response.aread()).decode("utf-8", errors="ignore")
                         raise RuntimeError(f"上游接口错误：{body[:300]}")
@@ -22969,7 +23074,7 @@ async def build_chat_text_reply(payload, conversation):
             req_body = {"model": model, "messages": upstream_messages}
             if is_apimart:
                 req_body["stream"] = False
-            response = await client.post(f"{chat_base}/chat/completions", headers=chat_hdrs, json=req_body)
+            response = await post_chat_with_think(client, f"{chat_base}/chat/completions", chat_hdrs, req_body, None, provider=provider_cfg)
             response.raise_for_status()
             raw = response.json()
     except httpx.HTTPStatusError as exc:
@@ -25908,13 +26013,15 @@ async def analyze_image_subject(raw_url: str):
             {"type": "image_url", "image_url": {"url": ref_url}},
         ]
         async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(None)) as client:
-            response = await client.post(
+            response = await post_chat_with_think(
+                client,
                 f"{chat_base}/chat/completions",
-                headers=chat_hdrs,
-                json={"model": mdl, "messages": [
+                chat_hdrs,
+                {"model": mdl, "messages": [
                     {"role": "system", "content": sys_p},
                     {"role": "user", "content": content},
                 ]},
+                None,
             )
             response.raise_for_status()
             raw = response.json()
@@ -30471,6 +30578,7 @@ class TestConnectionPayload(BaseModel):
     use_proxy: str = "auto"
     provider_id: str = ""
     protocol: str = "openai"
+    chat_api_mode: str = "chat"
     image_request_mode: str = "openai"
     lovart_access_key: str = ""
     lovart_secret_key: str = ""
@@ -30644,6 +30752,29 @@ async def probe_openai_compat_bearer_endpoint(client, base_url: str, api_key: st
         return False, {"status": response.status_code, "message": "API Key 无效或无权限", "raw": raw}
     if looks_like_html_response(response.text):
         return False, {"status": response.status_code, "message": "OpenAI 兼容入口返回 HTML，Base URL 可能不是 API 地址", "raw": raw}
+    if _chat_responses.is_chat_completions_disabled(response.status_code, response.text):
+        resp_url = f"{root}/responses"
+        resp2 = await client.post(
+            resp_url,
+            headers={**upstream_model_headers(api_key, "openai", resp_url), "Content-Type": "application/json"},
+            json={"input": []},
+        )
+        try:
+            raw2 = resp2.json() if resp2.text else {}
+        except Exception:
+            raw2 = resp2.text[:500]
+        if resp2.status_code in (401, 403):
+            return False, {"status": resp2.status_code, "message": "API Key 无效或无权限", "raw": raw2}
+        if looks_like_html_response(resp2.text):
+            return False, {"status": resp2.status_code, "message": "OpenAI Responses 入口返回 HTML，Base URL 可能不是 API 地址", "raw": raw2}
+        if resp2.status_code < 500 and resp2.status_code != 404:
+            _chat_responses.remember_responses_base(root)
+            return True, {
+                "status": resp2.status_code,
+                "message": "OpenAI Responses 接口可达（已自动识别为 Responses API）",
+                "chat_api_mode": "responses",
+                "raw": raw2,
+            }
     if response.status_code < 500:
         return True, {"status": response.status_code, "message": "OpenAI 兼容 Bearer 鉴权入口可达", "raw": raw}
     return False, {"status": response.status_code, "message": f"OpenAI 兼容入口服务端错误 {response.status_code}", "raw": raw}
@@ -31106,11 +31237,13 @@ async def probe_async_endpoint(payload: TestConnectionPayload):
                 # 仅当 /v1/chat/completions 确实存在（返回 2xx 或我们发空 messages 触发的 400 等，而非 404 路径不存在）
                 # 才判为 OpenAI 兼容；404 说明该路径不存在，留给后面的方舟探测。
                 if compat_ok and (compat_probe.get("status") or 0) != 404:
+                    detected_chat_mode = normalize_chat_api_mode(compat_probe.get("chat_api_mode") or getattr(payload, "chat_api_mode", ""))
                     return {
                         "ok": True,
                         "protocol": "openai",
+                        "chat_api_mode": detected_chat_mode,
                         "status_code": compat_probe.get("status") or openai_probe.get("status") or sc,
-                        "message": "OpenAI 兼容入口可达（该站未提供 /v1/models，模型请手动填写）",
+                        "message": compat_probe.get("message") if detected_chat_mode == "responses" else "OpenAI 兼容入口可达（该站未提供 /v1/models，模型请手动填写）",
                         "raw": {"async_probe": async_probe, "openai_probe": openai_probe.get("raw"), "openai_compat_probe": compat_probe.get("raw")},
                         "model_count": 0,
                         "image_models": [],
@@ -36710,10 +36843,13 @@ async def _pi_llm_call(payload, message, system_prompt, images, videos):
     upstream_messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
     upstream_messages.append({"role": "user", "content": content_parts})
     async with httpx.AsyncClient(http2=False, verify=_SSL_CONTEXT, timeout=AI_REQUEST_TIMEOUT, **provider_httpx_proxy(prov)) as client:
-        response = await client.post(
+        response = await post_chat_with_think(
+            client,
             f"{chat_base}/chat/completions",
-            headers=chat_hdrs,
-            json={"model": mdl, "messages": upstream_messages},
+            chat_hdrs,
+            {"model": mdl, "messages": upstream_messages},
+            None,
+            provider=prov,
         )
         response.raise_for_status()
         raw = response.json()
@@ -36893,6 +37029,7 @@ async def _canvas_llm_impl(payload: CanvasLLMRequest):
                 chat_hdrs,
                 req_body,
                 think_fields,
+                provider=_llm_provider,
             )
             response.raise_for_status()
             if not response.content:
@@ -36974,7 +37111,7 @@ async def _canvas_llm_stream_impl(payload: CanvasLLMRequest, charge=None):
                 apply_chat_think_fields(req_body, think_fields)
                 if is_apimart_provider(_llm_provider):
                     fit_apimart_chat_request_to_gateway(req_body)
-                async with chat_stream_with_think(client, f"{chat_base}/chat/completions", chat_hdrs, req_body, think_fields) as (response, _sent_body):
+                async with chat_stream_with_think(client, f"{chat_base}/chat/completions", chat_hdrs, req_body, think_fields, provider=_llm_provider) as (response, _sent_body):
                     if response.status_code >= 400:
                         body = (await response.aread()).decode("utf-8", errors="ignore")
                         friendly = friendly_chat_error_detail(body, model, _llm_provider)
@@ -39935,10 +40072,13 @@ async def caption_images_with_provider(abs_paths, prompt, provider_id, model, ms
                     req_body["max_tokens"] = int(max_tokens)
                 if is_apimart:
                     req_body["stream"] = False
-                response = await client.post(
+                response = await post_chat_with_think(
+                    client,
                     f"{chat_base}/chat/completions",
-                    headers=chat_hdrs,
-                    json=req_body,
+                    chat_hdrs,
+                    req_body,
+                    None,
+                    provider=llm_provider,
                 )
                 response.raise_for_status()
                 raw = response.json()
@@ -40849,6 +40989,7 @@ async def chat(payload: ChatRequest, request: Request, x_user_id: str = Header(d
                     chat_hdrs,
                     conv_req_body,
                     conv_think_fields,
+                    provider=_conv_provider,
                 )
                 response.raise_for_status()
                 raw = response.json()
@@ -41244,6 +41385,7 @@ async def chat_stream(payload: ChatRequest, request: Request, x_user_id: str = H
                     chat_hdrs,
                     stream_body,
                     stream_think_fields,
+                    provider=_stream_provider,
                 ) as (response, _sent_body):
                     if response.status_code >= 400:
                         detail = await response.aread()
@@ -62136,7 +62278,7 @@ async def agent_generate_plan(canvas_id, instruction, context, provider="comfly"
                 req_body = {"model": mdl, "messages": upstream_messages}
                 if is_apimart_provider(provider_cfg):
                     req_body["stream"] = False
-                response = await client.post(f"{chat_base}/chat/completions", headers=chat_hdrs, json=req_body)
+                response = await post_chat_with_think(client, f"{chat_base}/chat/completions", chat_hdrs, req_body, None, provider=provider_cfg)
                 response.raise_for_status()
                 raw = response.json()
         except httpx.HTTPStatusError as exc:
@@ -67521,7 +67663,8 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
             body["stream"] = False
         _agent_apply_user_text_metadata(chat, body)
         response = await post_chat_with_think(client, f"{chat['base']}/chat/completions",
-                                              chat["headers"], body, think_fields)
+                                              chat["headers"], body, think_fields,
+                                              provider=chat.get("provider_cfg"))
         response.raise_for_status()
         return response.json()
 
@@ -68316,7 +68459,8 @@ async def _agent_run_stream_chat(chat, messages, tools=None):
                                      **provider_httpx_proxy(chat.get("provider_cfg")),
                                      timeout=stream_client_timeout) as client:
             async with chat_stream_with_think(client, f"{chat['base']}/chat/completions",
-                                              chat["headers"], body, think_fields) as (response, _sent_body):
+                                              chat["headers"], body, think_fields,
+                                              provider=chat.get("provider_cfg")) as (response, _sent_body):
                 if response.status_code >= 400:
                     detail = (await response.aread()).decode("utf-8", errors="ignore")
                     raise AgentRunError(f"上游模型接口错误 {detail[:200]}", code="provider_http_error")
@@ -68462,7 +68606,8 @@ async def _agent_run_stream_text(chat, messages):
                                      **provider_httpx_proxy(chat.get("provider_cfg")),
                                      timeout=stream_client_timeout) as client:
             async with chat_stream_with_think(client, f"{chat['base']}/chat/completions",
-                                              chat["headers"], body, think_fields) as (response, _sent_body):
+                                              chat["headers"], body, think_fields,
+                                              provider=chat.get("provider_cfg")) as (response, _sent_body):
                 if response.status_code >= 400:
                     detail = (await response.aread()).decode("utf-8", errors="ignore")
                     raise AgentRunError(f"上游模型接口错误 {detail[:200]}", code="provider_http_error")

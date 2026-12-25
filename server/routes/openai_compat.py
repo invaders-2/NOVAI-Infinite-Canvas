@@ -24,6 +24,8 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from server import net_proxy
+from server.protocols import chat_to_responses as _chat_responses
+from server.protocols import upstream_formats as _upstream_formats
 from server.routes.deps import deps
 from server.super_assistant import run_tokens
 from server.super_assistant import token as local_token
@@ -370,9 +372,24 @@ async def chat_completions(request: Request, authorization: str = Header(default
         except Exception:
             pass
 
+    use_responses = _upstream_formats.responses_passthrough_enabled(provider) or _chat_responses.is_auto_responses_base(base)
     try:
         async with _upstream_client(provider) as client:
-            response = await client.post("%s/chat/completions" % base, headers=headers, json=body)
+            if use_responses:
+                resp_body = _chat_responses.chat_request_to_responses(body)
+                response = await client.post("%s/responses" % base, headers=headers, json=resp_body)
+                response = _chat_responses.adapt_non_stream_response(response, fallback_model=model)
+            else:
+                response = await client.post("%s/chat/completions" % base, headers=headers, json=body)
+                if (int(getattr(response, "status_code", 0) or 0) >= 400
+                        and _chat_responses.is_chat_completions_disabled(
+                            getattr(response, "status_code", 0), getattr(response, "text", ""))):
+                    _chat_responses.remember_responses_base(base)
+                    if isinstance(provider, dict) and provider.get("base_url"):
+                        _chat_responses.remember_responses_base(provider.get("base_url"))
+                    resp_body = _chat_responses.chat_request_to_responses(body)
+                    response = await client.post("%s/responses" % base, headers=headers, json=resp_body)
+                    response = _chat_responses.adapt_non_stream_response(response, fallback_model=model)
             response.raise_for_status()
             raw = response.json()
     except httpx.HTTPStatusError as exc:
@@ -406,9 +423,29 @@ async def _stream_upstream(base: str, headers: Dict[str, str], model: str, body:
     reasoning_delta = deps.get("reasoning_delta_from_chat_chunk")
     finish_reason = "stop"
     yield _chunk(model, {"role": "assistant", "content": ""})
+    use_responses = _upstream_formats.responses_passthrough_enabled(provider) or _chat_responses.is_auto_responses_base(base)
     try:
         async with _upstream_client(provider) as client:
-            async with client.stream("POST", "%s/chat/completions" % base, headers=headers, json=body) as response:
+            async def _open_stream(via_responses: bool):
+                if via_responses:
+                    req_b = _chat_responses.chat_request_to_responses(body)
+                    req = client.build_request("POST", "%s/responses" % base, headers=headers, json=req_b)
+                    resp = await client.send(req, stream=True)
+                    return _chat_responses.AdaptedStreamResponse(resp, fallback_model=model)
+                req = client.build_request("POST", "%s/chat/completions" % base, headers=headers, json=body)
+                return await client.send(req, stream=True)
+
+            response = await _open_stream(use_responses)
+            try:
+                if not use_responses and 400 <= response.status_code < 500 and response.status_code not in (401, 403):
+                    raw = await response.aread()
+                    detail_text = raw.decode("utf-8", errors="ignore")
+                    if _chat_responses.is_chat_completions_disabled(response.status_code, detail_text):
+                        await response.aclose()
+                        _chat_responses.remember_responses_base(base)
+                        if isinstance(provider, dict) and provider.get("base_url"):
+                            _chat_responses.remember_responses_base(provider.get("base_url"))
+                        response = await _open_stream(True)
                 if response.status_code >= 400:
                     raw = await response.aread()
                     detail = raw.decode("utf-8", errors="ignore")[:500]
@@ -446,6 +483,8 @@ async def _stream_upstream(base: str, headers: Dict[str, str], model: str, body:
                         finish_reason = reason
                     if delta:
                         yield _chunk(model, delta)
+            finally:
+                await response.aclose()
     except httpx.HTTPError as exc:
         error = {"error": {"message": "请求上游接口失败：%s" % exc, "type": "upstream_error"}}
         yield "data: %s\n\n" % json.dumps(error, ensure_ascii=False)

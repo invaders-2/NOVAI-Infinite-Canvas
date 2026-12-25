@@ -48,6 +48,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from server.agent_engine import redact as engine_redact
 from server.protocols import anthropic_messages as engine_messages
+from server.protocols import chat_to_responses as engine_chat_responses
 from server.protocols import responses_passthrough as engine_passthrough
 from server.protocols import reasoning_cache as engine_reasoning_cache
 from server.protocols import thinking as engine_thinking
@@ -1299,6 +1300,10 @@ async def _stream_chat_attempt(base: str, headers: Dict[str, str], body: Dict[st
                 if response.status_code >= 400:
                     raw = await response.aread()
                     detail = raw.decode("utf-8", errors="ignore")[:500]
+                    if engine_chat_responses.is_chat_completions_disabled(response.status_code, detail):
+                        engine_chat_responses.remember_responses_base(base)
+                        if isinstance(provider, dict) and provider.get("base_url"):
+                            engine_chat_responses.remember_responses_base(provider.get("base_url"))
                     outcome["retry"] = _retry_body_for_400(body, response.status_code, detail,
                                                           reasoning_retry_used, think_degrade_used)
                     outcome["retry_reasoning_required"] = engine_thinking.reasoning_required(
@@ -1453,6 +1458,14 @@ async def complete_responses(provider_id: str, base: str, headers: Dict[str, str
                 response = await client.post("%s/chat/completions" % base, headers=headers, json=request_body)
                 if response.status_code >= 400:
                     detail = str(getattr(response, "text", "") or "")[:500]
+                    if engine_chat_responses.is_chat_completions_disabled(response.status_code, detail):
+                        engine_chat_responses.remember_responses_base(base)
+                        if isinstance(provider, dict) and provider.get("base_url"):
+                            engine_chat_responses.remember_responses_base(provider.get("base_url"))
+                        if engine_formats.responses_passthrough_for(provider or {"base_url": base}, model):
+                            return await passthrough_responses(
+                                base, headers, model, payload, provider or {},
+                                secrets, run_id, provider_id)
                     retry_body = _retry_body_for_400(request_body, response.status_code, detail,
                                                      reasoning_retry_used, think_degrade_used)
                     if retry_body is not None and engine_thinking.reasoning_required(
