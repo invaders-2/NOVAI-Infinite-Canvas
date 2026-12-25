@@ -26,7 +26,6 @@
     GET/PUT /api/cloud/mode                         credits | own_key
     GET  /api/cloud/recharge/packs                  六档积分包（网关增减档不用改客户端）
     POST /api/cloud/recharge      {pack_code|credits|amount_usd}    三选一，返回 checkout_url
-    POST /api/cloud/recharge/redeem {code}          兑换码（卡密）核销入账
     GET  /api/cloud/recharge/orders?limit=50        本人充值订单列表（按时间倒序）
     GET  /api/cloud/recharge/orders/{order_id}      单笔充值订单状态（到账轮询）
 
@@ -116,10 +115,6 @@ class RechargeRequest(BaseModel):
     pack_code: str = ""
     credits: Optional[float] = None
     amount_usd: Optional[float] = None
-
-
-class RedeemRequest(BaseModel):
-    code: str = ""
 
 
 class DeletionRequest(BaseModel):
@@ -629,21 +624,6 @@ async def cloud_recharge(payload: RechargeRequest):
     except CloudError as error:
         if error.status_code == 401:
             await _drop_session("recharge")
-        return _fail(error)
-
-
-@router.post("/recharge/redeem")
-async def cloud_recharge_redeem(payload: RedeemRequest):
-    if not account.token():
-        return _fail(CloudError(401, "CLOUD_SESSION_EXPIRED", client.MSG_SESSION_EXPIRED))
-    clean_code = str(payload.code or "").strip()
-    if not clean_code or len(clean_code) > 64:
-        return _fail(CloudError(400, "invalid_redeem_code", "请输入有效的兑换码"))
-    try:
-        return await client.recharge_redeem(account.token(), clean_code)
-    except CloudError as error:
-        if error.status_code == 401:
-            await _drop_session("recharge_redeem")
         return _fail(error)
 
 

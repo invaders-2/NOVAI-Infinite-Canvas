@@ -12,7 +12,6 @@ import {
     loadCharges,
     loadCloud,
     orderStatusLabel,
-    redeemRechargeCode,
 } from '../../lib/cloud.js';
 import {
     POLL_INTERVAL_MS,
@@ -42,11 +41,6 @@ const packsConfigured = ref(true);
 const packsLoading = ref(false);
 const packsError = ref('');
 const baseUrl = ref('');
-const redeemShopUrl = ref('');
-const redeemCode = ref('');
-const redeemBusy = ref(false);
-const redeemError = ref('');
-const redeemOkMsg = ref('');
 
 // 订单 & 用量（账单）
 const orders = ref([]);
@@ -141,12 +135,9 @@ function formatDateTime(ts) {
     return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 }
 
-// 历史订单的支付通道：redeem 显示「兑换码」，老 creem 显示「历史通道」，其余统一显示 Waffo。
+// 历史订单的支付通道：老订单 provider 是 creem 时只显示「历史通道」，其余统一显示 Waffo。
 function paymentProviderLabel(provider) {
-    const p = String(provider || '').trim().toLowerCase();
-    if (p === 'redeem') return '兑换码';
-    if (p === 'creem') return '历史通道';
-    return 'Waffo';
+    return String(provider || '').trim().toLowerCase() === 'creem' ? '历史通道' : 'Waffo';
 }
 
 const monthOptions = computed(() => {
@@ -394,7 +385,6 @@ async function loadPacks() {
         packs.value = res.packs;
         packsConfigured.value = res.configured;
         baseUrl.value = res.baseUrl;
-        redeemShopUrl.value = res.redeemShopUrl || '';
     } catch (e) {
         packsError.value = String((e && e.message) || '读取充值档位失败');
     } finally {
@@ -518,58 +508,6 @@ function retryPolling() {
     }
     flowState.value = 'waiting';
     startOrderPolling(activeOrder.value);
-}
-
-async function submitRedeem() {
-    if (redeemBusy.value) return;
-    if (!cloud.loggedIn) {
-        openCloudLogin();
-        return;
-    }
-    const clean = String(redeemCode.value || '').trim();
-    if (!clean) {
-        redeemError.value = '请输入兑换码';
-        redeemOkMsg.value = '';
-        return;
-    }
-    redeemBusy.value = true;
-    redeemError.value = '';
-    redeemOkMsg.value = '';
-    try {
-        const res = await redeemRechargeCode(clean);
-        redeemCode.value = '';
-        const cr = formatCredits(res.credits);
-        redeemOkMsg.value = '+' + cr + ' 积分已到账' + (res.balance !== null ? ' · 当前余额 ' + formatCredits(res.balance) + ' 积分' : '');
-        toast('兑换成功：+' + cr + ' 积分已到账');
-        await Promise.allSettled([loadCloud({ force: true }), loadCharges(true), loadBilling()]);
-    } catch (e) {
-        if (e && e.status === 401) {
-            toast('登录已过期，请重新登录 Shotpad 账号', { danger: true });
-            openCloudLogin();
-        } else {
-            redeemError.value = String((e && e.message) || '兑换失败，请检查兑换码后重试');
-        }
-    } finally {
-        redeemBusy.value = false;
-    }
-}
-
-async function openRedeemShop() {
-    const url = String(redeemShopUrl.value || '').trim();
-    if (!isCheckoutUrlUsable(url)) {
-        redeemError.value = '购买兑换码链接暂未配置，请联系 support@shotpad.cn 或稍后再试';
-        redeemOkMsg.value = '';
-        return;
-    }
-    redeemError.value = '';
-    const api = window.pywebview?.api;
-    if (api?.open_checkout) {
-        try {
-            const ok = await api.open_checkout(url, 'first');
-            if (ok === true) return;
-        } catch (e) {}
-    }
-    openExternal(url);
 }
 
 function exitFlow() {
@@ -759,39 +697,6 @@ onBeforeUnmount(() => {
                     </button>
                 </div>
             </template>
-
-            <!-- 兑换码充值（国内微信 / 支付宝卡密通道） -->
-            <section class="rc-redeem" aria-label="兑换码充值">
-                <div class="rc-redeem-head">
-                    <span class="rc-redeem-title">兑换码充值</span>
-                    <span class="rc-redeem-desc">国内支持微信 / 支付宝购买积分兑换码，粘贴即秒到账</span>
-                </div>
-                <div class="rc-redeem-row">
-                    <input
-                        v-model="redeemCode"
-                        type="text"
-                        class="rc-redeem-input mono"
-                        maxlength="64"
-                        autocomplete="off"
-                        spellcheck="false"
-                        placeholder="输入兑换码，如 SP-XXXX-XXXX-XXXX"
-                        :disabled="redeemBusy"
-                        @keydown.enter.prevent="submitRedeem" />
-                    <button type="button" class="rc-redeem-submit" :disabled="redeemBusy || !redeemCode.trim()" @click="submitRedeem">
-                        {{ redeemBusy ? '兑换中…' : '立即兑换' }}
-                    </button>
-                    <button
-                        type="button"
-                        class="rc-redeem-buy"
-                        :class="{ 'is-unconfigured': !redeemShopUrl }"
-                        :title="redeemShopUrl ? '在浏览器打开购买兑换码页面' : '管理员暂未配置购买链接'"
-                        @click="openRedeemShop">
-                        购买兑换码
-                    </button>
-                </div>
-                <p v-if="redeemError" class="rc-redeem-msg is-err" role="alert">{{ redeemError }}</p>
-                <p v-else-if="redeemOkMsg" class="rc-redeem-msg is-ok" role="status">{{ redeemOkMsg }}</p>
-            </section>
 
             <div class="rc-notes">
                 <p v-if="hasAnyPackEstimate" class="rc-est-note">按 Seedream 5.5 图片与 Seedance 2.5 的 5 秒视频实价估算，积分全部模型通用，实际以所选模型和分辨率为准。</p>
@@ -1115,41 +1020,6 @@ onBeforeUnmount(() => {
 .rc-more-btn :deep(.nv-i) { width: 14px; height: 14px; transition: transform 220ms var(--ease-out); }
 .rc-more-btn :deep(.nv-i.rot) { transform: rotate(180deg); }
 
-/* 兑换码充值横条（无 1px 描边，沿用 --solid 实面 + --fill-1 沉底输入 + 柔和投影） */
-.rc-redeem {
-    max-width: 760px; margin: 28px auto 0; padding: 18px 20px; border-radius: 18px;
-    background: var(--solid); box-shadow: var(--shadow-float);
-}
-.rc-redeem-head {
-    display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
-}
-.rc-redeem-title { font: 600 14px/1.4 var(--font-sans); color: var(--ink); }
-.rc-redeem-desc { font: 400 12.5px/1.5 var(--font-sans); color: var(--ink-3); }
-.rc-redeem-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.rc-redeem-input {
-    flex: 1 1 240px; min-width: 0; height: 40px; padding: 0 14px; border: 0; border-radius: 12px;
-    background: var(--fill-1); color: var(--ink); font-size: 13.5px; outline: none;
-    transition: background 150ms var(--ease-out);
-}
-.rc-redeem-input::placeholder { color: var(--ink-4); font-family: var(--font-sans); }
-.rc-redeem-input:focus { background: var(--fill-2); }
-.rc-redeem-submit, .rc-redeem-buy {
-    flex: none; height: 40px; padding: 0 18px; border: 0; border-radius: 999px;
-    font: 500 13.5px/1 var(--font-sans); cursor: pointer; white-space: nowrap;
-    transition: opacity 150ms var(--ease-out), background 150ms var(--ease-out), transform 120ms var(--ease-out);
-}
-.rc-redeem-submit { background: var(--accent); color: var(--on-accent); }
-.rc-redeem-submit:hover:not(:disabled) { opacity: 0.9; }
-.rc-redeem-submit:active:not(:disabled) { transform: scale(0.98); }
-.rc-redeem-submit:disabled { background: var(--fill-2); color: var(--ink-4); opacity: 1; cursor: default; transform: none; }
-.rc-redeem-buy { background: var(--fill-1); color: var(--ink); }
-.rc-redeem-buy:hover { background: var(--fill-2); }
-.rc-redeem-buy:active { transform: scale(0.98); }
-.rc-redeem-buy.is-unconfigured { color: var(--ink-3); }
-.rc-redeem-msg { margin: 10px 2px 0; font: 400 12.5px/1.5 var(--font-sans); }
-.rc-redeem-msg.is-err { color: var(--danger); }
-.rc-redeem-msg.is-ok { color: var(--ink-2); font-weight: 500; }
-
 .rc-notes {
     margin: 28px 0 64px; text-align: center;
     font: 400 12px/1.6 var(--font-sans); color: var(--ink-4);
@@ -1371,7 +1241,6 @@ onBeforeUnmount(() => {
 }
 @media (max-width: 600px) {
     .rc-packs { grid-template-columns: 1fr; }
-    .rc-redeem-submit, .rc-redeem-buy { flex: 1 1 auto; }
     .rc-row-head { grid-template-columns: minmax(0, 1fr) 72px 64px 18px; }
     .rc-rtime { display: none; }
 }

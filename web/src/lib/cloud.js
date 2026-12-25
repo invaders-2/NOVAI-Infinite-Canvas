@@ -608,38 +608,8 @@ export async function fetchRechargePacks() {
     return {
         configured: data.configured !== false,
         baseUrl: String(data.base_url || '').replace(/\/+$/, ''),
-        redeemEnabled: data.redeem_enabled !== false,
-        redeemShopUrl: String(data.redeem_shop_url || '').trim(),
         packs: prepareRechargePacks(list),
     };
-}
-
-/** 兑换码（卡密）核销入账：401 清登录态并抛出。 */
-export async function redeemRechargeCode(code) {
-    const clean = String(code || '').trim();
-    if (!clean) throw new Error('请输入兑换码');
-    try {
-        const data = await request('/api/cloud/recharge/redeem', {
-            method: 'POST', body: JSON.stringify({ code: clean }),
-        });
-        const credits = Number(data.credits);
-        const balance = Number(data.balance);
-        return {
-            orderId: String(data.order_id || ''),
-            packCode: String(data.pack_code || ''),
-            label: String(data.label || ''),
-            credits: Number.isFinite(credits) ? credits : 0,
-            amountUsd: Number(data.amount_usd) || 0,
-            balance: Number.isFinite(balance) ? balance : null,
-            codeHint: String(data.code_hint || ''),
-        };
-    } catch (e) {
-        if (e.status === 401) {
-            clearLocalSession({ expired: true });
-            emitCloudUpdated();
-        }
-        throw e;
-    }
 }
 
 /** 下单：body 三选一 {pack_code} / {credits} / {amount_usd}；返回 checkout_url 交给系统浏览器打开。 */
