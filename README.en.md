@@ -9,7 +9,7 @@
 
 <p>Generate images, video, audio and text on an infinite canvas, wire them into node workflows, and let the AI canvas assistant plan the work and carry it out on its own.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.37" alt="release: v2.0.37" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.40" alt="release: v2.0.40" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://www.novai.club/docs.html">Docs</a></p>
 
@@ -17,7 +17,7 @@
 
 </div>
 
-**NOVAI 2.0.37** folds generation, editing, batch production and asset management into a single infinite canvas: nodes are the workflow, the assistant is the operator, and images, video, audio and text mix freely.
+**NOVAI 2.0.40** folds generation, editing, batch production and asset management into a single infinite canvas: nodes are the workflow, the assistant is the operator, and images, video, audio and text mix freely.
 
 ---
 
@@ -25,17 +25,17 @@
 
 | Home | Infinite Canvas · Node Workflow |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png?v=2.0.37" width="440" alt="Home" /> | <img src="static/images/screenshots/canvas.png?v=2.0.37" width="440" alt="Infinite Canvas · Node Workflow" /> |
+| <img src="static/images/screenshots/home.png?v=2.0.40" width="440" alt="Home" /> | <img src="static/images/screenshots/canvas.png?v=2.0.40" width="440" alt="Infinite Canvas · Node Workflow" /> |
 | One sentence to start, recent canvases and handpicked templates | Reference, generated image and video nodes wired into one pipeline |
 
 | AI Canvas Assistant | Assets & Network Drives |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png?v=2.0.37" width="440" alt="AI Canvas Assistant" /> | <img src="static/images/screenshots/assets.png?v=2.0.37" width="440" alt="Assets & Network Drives" /> |
+| <img src="static/images/screenshots/agent.png?v=2.0.40" width="440" alt="AI Canvas Assistant" /> | <img src="static/images/screenshots/assets.png?v=2.0.40" width="440" alt="Assets & Network Drives" /> |
 | Plans the steps itself, every step visible on the canvas | Personal assets, category filters and WebDAV / NAS drives |
 
 | App Market | Dark Theme |
 |:---:|:---:|
-| <img src="static/images/screenshots/market.png?v=2.0.37" width="440" alt="App Market" /> | <img src="static/images/screenshots/dark.png?v=2.0.37" width="440" alt="Dark Theme" /> |
+| <img src="static/images/screenshots/market.png?v=2.0.40" width="440" alt="App Market" /> | <img src="static/images/screenshots/dark.png?v=2.0.40" width="440" alt="Dark Theme" /> |
 | Creative skills and Photoshop integration, added in one click | The same canvas in dark frosted glass |
 
 ---
@@ -123,6 +123,22 @@ The full illustrated and video tutorial is in the [docs](https://www.novai.club/
 ---
 
 ## Updates
+
+**v2.0.40**
+
+- **Unified Shotpad MCP naming** — server shotpad-canvas, tools shotpad_*; legacy config remains compatible with one-click migration in MCP Center.
+- **Face-swap phrasing normalization** — custom-key mode also rewrites it into identity-preserving character prompts; the canvas reference-order prefix bug is fixed.
+- **AI character menu & terms** — the AI character submenu now uses the ComboMenu transition layer; Terms updated December 25, 2026.
+
+**v2.0.39**
+
+- **Waffo checkout** — top-up switched to Waffo with WeChat Pay, Alipay, Visa, Mastercard, Apple Pay and Google Pay; updated Terms and 24-hour abuse reporting.
+- **macOS upgrade & visual polish** — legacy NOVAI.app upgrades rename to Shotpad.app; tray icon, splash and wordmark optical sizing unified; dual-theme materials and micro-interactions refined.
+
+**v2.0.38**
+
+- **Shotpad rebrand** — new desktop icon, vector wordmark and light/dark V6 canvas loading animation; existing data, sessions and links stay compatible.
+- **Canvas and timeline** — timeline dialog at 1280×800, one-click logo back to canvas list and flicker fix; colored-text split, seed-preserving video regeneration.
 
 **v2.0.37**
 

@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片、视频、音频与文本，用节点串联工作流；AI 画布助手一句话就能自己规划、动手，把整条创作流程跑完。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.37" alt="release: v2.0.37" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.40" alt="release: v2.0.40" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://www.novai.club/docs.html">帮助文档</a></p>
 
@@ -17,7 +17,7 @@
 
 </div>
 
-**NOVAI 2.0.37** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，图片、视频、音频、文本自由组合。
+**NOVAI 2.0.40** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，图片、视频、音频、文本自由组合。
 
 ---
 
@@ -25,17 +25,17 @@
 
 | 首页 | 无限画布 · 节点工作流 |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png?v=2.0.37" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.37" width="440" alt="无限画布 · 节点工作流" /> |
+| <img src="static/images/screenshots/home.png?v=2.0.40" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.40" width="440" alt="无限画布 · 节点工作流" /> |
 | 一句话开干，最近画布与精选模板 | 参考图、生图与视频节点连成一条流水线 |
 
 | AI 画布助手 | 素材库与网盘 |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png?v=2.0.37" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.37" width="440" alt="素材库与网盘" /> |
+| <img src="static/images/screenshots/agent.png?v=2.0.40" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.40" width="440" alt="素材库与网盘" /> |
 | 自己规划、逐步执行，每一步都在画布上可见 | 个人素材、分类筛选与 WebDAV / NAS 网盘 |
 
 | 应用市场 | 暗色主题 |
 |:---:|:---:|
-| <img src="static/images/screenshots/market.png?v=2.0.37" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.37" width="440" alt="暗色主题" /> |
+| <img src="static/images/screenshots/market.png?v=2.0.40" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.40" width="440" alt="暗色主题" /> |
 | 创作技能与 Photoshop 联动，一键加到助手 | 深色磨砂玻璃下的同一张画布 |
 
 ---
@@ -123,6 +123,22 @@ NOVAI 把 AI 生成能力收进同一张无限画布。图片、视频、音频�
 ---
 
 ## 最近更新
+
+**v2.0.40**
+
+- **MCP 接入统一 Shotpad**：服务器名改为 shotpad-canvas，工具名统一为 shotpad_*；旧配置可继续识别，并可在 MCP 中心一键迁移。
+- **「换脸」话术归一化**：自定义 Key 模式同样支持，自动改写为角色一致性提示词；修复画布「参考图顺序」前缀导致的误拦截。
+- **AI 生成角色菜单与条款**：AI 生成角色子菜单改用 ComboMenu 动效弹层；服务条款升级至 2026-12-25，补充真人上传素材来源限制。
+
+**v2.0.39**
+
+- **Waffo 收款切换**：充值与收款切到 Waffo，支持微信支付、支付宝、Visa、Mastercard、Apple Pay 与 Google Pay；服务条款与 24 小时违规举报同步更新。
+- **macOS 原生升级与视觉精修**：旧版 NOVAI.app 升级自动改名 Shotpad.app；菜单栏托盘、启动页与全站字标统一整体视觉比例；深浅色材质与微交互精修。
+
+**v2.0.38**
+
+- **品牌升级 Shotpad**：全新桌面图标、官方矢量字标与深浅色 V6 无限画布加载动效，老用户数据、登录态与旧链接自动兼容。
+- **画布与剪辑体验**：时间线放大改为 1280×800 弹窗，画布 Logo 一键回画布列表，修复返回闪旧画面；拆分图层识别彩色文字，视频重生成沿用种子与参数。
 
 **v2.0.37**
 
