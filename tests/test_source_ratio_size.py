@@ -43,6 +43,13 @@ class HelperTests(unittest.TestCase):
             size, ratio, _note = main._agent_auto_ratio_image_size(APIMART, "gpt-image-2", [{"url": "/a.png"}])
         self.assertEqual((size, ratio), ("864x1536", "9:16"))
 
+    def test_exact_size_model_keeps_source_ratio_and_tier(self):
+        with unittest.mock.patch.object(main, "image_size_from_reference", return_value="1080x1350"):
+            size, ratio, note = main._agent_auto_ratio_image_size(
+                APIMART, "seedream-5-5", [{"url": "/a.png"}], "2K")
+        self.assertEqual((size, ratio), ("1632x2048", "4:5"))
+        self.assertNotIn("收敛", note)
+
     def test_unsupported_ratio_converges_to_model_caps(self):
         # agnes 只支持 8 个比例，5:4 不在表里 → 最近 4:3，并按该比例重算尺寸
         with unittest.mock.patch.object(main, "image_size_from_reference", return_value="500x400"):
@@ -136,7 +143,7 @@ class GenerateVideoAutoRatioTests(unittest.TestCase):
 
 
 class DirectImageChainTests(unittest.TestCase):
-    def build(self, payload, reference_size="800x600"):
+    def build(self, payload, reference_size="800x600", model="gpt-image-2"):
         captured = {}
 
         async def fake_generate(prompt, size, quality, model, refs, provider_id, background, notice, n,
@@ -148,7 +155,7 @@ class DirectImageChainTests(unittest.TestCase):
             return ({"type": "url", "value": "/assets/output/x.png"}, {"data": [{"url": "/assets/output/x.png"}]})
 
         with unittest.mock.patch.object(main, "get_api_provider", return_value=APIMART), \
-                unittest.mock.patch.object(main, "preferred_image_model", return_value="gpt-image-2"), \
+                unittest.mock.patch.object(main, "preferred_image_model", return_value=model), \
                 unittest.mock.patch.object(main, "generate_ai_image", new=fake_generate), \
                 unittest.mock.patch.object(main, "image_size_from_reference", return_value=reference_size), \
                 unittest.mock.patch.object(main, "save_ai_image_to_output", new=_fake_save), \
@@ -179,6 +186,15 @@ class DirectImageChainTests(unittest.TestCase):
         captured, result = self.build(payload)
         self.assertEqual(captured["size"], "1024x1024")
         self.assertIn("没有参考图", result.get("size_notice") or "")
+
+    def test_seedream55_auto_ratio_keeps_45_and_selected_2k(self):
+        payload = main.OnlineImageRequest(prompt="改图", provider_id="apimart", model="seedream-5-5",
+                                          size="auto", ratio="auto", resolution="2K",
+                                          reference_images=[main.AIReference(url="/assets/input/a.png", name="原图", kind="image")])
+        captured, result = self.build(payload, reference_size="1080x1350", model="seedream-5-5")
+        self.assertEqual(captured["size"], "1632x2048")
+        self.assertIn("按参考图比例 4:5", result.get("size_notice") or "")
+        self.assertEqual(result["params"]["size"], "1632x2048")
 
     def test_explicit_size_is_kept(self):
         payload = main.OnlineImageRequest(prompt="海报", provider_id="apimart", model="gpt-image-2", size="2048x1152",

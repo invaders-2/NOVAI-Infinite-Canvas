@@ -22448,6 +22448,12 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
             resolution = apimart_image_resolution_for_model(model, resolution, caps=apimart_caps)
             # 4K 这类「没有 resolution 合法值」的档位：按比例换成文档推荐的精确像素并记下要省掉 resolution。
             apimart_ratio_for_notice = apimart_size
+            if exact_width and exact_height:
+                # exact_size 机型会把比例换成精确像素；提示语要拿像素最接近的比例
+                # 来比（否则 3:4 的 1536x2048 会被误报成「不支持 3:4」）。
+                ex_w, ex_h = parse_size_pair(apimart_size)
+                if ex_w and ex_h:
+                    apimart_ratio_for_notice = apimart_closest_aspect_ratio(ex_w, ex_h)
             apimart_exact_tier_used = False
             if (not gif_selected and (requested_resolution_tier or not (exact_width and exact_height))
                     and str(resolution).upper() in (apimart_caps.get("exact_size_tier_pixels") or {})):
@@ -31584,7 +31590,8 @@ async def build_online_image_result(payload: OnlineImageRequest, disconnect_chec
                  or (bool(ratio_hint) and _agent_auto_ratio(ratio_hint) and not has_pixel_size))
     auto_size_note = ""
     if auto_size:
-        source_size, _source_ratio, source_note = _agent_auto_ratio_image_size(provider, model, image_refs)
+        source_size, _source_ratio, source_note = _agent_auto_ratio_image_size(
+            provider, model, image_refs, str(getattr(payload, "resolution", "") or ""))
         if source_size:
             effective_size = source_size
             auto_size_note = source_note
@@ -50614,6 +50621,15 @@ def _agent_auto_ratio_image_size(provider, model, refs, tier=""):
     label = _caps_ratio_label(f"{width}:{height}") or raw
     note = f"按参考图比例 {label}（{raw}）算尺寸 {size}"
     ratios = caps.get("ratios") or []
+    if caps.get("exact_size"):
+        # exact_size 机型（如 Seedream 5.5）能收任意 WxH，原图比例不该被
+        # ratios 的标准比例表收敛掉（1080x1350 的 4:5 → 3:4 就是此前的问题）；
+        # 只按 min_pixels / max_pixels 等比收进合法范围。
+        fixed = normalize_apimart_exact_size_pixels(size, caps)
+        if fixed and fixed != size:
+            size = fixed
+            note = f"按参考图比例 {label} 算尺寸 {size}（已按该模型像素范围调整）"
+        return size, label, note
     if ratios and label:
         legal = model_caps_nearest_ratio(label, ratios)
         if legal and legal.lower() not in ("auto", "adaptive") and legal.lower() != label.lower():

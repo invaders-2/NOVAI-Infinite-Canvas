@@ -25,6 +25,10 @@ class ApimartSizeNoticeTests(unittest.TestCase):
         self.assertEqual(main.apimart_size_notice("9:21", "1:2", "4k", "2K"),
                          "该模型最高支持 2K，已按 2K 生成（原请求 4K）；该模型不支持 9:21，已用 1:2 生成")
 
+    def test_exact_pixels_compare_by_their_real_aspect_ratio(self):
+        self.assertEqual(main.apimart_size_notice("3:4", main.apimart_closest_aspect_ratio(1536, 2048), "2K", "2K"), "")
+        self.assertEqual(main.apimart_size_notice("4:5", main.apimart_closest_aspect_ratio(1632, 2048), "2K", "2K"), "")
+
     def test_no_change_returns_empty(self):
         self.assertEqual(main.apimart_size_notice("1:1", "1:1", "2k", "2K"), "")
         self.assertEqual(main.apimart_size_notice("", "", "", ""), "")

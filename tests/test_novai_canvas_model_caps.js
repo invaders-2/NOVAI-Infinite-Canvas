@@ -604,6 +604,12 @@ async function imageRequestBody(backendMod, name, patch) {
     const sd55Valid = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: '1:1', size: '1K' });
     assert.strictEqual(sd55Valid.size, '1024x1024', '已经够 921600 的 1K 方图原样发送');
 
+    // Seedream 5.5 原图比例：size=auto 时不能丢掉用户选的 2K 档，否则后端会拿 caps 的首档 1K 算。
+    const sd55Auto = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: 'auto', size: '2K' });
+    assert.strictEqual(sd55Auto.size, 'auto', '原图比例时 size 发 auto，由后端按参考图真实比例算像素');
+    assert.strictEqual(sd55Auto.ratio, 'auto', '原图比例请求带 ratio=auto');
+    assert.strictEqual(sd55Auto.resolution, '2K', '原图比例时也要把用户选的 2K 档交给后端，不能丢');
+
     console.log('[PASS] 2026-11-25 新字段请求体：series_images / skill / length / background / mai 原图比例发 auto');
     console.log('[PASS] Seedream 5.5 精确像素下限：1K 3:4 的 768x1024 → 832x1120，1K 1:1 不动');
     // 草稿两段式的请求体依赖上一个 fetch 桩收尾，串行跑（两个桩同时接管 globalThis.fetch 会互相踩）

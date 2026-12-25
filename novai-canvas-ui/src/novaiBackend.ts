@@ -1251,11 +1251,15 @@ export function createNovaiBackend(): CanvasBackend {
         const tier = imageResolutionTier(imageParams);
         const capsRow = capsItem as (ModelCapsItem & { exact_size?: unknown }) | undefined;
         const needsPixels = capsRow?.exact_size === true || capsItem?.exact_size_pair === true || Math.floor(Number(capsItem?.min_side)) > 0;
-        const capsTier = needsPixels ? "" : capsImageTierValue(capsItem, tier);
-        const tierMode = !!capsTier;
+        const autoRatio = /auto|自适应|source/i.test(String(imageParams.ratio || ""));
+        const capsTier = capsImageTierValue(capsItem, tier);
+        const tierMode = !needsPixels && !!capsTier;
         const size = tierMode ? imageSize(imageParams, true) : await requestImageSize(req.model, imageSize(imageParams));
         const n = await requestImageCount(req.model, imageParams.count);
-        return { outputs: await createImageTask(req, prompt, imageParams, refs.filter((ref) => ref.kind === "image"), signal, onEvent, size, n, capsItem, tierMode ? capsTier : undefined) };
+        // exact_size 机型的 size 要发 auto 才能让后端按参考图算；但 tier 不能跟着丢，
+        // 否则后端会拿 caps 的首档（1K）算，用户选的 2K 被静默吃掉（Seedream 5.5 实测）。
+        const resolution = tierMode || (needsPixels && autoRatio) ? (capsTier || undefined) : undefined;
+        return { outputs: await createImageTask(req, prompt, imageParams, refs.filter((ref) => ref.kind === "image"), signal, onEvent, size, n, capsItem, resolution) };
       }
       if (req.kind === "video") {
         const selected = splitModel(req.model.id);
