@@ -626,6 +626,11 @@ async def recharge(token: str, payload: Dict[str, Any]) -> Dict[str, Any]:
                           prefix=RECHARGE_PREFIX, error_mapper=recharge_error)
 
 
+async def recharge_redeem(token: str, code: str) -> Dict[str, Any]:
+    return await _request("POST", "/redeem", body={"code": str(code or "").strip()}, token=token,
+                          prefix=RECHARGE_PREFIX, error_mapper=recharge_error)
+
+
 async def recharge_orders(token: str, limit: Any = 50) -> Dict[str, Any]:
     return await _request("GET", "/orders", params={"limit": _limit(limit)}, token=token,
                           prefix=RECHARGE_PREFIX, error_mapper=recharge_error)
