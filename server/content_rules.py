@@ -621,13 +621,28 @@ def _build_face_swap_rewrite(identity: str, scene: str,
     )
 
 
+def _strip_reference_order_prefix(text: str) -> str:
+    """去掉画布自动加在提示词前的「参考图顺序」系统清单，只留用户的话。
+
+    画布会把「图1=「…」」「图2=「…」」也写进 prompt；不清掉会多识别出引用，
+    导致 图1/图2 的角色判断失败。清单里的编号仍是用户的 图1/图2，保留其原话即可。
+    """
+    stripped = str(text or "").lstrip()
+    if not stripped.startswith("参考图顺序"):
+        return text
+    lines = stripped.splitlines()
+    for i in range(1, len(lines)):
+        if not lines[i].strip():
+            return "\n".join(lines[i + 1:]).strip()
+    return stripped
+
 def rewrite_face_swap_prompt(text: Any) -> Optional[Dict[str, Any]]:
     """把一句换脸说法改写成身份保持的角色一致性生成提示词。
 
     返回 {prompt, identity_ref, scene_ref, must_keep, rule}；不能可靠改写、
     或命中合脸/明星等不能改写的说法时返回 None，由 check_generation 原样拦截。
     """
-    raw = str(text or "").strip()
+    raw = _strip_reference_order_prefix(str(text or "")).strip()
     if not raw:
         return None
     if match_face_swap(raw) is None and not _REWRITE_INTENT_HINT_RE.search(raw):

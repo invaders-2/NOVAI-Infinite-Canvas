@@ -43,6 +43,14 @@ class ClientFaceSwapRewriteTests(unittest.TestCase):
         self.assertEqual(out["scene_ref"], "这张沙发照")
         self.assertEqual(out["must_keep"], ["姿势", "衣服", "光线"])
 
+    def test_canvas_reference_order_prefix_is_stripped(self):
+        text = ("参考图顺序（系统按输入通道排好，下面说的「图 N」就是这次请求里的第 N 张图）：\n"
+                "图1=「图1 · 测试2.2」\n图2=「图2 · 沙发照」\n\n"
+                "把图1的脸换到图2上，只换脸，发型和穿搭不要变。")
+        out = main._content_rules_guard("image", "gemini-nano-banana-3", {"prompt": text}, text)
+        self.assertIn("Replace the person in 图2 with the person from 图1.", out)
+        self.assertNotIn("参考图顺序", out)
+
     def test_extra_requirements_preserved(self):
         out = content_rules.rewrite_face_swap_prompt(
             "把图1的脸换到图2上，只换脸，发型和穿搭不要变，背景换成海边，笑容灿烂，比例3:4。")
