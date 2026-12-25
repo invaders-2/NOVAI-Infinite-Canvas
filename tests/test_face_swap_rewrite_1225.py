@@ -65,7 +65,35 @@ class ClientFaceSwapRewriteTests(unittest.TestCase):
             "将参考图里「图1」人脸替换成「图2」，只换脸和发型，其他保持不变")
         self.assertEqual(flipped["identity_ref"], "图2")
         self.assertEqual(flipped["scene_ref"], "图1")
-        self.assertEqual(flipped["must_keep"], ["发型"])
+        # 「只换脸和发型」是连发型一起换，不是保留发型（旧断言写反了）。
+        self.assertEqual(flipped["must_keep"], [])
+        self.assertNotIn("hairstyle", flipped["prompt"])
+        self.assertIn("发型也要换", flipped["prompt"])
+
+    def test_generic_keep_phrase_does_not_swallow_extra_requirement(self):
+        for text, want in (
+            ("把图1的脸换到图2上，只换脸，其他保持不变但是背景改为夜景。", "背景改为夜景"),
+            ("把图1的脸换到图2上，只换脸，其他不变但光线调暗。", "光线调暗"),
+        ):
+            out = content_rules.rewrite_face_swap_prompt(text)
+            self.assertIsNotNone(out, text)
+            self.assertIn(want, out["prompt"])
+            self.assertNotIn("其他保持不变", out["prompt"])
+            self.assertEqual(out["must_keep"], [])
+        self.assertIsNone(content_rules._GENERIC_KEEP_EXTRA_RE.match(
+            "其他保持不变但是背景改为夜景"))
+        self.assertIsNotNone(content_rules._GENERIC_KEEP_EXTRA_RE.match("其他保持不变"))
+
+    def test_book_title_quotes_and_backticks_are_cleaned(self):
+        for text in (
+            "将《图2》的人脸替换成《图1》，只换脸，其他保持不变",
+            "将`图2`的人脸替换成`图1`，只换脸，其他保持不变",
+        ):
+            out = content_rules.rewrite_face_swap_prompt(text)
+            self.assertIsNotNone(out, text)
+            self.assertEqual(out["identity_ref"], "图1")
+            self.assertEqual(out["scene_ref"], "图2")
+            self.assertIn("Replace the person in 图2 with the person from 图1.", out["prompt"])
 
     def test_extra_requirements_preserved(self):
         out = content_rules.rewrite_face_swap_prompt(

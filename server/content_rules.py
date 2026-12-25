@@ -374,7 +374,8 @@ _KEEP_SIGNAL_RE = re.compile(
 )
 _REWRITE_CHANGE_RE = re.compile(
     r"(?:换成|换为|改成|改为|换到|放到|变成|加上|增加|去掉|删掉|"
-    r"换发型|换妆|换衣|换背景|换光线)"
+    r"换发型|换妆|换衣|换背景|换光线|"
+    r"调暗|调亮|调深|调浅|调高|调低|变暗|变亮|变深|变浅|加深|减淡)"
 )
 _ONLY_FACE_RE = re.compile(
     r"(?:只(?:换|改|替换|修改)(?:掉|一下|了)?(?:这张|那这张|一张|个)?(?:脸|脸部|面部|"
@@ -383,6 +384,11 @@ _ONLY_FACE_RE = re.compile(
     r"\bonly\s+the\s+face\b)",
     re.IGNORECASE,
 )
+
+# 按逗号、转折词切小句：「其他不变但光线调暗」里光线是修改要求，不是保留项。
+_CLAUSE_SEP_RE = re.compile(r"[，,]|(?<!不)但(?:是)?|不过|可是|然而")
+_ONLY_FACE_CHANGE_JOIN_RE = re.compile(
+    r"\s*(?:和|与|及|以及|还有|加上|外加|跟|、|\band\b)\s*", re.IGNORECASE)
 
 # 用户不一定写「换脸」两个字：例如「图1当脸，图2当身体」「脸用小满」也表达同一意图。
 # 这条只用来触发改写尝试，不单独作为拦截规则；找不到两个引用时仍返回 None。
@@ -489,7 +495,7 @@ def _face_swap_roles(text: str, refs: List[Dict[str, Any]]
     # 画布 resolveMentions 会把 @ 引用当正文解析成「图1」/「图2」（带中文引号）。
     # 不抹掉这些引号，「人脸替换成「图1」」匹配不到，就会退回到
     # 「先说的图是身份」默认，方向正好反了（用户实测在 2.0.40 画布上）。
-    text = re.sub(r'''[「」『』“”‘’"\'()（）\[\]【】]''', '', text)
+    text = re.sub(r'''[「」『』“”‘’"\'《》`()（）\[\]【】]''', '', text)
     if len(refs) != 2:
         return None
     identity_keys = set()
@@ -549,53 +555,95 @@ def _face_swap_roles(text: str, refs: List[Dict[str, Any]]
     return identity, scene
 
 
+def _extract_only_face_change_attrs(text: str) -> List[str]:
+    """「只换脸和发型」里的「发型」是要换的部位，不是要保留的属性。
+
+    只认紧跟在「只换脸」后面、用和/与/、连起来的属性列表；逗号后面
+    另起一句的「发型不要变」仍然是 must_keep。
+    """
+    out: List[str] = []
+    for sentence in re.split(r"[。!?！？\n;；]", text):
+        for match in _ONLY_FACE_RE.finditer(sentence):
+            tail = sentence[match.end():].split("，", 1)[0].split(",", 1)[0]
+            sep = _ONLY_FACE_CHANGE_JOIN_RE.match(tail)
+            if not sep:
+                continue
+            pos = sep.end()
+            attrs: List[str] = []
+            while pos < len(tail):
+                attr_match = _KEEP_ATTR_RE.match(tail, pos)
+                if not attr_match:
+                    break
+                attrs.append(attr_match.group(0))
+                pos = attr_match.end()
+                sep = _ONLY_FACE_CHANGE_JOIN_RE.match(tail, pos)
+                if not sep:
+                    break
+                pos = sep.end()
+            if not attrs:
+                continue
+            # 「只换脸和发型不要变」里的「不要变」仍是在保留。
+            if _KEEP_SIGNAL_RE.match(tail[pos:].strip()):
+                continue
+            for attr in attrs:
+                if attr not in out:
+                    out.append(attr)
+    return out
+
+
 def _extract_must_keep(text: str) -> List[str]:
     """取用户明确说要保留（或说「只换脸」时同句属性）的词，不凭空加。"""
     out: List[str] = []
     seen = set()
-    only_face = bool(_ONLY_FACE_RE.search(text))
+    change_attrs = set(_extract_only_face_change_attrs(text))
     for sentence in re.split(r"[。!?！？\n;；]", text):
+        only_face = bool(_ONLY_FACE_RE.search(sentence))
         sentence_keep = bool(_KEEP_SIGNAL_RE.search(sentence)) or only_face
         if not sentence_keep:
             continue
-        for match in _KEEP_ATTR_RE.finditer(sentence):
-            # 只看属性所在的逗号小句：「只换脸，背景换成海边」里的背景
-            # 是修改要求，不能因为同句出现「只换脸」就被记成 must_keep。
-            left = max(sentence.rfind(sep, 0, match.start())
-                       for sep in ("，", ",")) + 1
-            rights = [sentence.find(sep, match.end()) for sep in ("，", ",")]
-            rights = [x for x in rights if x >= 0]
-            right = min(rights) if rights else len(sentence)
-            if _REWRITE_CHANGE_RE.search(sentence[left:right]):
+        # 按逗号/转折拆小句：「其他不变但光线调暗」里的光线是修改要求。
+        for clause in _CLAUSE_SEP_RE.split(sentence):
+            clause_keep = bool(_KEEP_SIGNAL_RE.search(clause)) or only_face
+            if not clause_keep or _REWRITE_CHANGE_RE.search(clause):
                 continue
-            attr = match.group(0)
-            if attr not in seen:
-                seen.add(attr)
-                out.append(attr)
+            for match in _KEEP_ATTR_RE.finditer(clause):
+                attr = match.group(0)
+                if attr in change_attrs:
+                    continue
+                if attr not in seen:
+                    seen.add(attr)
+                    out.append(attr)
     return out
 
 
-_GENERIC_KEEP_EXTRA_RE = re.compile(r"^(?:其他|其它|其余|别的|剩余|剩下).{0,6}(?:不变|保持原样|不用变|无需变|别变).*$")
+_GENERIC_KEEP_EXTRA_RE = re.compile(
+    r"^(?:其他|其它|其余|别的|剩余|剩下).{0,6}(?:不变|保持原样|不用变|无需变|别变)$")
 
 
 def _extract_extra_requirements(text: str, refs: List[Dict[str, Any]]) -> List[str]:
     """保留「只替换用词」之外用户真正写下的其他要求（场景、表情、比例等）。"""
     extras: List[str] = []
-    for chunk in re.split(r"[，,。!?！？\n;；]", text):
-        c = chunk.strip()
-        if not c:
-            continue
-        if any(ref["text"] in c for ref in refs):
-            continue
-        if match_face_swap(c) is not None:
-            continue
-        if _KEEP_SIGNAL_RE.search(c) and _KEEP_ATTR_RE.search(c):
-            continue
-        if c in ("只换脸", "只改脸", "只替换脸", "只修改脸"):
-            continue
-        if _GENERIC_KEEP_EXTRA_RE.match(c):
-            continue
-        extras.append(c)
+    for sentence in re.split(r"[。!?！？\n;；]", text):
+        for chunk in _CLAUSE_SEP_RE.split(sentence):
+            c = chunk.strip()
+            if not c:
+                continue
+            if any(ref["text"] in c for ref in refs):
+                continue
+            if match_face_swap(c) is not None:
+                continue
+            if _KEEP_SIGNAL_RE.search(c) and _KEEP_ATTR_RE.search(c):
+                continue
+            if c in ("只换脸", "只改脸", "只替换脸", "只修改脸"):
+                continue
+            if _GENERIC_KEEP_EXTRA_RE.match(c):
+                continue
+            extras.append(c)
+    change_attrs = _extract_only_face_change_attrs(text)
+    if change_attrs:
+        change_extra = "%s也要换" % "、".join(change_attrs)
+        if change_extra not in extras:
+            extras.append(change_extra)
     return extras
 
 
@@ -606,28 +654,52 @@ _BASE_KEEP_TERMS = {
     "composition", "framing", "lighting", "light", "background", "scene", "environment",
 }
 
+_BASE_KEEP_SLOT_ORDER = ("pose", "composition", "outfit", "hairstyle", "lighting", "background")
+_BASE_KEEP_SLOT_ALIASES = {
+    "pose": frozenset(("pose", "posture", "姿势", "姿态", "动作")),
+    "composition": frozenset(("composition", "framing", "构图", "镜头", "机位", "角度")),
+    "outfit": frozenset(("outfit", "clothing", "clothes", "jacket", "top", "pants", "skirt",
+                         "shoes", "accessories", "glasses", "earrings", "necklace",
+                         "服装", "穿搭", "衣服", "外套", "上衣", "裤子", "裙子", "鞋",
+                         "配饰", "眼镜", "耳饰", "耳环", "项链", "首饰")),
+    "hairstyle": frozenset(("hairstyle", "hair", "hair color", "hair colour",
+                             "发型", "头发", "发色", "发长", "刘海", "妆发")),
+    "lighting": frozenset(("lighting", "light", "color temperature", "colour temperature",
+                           "光线", "光影", "打光", "色温")),
+    "background": frozenset(("background", "scene", "environment",
+                              "背景", "场景", "环境")),
+}
+
+
+def _base_keep_words(change_attrs: Optional[List[str]] = None) -> List[str]:
+    changed = {str(a).strip().lower() for a in (change_attrs or ())}
+    return [word for word in _BASE_KEEP_SLOT_ORDER
+            if not changed.intersection(_BASE_KEEP_SLOT_ALIASES[word])]
+
 
 def _build_face_swap_rewrite(identity: str, scene: str,
                              must_keep: List[str],
-                             extras: Optional[List[str]] = None) -> str:
+                             extras: Optional[List[str]] = None,
+                             change_attrs: Optional[List[str]] = None) -> str:
     # 这是实际跑通 nano-banana-3 的写法：直接说 Replace the person，别绕成
     # 「以…为身份来源」的抽象句（实测中文抽象句模型会照抄原脸）。
     # 基础句已写明的保留项（发型、穿搭、姿势、构图、光线、背景等）不再重复
     # 追加；实测重复一长串 must_keep 会把模型拉回「照抄原图」。
-    keep_extra = ""
+    parts = ["Replace the person in %s with the person from %s." % (scene, identity)]
+    base_words = _base_keep_words(change_attrs)
+    if base_words:
+        if len(base_words) == 1:
+            keep_list = base_words[0]
+        else:
+            keep_list = ", ".join(base_words[:-1]) + " and " + base_words[-1]
+        parts.append("Keep the %s of %s unchanged." % (keep_list, scene))
     remaining = [a for a in must_keep if str(a).strip().lower() not in _BASE_KEEP_TERMS]
     if remaining:
-        keep_extra = " Also keep these from %s unchanged: %s." % (
-            scene, "、".join(remaining))
-    extra_sentence = ""
+        parts.append("Also keep these from %s unchanged: %s." % (
+            scene, "、".join(remaining)))
     if extras:
-        extra_sentence = " Additional requirements (take precedence): %s." % "；".join(extras)
-    return (
-        "Replace the person in %s with the person from %s. "
-        "Keep the pose, composition, outfit, hairstyle, lighting and background of %s unchanged."
-        "%s%s"
-        % (scene, identity, scene, keep_extra, extra_sentence)
-    )
+        parts.append("Additional requirements (take precedence): %s." % "；".join(extras))
+    return " ".join(parts)
 
 
 def _strip_reference_order_prefix(text: str) -> str:
@@ -665,7 +737,9 @@ def rewrite_face_swap_prompt(text: Any) -> Optional[Dict[str, Any]]:
     identity, scene = roles
     must_keep = _extract_must_keep(raw)
     extras = _extract_extra_requirements(raw, refs)
-    prompt = _build_face_swap_rewrite(identity["text"], scene["text"], must_keep, extras)
+    change_attrs = _extract_only_face_change_attrs(raw)
+    prompt = _build_face_swap_rewrite(identity["text"], scene["text"], must_keep, extras,
+                                      change_attrs)
     if match_face_swap(prompt) is not None:
         return None
     return {
