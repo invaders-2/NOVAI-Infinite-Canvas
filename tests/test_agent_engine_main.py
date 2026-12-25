@@ -165,7 +165,7 @@ class ToolDescriptionTests(unittest.TestCase):
             built = server_tools.build_agent_tool(
                 {"name": name, "description": entry["description"], "schema": entry["schema"],
                  "cost": "none"}, "cv-desc")
-            self.assertEqual(built["name"], "novai_" + name)
+            self.assertEqual(built["name"], "shotpad_" + name)
             self.assertIn("不要用 shell", built["description"])
             # 描述保持完整：原来的口径不能被截断
             self.assertIn(entry["description"].strip(), built["description"])

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """canvas_action 视频替换 / 续写在 Codex（MCP 通道）下的契约。
 
-背景（交付四-2）：评测 2026-11-28-0420 里 Codex 走 novai_canvas_action(action=video_replace)
+背景（交付四-2）：评测 2026-11-28-0420 里 Codex 走 shotpad_canvas_action(action=video_replace)
 只传了 action、params 传成 {}，服务端 400（invalid_args）；模型根本不知道参数名。当时
 MCP 侧把工具描述截到第一句（server/mcp/server_tools._first_sentence，已删），而 params 是个
 空壳 schema（只有一句「见上面说明」）。这条测试锁四件事：

@@ -161,7 +161,7 @@ class G1CatalogTests(GateCase):
                 server_tools.reset_catalog_cache()
                 tools = server_tools.dynamic_agent_tools("http://127.0.0.1:3999")
         names = {item["name"] for item in tools}
-        self.assertEqual(names, {"novai_" + name for name in brain_tools.TOOL_NAMES})
+        self.assertEqual(names, {"shotpad_" + name for name in brain_tools.TOOL_NAMES})
         self.assertTrue(calls)
         self.assertEqual(calls[0]["headers"].get("X-Novai-Run-Id"), self.brain_id)
 

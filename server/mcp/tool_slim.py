@@ -36,13 +36,13 @@ CANVAS_ID_HINT = "画布 id（不传就用当前画布）"
 #                   关掉技能里的步骤会直接调空。
 # 要关这两个得先改技能包 / 主脑读工具（不在本轮范围），见第二十四轮报告。
 LEGACY_ALIAS_TOOLS = frozenset({
-    "novai_canvas_list",
-    "novai_canvas_get",
-    "novai_canvas_create",
-    "novai_node_create",
-    "novai_node_update",
-    "novai_node_delete",
-    "novai_image_generate",
+    "shotpad_canvas_list",
+    "shotpad_canvas_get",
+    "shotpad_canvas_create",
+    "shotpad_node_create",
+    "shotpad_node_update",
+    "shotpad_node_delete",
+    "shotpad_image_generate",
 })
 
 # 「花 / 不花生成额度」后缀：动态工具的 _cost_line 与静态工具描述末尾都是这几种写法。

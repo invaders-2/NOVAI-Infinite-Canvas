@@ -410,7 +410,7 @@ class SkillGateCodexTests(unittest.TestCase):
         text = prompt.render_agents_md(strong=True)
         self.assertIn("技能运行：关键项先问、方案落节点、确认后才生成", text)
         self.assertIn("以本节为准", text)
-        self.assertIn("novai_create_node", text)
+        self.assertIn("shotpad_create_node", text)
         self.assertIn("skill_gate_blocked", text)
         self.assertNotEqual(prompt.PROMPT_VERSION, "2026-11-30-7")
 

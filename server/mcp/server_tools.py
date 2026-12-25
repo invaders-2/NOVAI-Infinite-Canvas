@@ -8,10 +8,10 @@
   （网络/HTTP/JSON 错误都收敛成 ok=False + 可读文案）；images 是看图工具的 MCP image content；
 - 旧 7 个轻量工具保持原样（幂等或可安全重试，生图是异步触发，不等结果）；
 - 带 NOVAI_CODEX_TOKEN 时（超级助手里的 MCP 子进程）额外提供动态工具：
-  后端工具目录（GET /api/agent/tools）里 source=agent 的全部工具映射成 novai_<原名>，
+  后端工具目录（GET /api/agent/tools）里 source=agent 的全部工具映射成 shotpad_<原名>，
   调用统一走 POST /api/agent/beat-tools/<原名>（BEAT 节点格式 + 本机令牌 + 生成额度闸门）；
-- 另有 4 个工具：novai_task_wait（等任务）/ novai_view_media（看图）/ novai_export_nodes /
-  novai_import_files（只允许动授权文件夹里的文件）。
+- 另有 4 个工具：shotpad_task_wait（等任务）/ shotpad_view_media（看图）/ shotpad_export_nodes /
+  shotpad_import_files（只允许动授权文件夹里的文件）。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
 """
@@ -40,14 +40,15 @@ DEFAULT_TIMEOUT = 30.0
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 200
 BODY_CHARS = 200
-USER_AGENT = "novai-mcp-server/1.0"
+USER_AGENT = "shotpad-mcp-server/1.0"
 
 # 本机超级助手（Codex）用它回调 beat-tools：有它就走 BEAT 通道，没有就退回旧的 /api/agent/tools
 ENV_CODEX_TOKEN = "NOVAI_CODEX_TOKEN"
 ENV_CANVAS_ID = "NOVAI_CANVAS_ID"
 ENV_RUN_ID = "NOVAI_AGENT_RUN_ID"
 RUN_ID_HEADER = "X-Novai-Run-Id"
-AGENT_TOOL_PREFIX = "novai_"
+AGENT_TOOL_PREFIX = "shotpad_"
+LEGACY_AGENT_TOOL_PREFIX = "novai_"  # 2026-12-25 前的旧名：dispatch 仍认，tools/list 不再声明
 AGENT_CATALOG_PATH = "/api/agent/tools"
 AGENT_BEAT_PATH = "/api/agent/beat-tools/%s"
 AGENT_IMPORT_PATH = "/api/agent/import-files"
@@ -91,7 +92,7 @@ _catalog_cache = {"at": 0.0, "token": "", "base": "", "tools": [], "error": ""} 
 def _log(message: str) -> None:
     """stdio 下 stdout 是协议通道，日志只走 stderr。"""
     try:
-        sys.stderr.write("[novai-mcp] %s\n" % message)
+        sys.stderr.write("[shotpad-mcp] %s\n" % message)
         sys.stderr.flush()
     except Exception:
         pass
@@ -457,14 +458,14 @@ def node_delete(base_url: str, token: str = "", canvas_id: str = "", node_id: st
 
 # ---------------------------------------------------------------------------
 # 动态工具目录：把 Shotpad 画布助手的全部工具（GET /api/agent/tools）映射成 MCP 工具
-#   名字 = novai_<原名>；inputSchema 直接用后端 schema（不在 MCP 侧手抄第二份）。
+#   名字 = shotpad_<原名>；inputSchema 直接用后端 schema（不在 MCP 侧手抄第二份）。
 # 两种模式：
 #   引擎模式（有 NOVAI_CODEX_TOKEN，超级助手里的 MCP 子进程）——tools/list 按第二十四轮
 #     方案 A 瘦身：名字映射到 tool_slim 的精简描述、不再追加「花/不花生成额度」、
 #     canvas_id 不写当前画布 id / default（当前画布 id 由引擎在用户消息里注入）、
 #     关掉 7 个 legacy 静态工具（9 个候选里的 get_canvas / list_canvases 保留：主脑 / 技能包在用；
 #     dispatch 仍认全部旧名字，兼容旧调用）。
-#   对外 MCP（无令牌）——tools/list 与原来逐字一致（也没有 novai_ 动态工具）。
+#   对外 MCP（无令牌）——tools/list 只列 11 个静态工具（没有 shotpad_ 动态工具）。
 # 调用时补 canvas_id 的兼容逻辑两种模式都保留（模型忘了传照样落在当前画布）。
 # ---------------------------------------------------------------------------
 
@@ -532,8 +533,16 @@ def agent_tool_name(name: str) -> str:
     return AGENT_TOOL_PREFIX + str(name or "").strip()
 
 
-def agent_name_of(tool_name: str) -> str:
+def canonical_tool_name(tool_name: str) -> str:
+    """旧 novai_ 前缀（含 11 个静态工具）→ 新 shotpad_ 前缀；其它原样返回。"""
     text = str(tool_name or "").strip()
+    if text.startswith(LEGACY_AGENT_TOOL_PREFIX):
+        return AGENT_TOOL_PREFIX + text[len(LEGACY_AGENT_TOOL_PREFIX):]
+    return text
+
+
+def agent_name_of(tool_name: str) -> str:
+    text = canonical_tool_name(tool_name)
     return text[len(AGENT_TOOL_PREFIX):] if text.startswith(AGENT_TOOL_PREFIX) else ""
 
 
@@ -645,9 +654,9 @@ def dynamic_agent_tools(base_url: str, timeout: float = DEFAULT_TIMEOUT) -> List
 
 
 def tools_list(base_url: str = "", token: str = "", timeout: float = DEFAULT_TIMEOUT) -> List[Dict[str, Any]]:
-    """tools/list 结果：对外 MCP 与原来逐字一致；引擎模式额外瘦身并关掉 7 个 legacy 静态工具。
+    """tools/list 结果：对外 MCP 列 11 个固定 shotpad_* 工具；引擎模式额外瘦身并关掉 7 个 legacy 静态工具。
 
-    引擎模式的工具表 = 旧工具（去掉 7 个 legacy、描述去掉费用后缀）+ novai_ 动态工具。
+    引擎模式的工具表 = 静态工具（去掉 7 个 legacy、描述去掉费用后缀）+ shotpad_ 动态工具。
     dispatch 不分模式：旧工具名照样能调（兼容旧会话 / 旧脚本），只是不再向引擎声明。
     """
     slim = engine_mode()
@@ -666,7 +675,7 @@ def tools_list(base_url: str = "", token: str = "", timeout: float = DEFAULT_TIM
 
 def call_agent_tool(base_url: str, token: str, agent_name: str, arguments: Optional[Dict[str, Any]],
                     timeout: float = DEFAULT_TIMEOUT) -> Dict[str, Any]:
-    """novai_<原名> → POST /api/agent/beat-tools/<原名>（带本机令牌）。"""
+    """shotpad_<原名> → POST /api/agent/beat-tools/<原名>（带本机令牌）。"""
     args = dict(arguments or {})
     args.pop("run_id", None)          # 运行 id 只走请求头（服务端不认参数里的 run_id）
     canvas_id = default_canvas_id()
@@ -1211,7 +1220,7 @@ def import_files(base_url: str, token: str = "", canvas_id: str = "", folder: st
 
 TOOLS: List[Dict[str, Any]] = [
     {
-        "name": "novai_canvas_list",
+        "name": "shotpad_canvas_list",
         "description": "列出 Shotpad 里的画布（id、标题、更新时间）。只读，不修改任何数据。"
                        "调用其它画布工具前先用它确认 canvas_id。",
         "inputSchema": {
@@ -1222,9 +1231,9 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_canvas_get",
+        "name": "shotpad_canvas_get",
         "description": "读取一个画布的结构摘要（节点数量、节点 id/类型/标题、连线数量）。只读，不修改画布内容。"
-                       "调用前请先确认画布 id（novai_canvas_list 可查）。",
+                       "调用前请先确认画布 id（shotpad_canvas_list 可查）。",
         "inputSchema": {
             "type": "object",
             "properties": {"canvas_id": {"type": "string", "description": "画布 id"}},
@@ -1233,7 +1242,7 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_node_create",
+        "name": "shotpad_node_create",
         "description": "在指定画布上新建一个节点（默认文本节点），返回新节点 id。会修改画布：写入一个新节点。"
                        "调用前请先确认画布 id。",
         "inputSchema": {
@@ -1253,7 +1262,7 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_node_update",
+        "name": "shotpad_node_update",
         "description": "更新一个节点的标题、文本或生成参数，返回更新结果。会修改画布：覆盖指定节点的字段。"
                        "调用前请先确认画布 id 与 node_id。",
         "inputSchema": {
@@ -1270,7 +1279,7 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_image_generate",
+        "name": "shotpad_image_generate",
         "description": "触发一次图片生成（异步，立即返回，不等待出图）。会修改画布并消耗生成额度：新建图片节点或更新指定节点。"
                        "调用前请先确认画布 id。",
         "inputSchema": {
@@ -1285,7 +1294,7 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_canvas_create",
+        "name": "shotpad_canvas_create",
         "description": "新建一个空白画布，返回 canvas_id。会创建新画布（数据落盘）；标题不传则用默认名。",
         "inputSchema": {
             "type": "object",
@@ -1294,7 +1303,7 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_node_delete",
+        "name": "shotpad_node_delete",
         "description": "删除指定画布上的一个节点。会修改画布，不可撤销（被连线引用时后端会返回需要确认的错误）。"
                        "调用前请先确认画布 id 与 node_id。",
         "inputSchema": {
@@ -1308,9 +1317,9 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_task_wait",
+        "name": "shotpad_task_wait",
         "description": "等生成任务结束（轮询 check_task 直到终态或超时），返回每个任务的最终状态和结果地址。"
-                       "生成类工具（novai_generate_image / novai_generate_video / novai_batch_generate）返回 task_id 后用它等结果；"
+                       "生成类工具（shotpad_generate_image / shotpad_generate_video / shotpad_batch_generate）返回 task_id 后用它等结果；"
                        "任务一直排队不会无限等：默认 60 秒、最长 15 分钟，超时按当前状态返回。不花额度。",
         "inputSchema": {
             "type": "object",
@@ -1327,7 +1336,7 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_view_media",
+        "name": "shotpad_view_media",
         "description": "看画布上的图片或视频：图片长边缩到 1024 作为图片内容返回，视频抽 1-3 帧；"
                        "不支持看图的客户端只能读文字摘要。不花额度。",
         "inputSchema": {
@@ -1343,7 +1352,7 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_export_nodes",
+        "name": "shotpad_export_nodes",
         "description": "把画布节点的图片 / 视频导出到授权文件夹（不覆盖已有文件，重名自动加序号）。"
                        "路径必须在授权文件夹内，越界直接拒绝。不花额度。",
         "inputSchema": {
@@ -1358,7 +1367,7 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
-        "name": "novai_import_files",
+        "name": "shotpad_import_files",
         "description": "把授权文件夹里的图片 / 视频导入 Shotpad 素材库，并（给了画布时）建成画布节点。"
                        "路径必须在授权文件夹内，越界直接拒绝。不花生成额度。",
         "inputSchema": {
@@ -1382,48 +1391,49 @@ TOOL_NAMES = tuple(item["name"] for item in TOOLS)
 def dispatch(base_url: str, token: str, name: str, arguments: Optional[Dict[str, Any]] = None,
              timeout: float = DEFAULT_TIMEOUT) -> Dict[str, Any]:
     """按工具名分发。未知工具也走统一 ok=False，不抛异常。"""
+    name = canonical_tool_name(name)
     args = dict(arguments or {})
     # 引擎给的默认画布：模型忘了传 canvas_id 也直接落在当前画布上
     canvas_default = default_canvas_id()
     if canvas_default and not str(args.get("canvas_id") or "").strip():
         args["canvas_id"] = canvas_default
     try:
-        if name == "novai_canvas_list":
+        if name == "shotpad_canvas_list":
             return canvas_list(base_url, token, limit=args.get("limit"), timeout=timeout)
-        if name == "novai_canvas_get":
+        if name == "shotpad_canvas_get":
             return canvas_get(base_url, token, canvas_id=args.get("canvas_id", ""), timeout=timeout)
-        if name == "novai_node_create":
+        if name == "shotpad_node_create":
             return node_create(base_url, token, canvas_id=args.get("canvas_id", ""),
                                node_type=args.get("type") or "text", title=args.get("title"),
                                x=args.get("x"), y=args.get("y"), text=args.get("text"),
                                timeout=timeout)
-        if name == "novai_node_update":
+        if name == "shotpad_node_update":
             return node_update(base_url, token, canvas_id=args.get("canvas_id", ""),
                                node_id=args.get("node_id", ""), title=args.get("title"),
                                text=args.get("text"), settings=args.get("settings"),
                                timeout=timeout)
-        if name == "novai_image_generate":
+        if name == "shotpad_image_generate":
             return image_generate(base_url, token, canvas_id=args.get("canvas_id", ""),
                                   prompt=args.get("prompt", ""), node_id=args.get("node_id"),
                                   timeout=timeout)
-        if name == "novai_canvas_create":
+        if name == "shotpad_canvas_create":
             return canvas_create(base_url, token, title=args.get("title", ""), timeout=timeout)
-        if name == "novai_node_delete":
+        if name == "shotpad_node_delete":
             return node_delete(base_url, token, canvas_id=args.get("canvas_id", ""),
                                node_id=args.get("node_id", ""), timeout=timeout)
-        if name == "novai_task_wait":
+        if name == "shotpad_task_wait":
             return task_wait(base_url, token, task_ids=args.get("task_ids"),
                              timeout_ms=args.get("timeout_ms"), interval_ms=args.get("interval_ms"),
                              timeout=timeout)
-        if name == "novai_view_media":
+        if name == "shotpad_view_media":
             return view_media(base_url, token, canvas_id=args.get("canvas_id", ""),
                               node_id=args.get("node_id", ""), url=args.get("url", ""),
                               max_edge=args.get("max_edge"), timeout=timeout)
-        if name == "novai_export_nodes":
+        if name == "shotpad_export_nodes":
             return export_nodes(base_url, token, canvas_id=args.get("canvas_id", ""),
                                 node_ids=args.get("node_ids"), folder=args.get("folder", ""),
                                 timeout=timeout)
-        if name == "novai_import_files":
+        if name == "shotpad_import_files":
             attach = args.get("attach_to_canvas")
             return import_files(base_url, token, canvas_id=args.get("canvas_id", ""),
                                 folder=args.get("folder", ""), files=args.get("files"),

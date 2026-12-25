@@ -28,12 +28,12 @@ from server.mcp import server_tools, tool_slim  # noqa: E402
 
 CODEX_TOKEN = "tk-slim"
 CANVAS_ID = "c-current-canvas"
-# 9 个 legacy 候选里关掉的 7 个（B 部分）；MCP 工具名统一带 novai_ 前缀。
+# 9 个 legacy 候选里关掉的 7 个（B 部分）；MCP 工具名统一带 shotpad_ 前缀。
 # get_canvas / list_canvases 不在里面：主脑 / prompt / 内置技能包有真实引用（见
 # test_two_backend_read_aliases_stay_with_reasons）。
 LEGACY_ALIASES = {
-    "novai_node_create", "novai_node_update", "novai_node_delete", "novai_image_generate",
-    "novai_canvas_get", "novai_canvas_list", "novai_canvas_create",
+    "shotpad_node_create", "shotpad_node_update", "shotpad_node_delete", "shotpad_image_generate",
+    "shotpad_canvas_get", "shotpad_canvas_list", "shotpad_canvas_create",
 }
 
 
@@ -85,8 +85,8 @@ class EngineToolListTests(unittest.TestCase):
     def test_engine_block_excludes_legacy_aliases(self):
         names = {tool["name"] for tool in self.engine_tools()}
         self.assertFalse(names & LEGACY_ALIASES, names & LEGACY_ALIASES)
-        for name in ("novai_generate_image", "novai_create_node", "novai_canvas_action",
-                     "novai_read_node", "novai_search_canvas", "novai_batch_generate"):
+        for name in ("shotpad_generate_image", "shotpad_create_node", "shotpad_canvas_action",
+                     "shotpad_read_node", "shotpad_search_canvas", "shotpad_batch_generate"):
             self.assertIn(name, names)
 
     def test_two_backend_read_aliases_stay_with_reasons(self):
@@ -94,10 +94,10 @@ class EngineToolListTests(unittest.TestCase):
         from server.agent_engine import brain_tools
         names = {tool["name"] for tool in self.engine_tools()}
         self.assertIn("get_canvas", brain_tools.TOOL_NAMES, "主脑的读工具里就有 get_canvas")
-        self.assertIn("novai_get_canvas", names)
-        self.assertIn("novai_list_canvases", names)
+        self.assertIn("shotpad_get_canvas", names)
+        self.assertIn("shotpad_list_canvases", names)
         prompt_text = (ROOT / "server/agent_engine/prompt.py").read_text(encoding="utf-8")
-        self.assertIn("novai_get_canvas", prompt_text)
+        self.assertIn("shotpad_get_canvas", prompt_text)
         skill = (ROOT / "server/skills/builtin_packs/novai-fashion-studio/SKILL.md").read_text(
             encoding="utf-8")
         self.assertIn("list_canvases", skill)
@@ -106,14 +106,14 @@ class EngineToolListTests(unittest.TestCase):
         os.environ.pop(server_tools.ENV_CODEX_TOKEN, None)
         names = [tool["name"] for tool in server_tools.tools_list()]
         self.assertEqual(names, list(server_tools.TOOL_NAMES))
-        for name in ("novai_canvas_list", "novai_canvas_get", "novai_node_create",
-                     "novai_node_update", "novai_node_delete", "novai_image_generate",
-                     "novai_canvas_create"):
+        for name in ("shotpad_canvas_list", "shotpad_canvas_get", "shotpad_node_create",
+                     "shotpad_node_update", "shotpad_node_delete", "shotpad_image_generate",
+                     "shotpad_canvas_create"):
             self.assertIn(name, names, "对外 MCP 的 7 个旧工具必须原样保留")
 
     def test_canvas_schema_has_no_current_canvas_id_or_default(self):
         dynamic = [tool for tool in self.engine_tools()
-                   if tool["name"].startswith("novai_")
+                   if tool["name"].startswith("shotpad_")
                    and tool["name"] not in server_tools.TOOL_NAMES]
         with_canvas = 0
         for tool in dynamic:
@@ -133,25 +133,25 @@ class EngineToolListTests(unittest.TestCase):
 
     def test_hard_rules_survive_slimming(self):
         tools = {tool["name"]: tool for tool in self.engine_tools()}
-        action = tools["novai_canvas_action"]["description"]
+        action = tools["shotpad_canvas_action"]["description"]
         for needle in ("whitemodel", "tier", 'ratio="9:16"', "outpaint", "split",
                        "cols", "rows", "cutout_batch", "node_ids 一次给全", "export_nodes",
                        "params", "video_replace", "video_extend"):
             self.assertIn(needle, action)
         self.assertIn("不传会被拒", action)
-        timeline = tools["novai_edit_timeline"]["description"]
+        timeline = tools["shotpad_edit_timeline"]["description"]
         for needle in ("不会直接改片子", "建议", "✓", "这次调用开始",
                        "trim", "transition", "duck", "format"):
             self.assertIn(needle, timeline)
-        cli = tools["novai_canvas_cli"]["description"]
+        cli = tools["shotpad_canvas_cli"]["description"]
         for needle in ("用户确认", "file.image_generate", "report.write_html",
                        "table.read", "xlsx.write"):
             self.assertIn(needle, cli)
         self.assertNotIn("asset.search", cli, "28 条命令清单已删（schema enum 里有）")
-        install = tools["novai_install_skill"]["description"]
+        install = tools["shotpad_install_skill"]["description"]
         self.assertIn("confirm=true", install)
         self.assertIn("用户同意", install)
-        depth = tools["novai_depth_capture"]["description"]
+        depth = tools["shotpad_depth_capture"]["description"]
         self.assertIn("只接受画布里的本地视频", depth)
         self.assertIn("depth_url", depth)
 
@@ -165,7 +165,7 @@ class EngineToolListTests(unittest.TestCase):
         os.environ.pop(server_tools.ENV_CODEX_TOKEN, None)
         external_names = {tool["name"] for tool in server_tools.tools_list()}
         for name in ("get_goal", "create_goal", "update_goal",
-                     "novai_get_goal", "novai_create_goal", "novai_update_goal"):
+                     "shotpad_get_goal", "shotpad_create_goal", "shotpad_update_goal"):
             self.assertNotIn(name, engine_names)
             self.assertNotIn(name, external_names)
 
@@ -179,7 +179,7 @@ class EngineToolListTests(unittest.TestCase):
                 self.assertNotIn("（额度情况未知", text)
                 self.assertFalse(text.rstrip().endswith("不花额度。"), "句尾费用后缀没删干净")
         tools = {tool["name"]: tool for tool in self.engine_tools()}
-        self.assertNotIn("不花额度", tools["novai_canvas_action"]["description"])
+        self.assertNotIn("不花额度", tools["shotpad_canvas_action"]["description"])
 
     def test_engine_block_shrinks_tools_json(self):
         """体积证据：同一份目录，瘦身前后 tools JSON 字符数 / 3 ≈ token。"""
@@ -219,7 +219,7 @@ class EngineToolListTests(unittest.TestCase):
 
         with _EngineMode(self.items):
             with patch.object(server_tools, "_http", side_effect=fake_http):
-                outcome = server_tools.dispatch("", "", "novai_node_create",
+                outcome = server_tools.dispatch("", "", "shotpad_node_create",
                                                 {"canvas_id": "c1", "type": "text"})
         self.assertTrue(outcome["ok"], outcome)
         self.assertEqual(calls[0][1], "/api/agent/beat-tools/create_node")

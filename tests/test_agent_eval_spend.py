@@ -294,7 +294,7 @@ class ContinueOnLimitTests(unittest.TestCase):
                         allowed = bool(last.get("allow"))
                         if allowed:
                             emit("step_start", {"index": index,
-                                                "tool": "mcp:novai/novai_get_canvas", "args": {}})
+                                                "tool": "mcp:shotpad/shotpad_get_canvas", "args": {}})
                     emit("done", {"status": "ok" if allowed else "stopped", "rounds": 3,
                                   "message": "跑完了"})
                     return

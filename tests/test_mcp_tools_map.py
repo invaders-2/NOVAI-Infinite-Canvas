@@ -48,12 +48,12 @@ CATALOG = {"total": 3, "tools": [
      "cost": "free", "source": "web"},
 ]}
 
-BASE_NAMES = ["novai_canvas_list", "novai_canvas_get", "novai_node_create", "novai_node_update",
-              "novai_image_generate", "novai_canvas_create", "novai_node_delete",
-              "novai_task_wait", "novai_view_media", "novai_export_nodes", "novai_import_files"]
+BASE_NAMES = ["shotpad_canvas_list", "shotpad_canvas_get", "shotpad_node_create", "shotpad_node_update",
+              "shotpad_image_generate", "shotpad_canvas_create", "shotpad_node_delete",
+              "shotpad_task_wait", "shotpad_view_media", "shotpad_export_nodes", "shotpad_import_files"]
 # 引擎模式（有令牌）下不声明的 9 个 legacy 别名对应的静态工具：
-LEGACY_NAMES = ["novai_canvas_list", "novai_canvas_get", "novai_node_create", "novai_node_update",
-                "novai_image_generate", "novai_canvas_create", "novai_node_delete"]
+LEGACY_NAMES = ["shotpad_canvas_list", "shotpad_canvas_get", "shotpad_node_create", "shotpad_node_update",
+                "shotpad_image_generate", "shotpad_canvas_create", "shotpad_node_delete"]
 KEPT_NAMES = [name for name in BASE_NAMES if name not in LEGACY_NAMES]
 
 
@@ -139,16 +139,16 @@ class CatalogMapTests(unittest.TestCase):
         names = [tool["name"] for tool in server_tools.tools_list(self.base_url)]
         # 引擎模式：7 个 legacy 静态工具不再声明，其余旧工具照旧；目录里（get_canvas 有真实
         # 调用方，保留）和 generate_image 进这条通道
-        self.assertEqual(names, KEPT_NAMES + ["novai_get_canvas", "novai_generate_image"])
-        self.assertNotIn("novai_node_create", names)
-        self.assertNotIn("novai_web_search", names, "source=web 的工具不进这条通道")
-        for name in ("novai_task_wait", "novai_view_media", "novai_export_nodes", "novai_import_files"):
+        self.assertEqual(names, KEPT_NAMES + ["shotpad_get_canvas", "shotpad_generate_image"])
+        self.assertNotIn("shotpad_node_create", names)
+        self.assertNotIn("shotpad_web_search", names, "source=web 的工具不进这条通道")
+        for name in ("shotpad_task_wait", "shotpad_view_media", "shotpad_export_nodes", "shotpad_import_files"):
             self.assertIn(name, names, "非 legacy 的旧工具一个都不能少")
 
     def test_schema_comes_from_backend_catalog(self):
         self.with_token()
         tools = {tool["name"]: tool for tool in server_tools.tools_list(self.base_url)}
-        image_schema = tools["novai_generate_image"]["inputSchema"]
+        image_schema = tools["shotpad_generate_image"]["inputSchema"]
         self.assertIn("prompt", image_schema["properties"])
         self.assertEqual(image_schema["required"], ["prompt"], "canvas_id 不再必填")
         canvas_prop = image_schema["properties"]["canvas_id"]
@@ -161,21 +161,21 @@ class CatalogMapTests(unittest.TestCase):
         from server.mcp import tool_slim
         self.with_token()
         tools = {tool["name"]: tool for tool in server_tools.tools_list(self.base_url)}
-        paid = tools["novai_generate_image"]["description"]
+        paid = tools["shotpad_generate_image"]["description"]
         self.assertNotIn("花生成额度", paid, "引擎模式不再逐条标额度（prompt 里统一说明）")
         self.assertNotIn("不花生成额度", paid)
         self.assertEqual(paid, tool_slim.slim_description("generate_image", ""))
-        kept = tools["novai_task_wait"]["description"]
+        kept = tools["shotpad_task_wait"]["description"]
         self.assertNotIn("不花额度", kept, "旧工具描述末尾的费用后缀也要去掉")
         self.assertIn("等生成任务结束", kept)
         # 不在瘦身名单里的动态工具：描述原样转发（只去掉费用行）
-        get_canvas = tools["novai_get_canvas"]["description"]
+        get_canvas = tools["shotpad_get_canvas"]["description"]
         self.assertEqual(get_canvas, CATALOG["tools"][0]["description"])
         self.assertIn("这句也要进 MCP 说明", get_canvas)
 
     def test_dynamic_call_goes_to_beat_tools(self):
         self.with_token()
-        outcome = server_tools.dispatch(self.base_url, "", "novai_get_canvas", {"canvas_id": "c1"})
+        outcome = server_tools.dispatch(self.base_url, "", "shotpad_get_canvas", {"canvas_id": "c1"})
         self.assertTrue(outcome["ok"], outcome)
         posts = [item for item in self.httpd.requests if item["method"] == "POST"]
         self.assertEqual(len(posts), 1)
@@ -188,7 +188,7 @@ class CatalogMapTests(unittest.TestCase):
 
     def test_default_canvas_id_is_injected(self):
         self.with_token()
-        outcome = server_tools.dispatch(self.base_url, "", "novai_generate_image", {"prompt": "一只猫"})
+        outcome = server_tools.dispatch(self.base_url, "", "shotpad_generate_image", {"prompt": "一只猫"})
         self.assertTrue(outcome["ok"], outcome)
         posts = [item for item in self.httpd.requests if item["method"] == "POST"]
         self.assertEqual(posts[0]["body"]["args"]["canvas_id"], CANVAS_ID)
@@ -196,7 +196,7 @@ class CatalogMapTests(unittest.TestCase):
 
     def test_args_run_id_is_not_forwarded(self):
         self.with_token()
-        outcome = server_tools.dispatch(self.base_url, "", "novai_get_canvas",
+        outcome = server_tools.dispatch(self.base_url, "", "shotpad_get_canvas",
                                         {"canvas_id": "c1", "run_id": "spoofed-run"})
         self.assertTrue(outcome["ok"], outcome)
         posts = [item for item in self.httpd.requests if item["method"] == "POST"]
@@ -205,19 +205,19 @@ class CatalogMapTests(unittest.TestCase):
 
     def test_legacy_image_generate_with_token_uses_gated_beat_path(self):
         self.with_token()
-        outcome = server_tools.dispatch(self.base_url, "", "novai_image_generate",
+        outcome = server_tools.dispatch(self.base_url, "", "shotpad_image_generate",
                                         {"canvas_id": "c1", "prompt": "一只白猫"})
         self.assertTrue(outcome["ok"], outcome)
         posts = [item for item in self.httpd.requests if item["method"] == "POST"]
         paths = [item["path"] for item in posts]
         self.assertIn("/api/agent/beat-tools/generate_image", paths,
-                      "旧 novai_image_generate 也必须走已过预算闸门的 beat-tools")
+                      "旧 shotpad_image_generate 也必须走已过预算闸门的 beat-tools")
         for item in posts:
             self.assertEqual(item["headers"].get(server_tools.RUN_ID_HEADER), RUN_ID)
             self.assertNotIn("run_id", item["body"].get("args") or {})
 
     def test_old_tool_without_token_uses_legacy_path(self):
-        outcome = server_tools.dispatch(self.base_url, "", "novai_node_create",
+        outcome = server_tools.dispatch(self.base_url, "", "shotpad_node_create",
                                         {"canvas_id": "c1", "type": "text", "text": "hi"})
         self.assertTrue(outcome["ok"], outcome)
         posts = [item for item in self.httpd.requests if item["method"] == "POST"]
@@ -226,14 +226,14 @@ class CatalogMapTests(unittest.TestCase):
 
     def test_old_tool_gets_default_canvas_id(self):
         self.with_token()
-        outcome = server_tools.dispatch(self.base_url, "", "novai_canvas_get", {})
+        outcome = server_tools.dispatch(self.base_url, "", "shotpad_canvas_get", {})
         self.assertTrue(outcome["ok"], outcome)
         paths = [item["path"] for item in self.httpd.requests if item["method"] == "GET"]
         self.assertEqual(paths, ["/api/canvases/%s" % CANVAS_ID])
 
     def test_old_tools_with_token_use_beat_path(self):
         self.with_token()
-        outcome = server_tools.dispatch(self.base_url, "", "novai_node_create",
+        outcome = server_tools.dispatch(self.base_url, "", "shotpad_node_create",
                                         {"canvas_id": "c1", "type": "text", "text": "hi"})
         self.assertTrue(outcome["ok"], outcome)
         posts = [item for item in self.httpd.requests if item["method"] == "POST"]
@@ -245,13 +245,13 @@ class CatalogMapTests(unittest.TestCase):
         response = protocol.build_response({"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
                                            self.base_url, "", 5.0)
         names = [tool["name"] for tool in response["result"]["tools"]]
-        self.assertIn("novai_generate_image", names)
-        self.assertIn("novai_get_canvas", names, "主脑读画布要用 get_canvas，保留")
-        self.assertNotIn("novai_node_create", names, "引擎模式不声明旧 node_create 名字")
+        self.assertIn("shotpad_generate_image", names)
+        self.assertIn("shotpad_get_canvas", names, "主脑读画布要用 get_canvas，保留")
+        self.assertNotIn("shotpad_node_create", names, "引擎模式不声明旧 node_create 名字")
 
     def test_unknown_dynamic_name_is_rejected(self):
         self.with_token()
-        outcome = server_tools.dispatch(self.base_url, "", "novai_no_such_agent_tool", {})
+        outcome = server_tools.dispatch(self.base_url, "", "shotpad_no_such_agent_tool", {})
         self.assertFalse(outcome["ok"])
         self.assertIn("未知工具", outcome["text"])
 
@@ -275,6 +275,20 @@ class CatalogMapTests(unittest.TestCase):
             properties = (item.get("schema") or {}).get("properties") or {}
             self.assertNotIn("run_id", properties, "运行 id 不能暴露在工具 schema 里：%s" % item["name"])
 
+
+    def test_legacy_novai_tool_names_still_dispatch(self):
+        self.assertEqual(server_tools.canonical_tool_name("novai_node_create"), "shotpad_node_create")
+        outcome = server_tools.dispatch(self.base_url, "", "novai_node_create",
+                                        {"canvas_id": "c1", "type": "text", "text": "hi"})
+        self.assertTrue(outcome["ok"], outcome)
+        posts = [item for item in self.httpd.requests if item["method"] == "POST"]
+        self.assertEqual(posts[0]["path"], "/api/agent/tools/create_node")
+        self.with_token()
+        outcome = server_tools.dispatch(self.base_url, "", "novai_get_canvas", {"canvas_id": "c1"})
+        self.assertTrue(outcome["ok"], outcome)
+        posts = [item for item in self.httpd.requests if item["method"] == "POST"]
+        self.assertEqual(posts[-1]["path"], "/api/agent/beat-tools/get_canvas")
+        self.assertEqual(posts[-1]["headers"].get("Authorization"), "Bearer %s" % CODEX_TOKEN)
 
 if __name__ == "__main__":
     unittest.main()

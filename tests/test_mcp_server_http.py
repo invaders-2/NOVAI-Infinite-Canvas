@@ -21,12 +21,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 SERVER_ENTRY = str(ROOT / "novai_mcp_server.py")
-EXPECTED_TOOLS = ["novai_canvas_list", "novai_canvas_get", "novai_node_create",
-                  "novai_node_update", "novai_image_generate", "novai_canvas_create",
-                  "novai_node_delete",
+EXPECTED_TOOLS = ["shotpad_canvas_list", "shotpad_canvas_get", "shotpad_node_create",
+                  "shotpad_node_update", "shotpad_image_generate", "shotpad_canvas_create",
+                  "shotpad_node_delete",
                   # 4 个新增工具（等任务 / 看图 / 导出到授权文件夹 / 从授权文件夹导入）
-                  "novai_task_wait", "novai_view_media", "novai_export_nodes",
-                  "novai_import_files"]
+                  "shotpad_task_wait", "shotpad_view_media", "shotpad_export_nodes",
+                  "shotpad_import_files"]
 
 
 class _FakeNovai(BaseHTTPRequestHandler):
@@ -142,7 +142,7 @@ class McpServerHttpTests(unittest.TestCase):
         session_id = headers.get("Mcp-Session-Id") or headers.get("mcp-session-id")
         self.assertTrue(session_id)
         self.assertEqual(body["result"]["protocolVersion"], "2024-11-05")
-        self.assertEqual(body["result"]["serverInfo"]["name"], "novai-mcp-server")
+        self.assertEqual(body["result"]["serverInfo"]["name"], "shotpad-mcp-server")
         # 后续请求带同一个 session id
         _, headers2, _ = self._post({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual(headers2.get("Mcp-Session-Id") or headers2.get("mcp-session-id"), session_id)
@@ -154,13 +154,13 @@ class McpServerHttpTests(unittest.TestCase):
 
     def test_tools_call_read_and_write(self):
         _, _, body = self._post({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
-                                 "params": {"name": "novai_canvas_list", "arguments": {"limit": 5}}})
+                                 "params": {"name": "shotpad_canvas_list", "arguments": {"limit": 5}}})
         result = body["result"]
         self.assertFalse(result["isError"])
         self.assertIn("c1", result["content"][0]["text"])
 
         _, _, body = self._post({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
-                                 "params": {"name": "novai_node_create",
+                                 "params": {"name": "shotpad_node_create",
                                             "arguments": {"canvas_id": "c1", "text": "来自 HTTP"}}})
         result = body["result"]
         self.assertFalse(result["isError"])

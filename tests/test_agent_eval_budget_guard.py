@@ -53,7 +53,7 @@ class UsageTests(unittest.TestCase):
         self.assertEqual((usage["input_tokens"], usage["output_tokens"]), (0, 0))
 
     def test_worker_tool_is_detected(self):
-        events = [{"event": "step_start", "data": {"tool": "mcp:novai/novai_dispatch_worker"}}]
+        events = [{"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_dispatch_worker"}}]
         self.assertTrue(agent_eval.run_has_workers(events))
         self.assertFalse(agent_eval.run_has_workers([done_event(10, 1)]))
 

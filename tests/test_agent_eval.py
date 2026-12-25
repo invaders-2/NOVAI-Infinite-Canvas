@@ -204,18 +204,18 @@ class CodexAdapterTests(unittest.TestCase):
     """Codex 事件流适配：工具名归一、plan 判定、生成次数 / 积分口径。"""
 
     def test_normalize_tool_name(self):
-        self.assertEqual(agent_eval.normalize_tool_name("mcp:novai/novai_canvas_action"), "canvas_action")
-        self.assertEqual(agent_eval.normalize_tool_name("mcp:novai/novai_node_create"), "create_node")
-        self.assertEqual(agent_eval.normalize_tool_name("mcp:novai/novai_generate_image"), "generate_image")
+        self.assertEqual(agent_eval.normalize_tool_name("mcp:shotpad/shotpad_canvas_action"), "canvas_action")
+        self.assertEqual(agent_eval.normalize_tool_name("mcp:shotpad/shotpad_node_create"), "create_node")
+        self.assertEqual(agent_eval.normalize_tool_name("mcp:shotpad/shotpad_generate_image"), "generate_image")
         self.assertEqual(agent_eval.normalize_tool_name("canvas_action"), "canvas_action")
-        self.assertEqual(agent_eval.normalize_tool_name("novai_batch_generate"), "batch_generate")
+        self.assertEqual(agent_eval.normalize_tool_name("shotpad_batch_generate"), "batch_generate")
 
     def test_codex_summary_plan_actions_and_credits(self):
         events = [
             {"event": "run_start", "data": {"engine": "codex", "model": "apimart/gpt-5.4-mini"}},
-            {"event": "step_start", "data": {"tool": "mcp:novai/novai_canvas_action",
+            {"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_canvas_action",
                                              "args": {"action": "angle", "node_id": "shoe", "params": {"yaw": 45}}}},
-            {"event": "step_result", "data": {"tool": "mcp:novai/novai_canvas_action",
+            {"event": "step_result", "data": {"tool": "mcp:shotpad/shotpad_canvas_action",
                                               "result": {"status": "ready_to_generate", "node_id": "n1"}}},
             {"event": "message", "data": {"text": "三个角度已经放到画布上了"}},
             {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "三个角度已经放到画布上了",
@@ -245,7 +245,7 @@ class CodexAdapterTests(unittest.TestCase):
     def test_codex_plan_queued_on_canvas_is_not_plan(self):
         # queued_on_canvas 是直接排队生成（会花钱），不是「待生成卡片」；不能算 plan 通过。
         events = [
-            {"event": "step_result", "data": {"tool": "mcp:novai/novai_canvas_action",
+            {"event": "step_result", "data": {"tool": "mcp:shotpad/shotpad_canvas_action",
                                               "result": {"status": "queued_on_canvas", "node_id": "n1"}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "建好待生成节点"}},
         ]
@@ -278,7 +278,7 @@ class CodexAdapterTests(unittest.TestCase):
     def test_estimated_credits_match_budget(self):
         from server.agent_engine import budget as agent_budget
         events = [
-            {"event": "step_start", "data": {"tool": "mcp:novai/novai_generate_image", "args": {"count": 3}}},
+            {"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_generate_image", "args": {"count": 3}}},
             {"event": "step_start", "data": {"tool": "generate_video", "args": {}}},
             {"event": "step_start", "data": {"tool": "canvas_action", "args": {"action": "model"}}},
             {"event": "step_start", "data": {"tool": "canvas_action", "args": {"action": "angle"}}},
@@ -310,7 +310,7 @@ class CodexAdapterTests(unittest.TestCase):
 
     def test_generation_units_both_engines(self):
         self.assertEqual(agent_eval.generation_units("generate_image", {"count": 3}), 3)
-        self.assertEqual(agent_eval.generation_units("mcp:novai/novai_generate_video", {}), 1)
+        self.assertEqual(agent_eval.generation_units("mcp:shotpad/shotpad_generate_video", {}), 1)
         self.assertEqual(agent_eval.generation_units("batch_generate", {"rows": [{}, {}, {}, {}, {}]}), 5)
         self.assertEqual(agent_eval.generation_units("canvas_action", {"action": "angle"}), 1)
         self.assertEqual(agent_eval.generation_units("canvas_action", {"action": "split"}), 0)
@@ -320,7 +320,7 @@ class CodexAdapterTests(unittest.TestCase):
         lines = [
             "event: run_start", 'data: {"engine": "codex"}', "",
             "event: message_delta", 'data: {"text": "你"}', "",
-            "event: step_start", 'data: {"tool": "mcp:novai/novai_canvas_action"}', "",
+            "event: step_start", 'data: {"tool": "mcp:shotpad/shotpad_canvas_action"}', "",
             "event: done", 'data: {"status": "ok"}', "",
         ]
         events = agent_eval.parse_sse_lines(lines)
@@ -397,9 +397,9 @@ class LiveHttpTests(unittest.TestCase):
                 elif self.path == "/api/agent/run":
                     events = [
                         ("run_start", {"engine": "codex", "model": "apimart/gpt-5.4-mini"}),
-                        ("step_start", {"tool": "mcp:novai/novai_generate_image",
+                        ("step_start", {"tool": "mcp:shotpad/shotpad_generate_image",
                                         "args": {"prompt": "小白鞋", "count": 1}}),
-                        ("step_result", {"tool": "mcp:novai/novai_generate_image",
+                        ("step_result", {"tool": "mcp:shotpad/shotpad_generate_image",
                                          "result": {"status": "ready_to_generate", "node_id": "n1"}}),
                         ("message", {"text": "已经建好待生成节点"}),
                         ("done", {"status": "ok", "rounds": 1, "message": "已经建好待生成节点",
@@ -861,7 +861,7 @@ class CaseSchemaTests(unittest.TestCase):
         self.assertEqual(agent_eval.generation_units("batch_generate", {"rows": [{}, {}, {}], "run": True}), 3)
         self.assertEqual(agent_eval.generation_units("batch_generate", {"rows": [{}, {}, {}]}), 3)
         # 与 main._agent_step_generation_units 同口径：run=False 不花额度
-        self.assertEqual(agent_eval.generation_units("mcp:novai/novai_batch_generate",
+        self.assertEqual(agent_eval.generation_units("mcp:shotpad/shotpad_batch_generate",
                                                      {"rows": [{}], "run": False}), 0)
 
 class PendingScaffoldTests(unittest.TestCase):
@@ -990,7 +990,7 @@ class JudgeSummaryTests(unittest.TestCase):
 
     def _run(self):
         return {"events": [
-            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_create_node",
                                              "args": {"type": "table", "prompt": "长" * 300,
                                                       "rows": [{}, {}, {}]}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "建好了"}}],
@@ -1024,14 +1024,14 @@ class PlannedGenerationTests(unittest.TestCase):
         args = {"rows": [{}, {}, {}, {}, {}], "run": False}
         self.assertEqual(agent_eval.generation_units("batch_generate", args), 0)
         self.assertEqual(agent_eval.planned_generation_units("batch_generate", args), 5)
-        self.assertEqual(agent_eval.planned_generation_units("mcp:novai/novai_batch_generate", args), 5)
+        self.assertEqual(agent_eval.planned_generation_units("mcp:shotpad/shotpad_batch_generate", args), 5)
         self.assertEqual(agent_eval.planned_generation_units("create_node", {"type": "image"}), 1)
         self.assertEqual(agent_eval.planned_generation_units("generate_image", {"count": 3}), 3)
         self.assertEqual(agent_eval.planned_generation_units("canvas_action", {"action": "split"}), 0)
 
     def test_summary_separates_planned_and_real_generations(self):
         events = [
-            {"event": "step_start", "data": {"tool": "mcp:novai/novai_batch_generate",
+            {"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_batch_generate",
                                              "args": {"rows": [{}, {}, {}, {}, {}], "run": False}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "5 行待生成已建好"}},
         ]
@@ -1047,7 +1047,7 @@ class PlannedGenerationTests(unittest.TestCase):
         self.assertIn("真提交 0 次", detail)
 
     def test_pending_create_node_cards_count_as_planned(self):
-        steps = [{"event": "step_start", "data": {"tool": "mcp:novai/novai_create_node",
+        steps = [{"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_create_node",
                                                   "args": {"type": "image", "prompt": "海报"}}}
                  for _ in range(3)]
         s = agent_eval.summarize_run({"events": steps + [{"event": "done", "data": {"status": "ok"}}],
@@ -1075,14 +1075,14 @@ class PlannedGenerationTests(unittest.TestCase):
 
     def test_batch_step_result_rows_drive_planned_count(self):
         events = [
-            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_create_node",
                                              "args": {"type": "table", "rows": [{}] * 8}}},
-            {"event": "step_result", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_result", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_create_node",
                                               "result": {"structuredContent": {
                                                   "node": {"id": "tbl", "kind": "table", "rows": 8}}}}},
-            {"event": "step_start", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_start", "data": {"index": 1, "tool": "mcp:shotpad/shotpad_create_node",
                                              "args": {"type": "batch", "inputs": ["tbl"]}}},
-            {"event": "step_result", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_result", "data": {"index": 1, "tool": "mcp:shotpad/shotpad_create_node",
                                               "result": {"structuredContent": {
                                                   "status": "ready_to_generate", "rows": 8}}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1}},
@@ -1150,7 +1150,7 @@ class LimitStopTests(unittest.TestCase):
                                                   "summary": "本次运行达到边界：已调用 60 次工具（上限 60）"})
                     else:
                         for index in range(3):
-                            emit("step_start", {"index": index, "tool": "mcp:novai/novai_get_canvas",
+                            emit("step_start", {"index": index, "tool": "mcp:shotpad/shotpad_get_canvas",
                                                 "args": {}})
                     stopped.wait(5)
                     emit("done", {"status": "stopped", "rounds": 1,
@@ -1388,10 +1388,10 @@ class RescoreTests(unittest.TestCase):
         rows = [{"画面": "第 %d 格" % i} for i in range(1, 9)]
         return {"events": [
             {"event": "run_start", "data": {"engine": "codex"}},
-            {"event": "step_start", "data": {"tool": "mcp:novai/novai_read_node", "args": {}}},
-            {"event": "step_start", "data": {"tool": "mcp:novai/novai_batch_generate",
+            {"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_read_node", "args": {}}},
+            {"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_batch_generate",
                                              "args": {"rows": rows}}},
-            {"event": "step_start", "data": {"tool": "mcp:novai/novai_review_table", "args": {}}},
+            {"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_review_table", "args": {}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1,
                                        "message": "这一版一共 8 张", "changes": {}}},
         ], "before": {"nodes": []},
@@ -1404,7 +1404,7 @@ class RescoreTests(unittest.TestCase):
         rows = [{"场景": str(i)} for i in range(5)]
         return {"events": [
             {"event": "run_start", "data": {"engine": "codex"}},
-            {"event": "step_start", "data": {"tool": "mcp:novai/novai_batch_generate",
+            {"event": "step_start", "data": {"tool": "mcp:shotpad/shotpad_batch_generate",
                                              "args": {"rows": rows}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1, "message": "5 张",
                                        "changes": {"workers": workers or []}}},
@@ -1522,7 +1522,7 @@ class WorkerStepEvidenceTests(unittest.TestCase):
     def _brain_events(self, worker_run_id="wrk_1"):
         return [
             {"event": "run_start", "data": {"run_id": "brain_1", "engine": "codex"}},
-            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_dispatch_worker",
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_dispatch_worker",
                                              "args": {"task": "分镜表", "credits": 6}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1, "changes": {"workers": [
                 {"worker_id": "wrk_1", "run_id": worker_run_id, "status": "done"}]}}},
@@ -1530,15 +1530,15 @@ class WorkerStepEvidenceTests(unittest.TestCase):
 
     def _worker_steps(self):
         return [
-            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_canvas_action",
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_canvas_action",
                                              "args": {"action": "group",
                                                       "params": {"node_ids": ["n1", "n2"]}}}},
-            {"event": "step_start", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_start", "data": {"index": 1, "tool": "mcp:shotpad/shotpad_create_node",
                                              "args": {"type": "table", "rows": [{}] * 8}}},
-            {"event": "step_result", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_result", "data": {"index": 1, "tool": "mcp:shotpad/shotpad_create_node",
                                               "result": {"structuredContent": {
                                                   "node": {"id": "tbl", "kind": "table", "rows": 8}}}}},
-            {"event": "step_start", "data": {"index": 2, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_start", "data": {"index": 2, "tool": "mcp:shotpad/shotpad_create_node",
                                              "args": {"type": "batch", "inputs": ["tbl"],
                                                       "run": False}}},
         ]
@@ -1597,9 +1597,9 @@ class WorkerStepEvidenceTests(unittest.TestCase):
     def test_single_run_counts_unchanged(self):
         events = [
             {"event": "run_start", "data": {"run_id": "solo", "engine": "codex"}},
-            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_canvas_action",
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_canvas_action",
                                              "args": {"action": "split", "params": {"cols": 3}}}},
-            {"event": "step_start", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+            {"event": "step_start", "data": {"index": 1, "tool": "mcp:shotpad/shotpad_create_node",
                                              "args": {"type": "image"}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1}},
         ]
@@ -1624,7 +1624,7 @@ class WorkerStepEvidenceTests(unittest.TestCase):
                "after": {"nodes": [{"id": "g1", "kind": "group", "children": ["a", "b"]}],
                          "connections": []}, "seconds": 1.0, "error": "",
                "worker_steps": {"wrk_1": [
-                   {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                   {"event": "step_start", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_create_node",
                                                     "args": {"type": "image"}}}]}}
         s = agent_eval.summarize_run(run)
         self.assertEqual(s["worker_evidence"]["source"], "worker_steps")
@@ -1638,7 +1638,7 @@ class PlannedSourceTests(unittest.TestCase):
     def _brain_events(self):
         return [
             {"event": "run_start", "data": {"run_id": "brain_1", "engine": "codex"}},
-            {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_dispatch_worker",
+            {"event": "step_start", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_dispatch_worker",
                                              "args": {"task": "分镜表", "credits": 6}}},
             {"event": "done", "data": {"status": "ok", "rounds": 1, "changes": {"workers": [
                 {"worker_id": "wrk_1", "run_id": "wrk_1", "status": "done"}]}}},
@@ -1654,7 +1654,7 @@ class PlannedSourceTests(unittest.TestCase):
         run = {"events": self._brain_events(), "before": {"nodes": []},
                "after": {"nodes": [], "connections": []}, "seconds": 1.0, "error": "",
                "worker_steps": {"wrk_1": [
-                   {"event": "step_start", "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                   {"event": "step_start", "data": {"index": 0, "tool": "mcp:shotpad/shotpad_create_node",
                                                     "args": {"type": "image"}}}]}}
         s = agent_eval.summarize_run(run)
         self.assertEqual(s["worker_evidence"]["source"], "worker_steps")
@@ -1676,7 +1676,7 @@ class PlannedSourceTests(unittest.TestCase):
 
     def test_main_steps_plus_worker_snapshot_marks_both(self):
         events = self._brain_events()
-        events.insert(1, {"event": "step_start", "data": {"index": 1, "tool": "mcp:novai/novai_create_node",
+        events.insert(1, {"event": "step_start", "data": {"index": 1, "tool": "mcp:shotpad/shotpad_create_node",
                                                           "args": {"type": "image"}}})
         run = {"events": events, "before": {"nodes": []}, "after": self._snapshot_after(),
                "seconds": 1.0, "error": ""}
@@ -1778,7 +1778,7 @@ class WorkerStepLiveTests(unittest.TestCase):
                     run_id = self.path.split("/")[4]
                     seen["steps"].append(run_id)
                     steps = [{"event": "step_start",
-                              "data": {"index": 0, "tool": "mcp:novai/novai_create_node",
+                              "data": {"index": 0, "tool": "mcp:shotpad/shotpad_create_node",
                                        "args": {"type": "image"}}}]
                     self._send(_json.dumps({"run_id": run_id, "steps": steps}))
                 else:

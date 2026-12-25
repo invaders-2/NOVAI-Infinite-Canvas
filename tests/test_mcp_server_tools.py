@@ -127,23 +127,23 @@ class ServerToolsTests(unittest.TestCase):
                 self.assertTrue(tool["description"])
                 self.assertEqual(tool["inputSchema"]["type"], "object")
         required = {tool["name"]: set(tool["inputSchema"].get("required") or []) for tool in server_tools.TOOLS}
-        self.assertEqual(required["novai_canvas_get"], {"canvas_id"})
-        self.assertEqual(required["novai_node_update"], {"canvas_id", "node_id"})
-        self.assertEqual(required["novai_image_generate"], {"canvas_id", "prompt"})
-        self.assertEqual(required["novai_canvas_create"], set())
-        self.assertEqual(required["novai_node_delete"], {"canvas_id", "node_id"})
+        self.assertEqual(required["shotpad_canvas_get"], {"canvas_id"})
+        self.assertEqual(required["shotpad_node_update"], {"canvas_id", "node_id"})
+        self.assertEqual(required["shotpad_image_generate"], {"canvas_id", "prompt"})
+        self.assertEqual(required["shotpad_canvas_create"], set())
+        self.assertEqual(required["shotpad_node_delete"], {"canvas_id", "node_id"})
         # 写操作要在说明里标出副作用
-        for name in ("novai_node_create", "novai_node_update", "novai_image_generate"):
+        for name in ("shotpad_node_create", "shotpad_node_update", "shotpad_image_generate"):
             tool = next(item for item in server_tools.TOOLS if item["name"] == name)
             self.assertIn("会修改画布", tool["description"])
-        delete_tool = next(item for item in server_tools.TOOLS if item["name"] == "novai_node_delete")
+        delete_tool = next(item for item in server_tools.TOOLS if item["name"] == "shotpad_node_delete")
         self.assertIn("会修改画布", delete_tool["description"])
         self.assertIn("不可撤销", delete_tool["description"])
-        create_tool = next(item for item in server_tools.TOOLS if item["name"] == "novai_canvas_create")
+        create_tool = next(item for item in server_tools.TOOLS if item["name"] == "shotpad_canvas_create")
         self.assertIn("新建", create_tool["description"])
         # 现有工具补了「先确认画布 id」的使用约束
-        for name in ("novai_canvas_get", "novai_node_create", "novai_node_update",
-                     "novai_image_generate"):
+        for name in ("shotpad_canvas_get", "shotpad_node_create", "shotpad_node_update",
+                     "shotpad_image_generate"):
             tool = next(item for item in server_tools.TOOLS if item["name"] == name)
             self.assertIn("确认画布 id", tool["description"])
 
@@ -304,12 +304,12 @@ class ServerToolsTests(unittest.TestCase):
         self.assertIn("未知工具", outcome["text"])
 
     def test_dispatch_routes_known_tools(self):
-        outcome = server_tools.dispatch(self.base, "", "novai_canvas_list", {"limit": 1})
+        outcome = server_tools.dispatch(self.base, "", "shotpad_canvas_list", {"limit": 1})
         self.assertTrue(outcome["ok"], outcome)
         self.assertEqual(len(outcome["data"]["canvases"]), 1)
-        created = server_tools.dispatch(self.base, "", "novai_canvas_create", {"title": "x"})
+        created = server_tools.dispatch(self.base, "", "shotpad_canvas_create", {"title": "x"})
         self.assertTrue(created["ok"], created)
-        deleted = server_tools.dispatch(self.base, "", "novai_node_delete",
+        deleted = server_tools.dispatch(self.base, "", "shotpad_node_delete",
                                         {"canvas_id": "c1", "node_id": "n1"})
         self.assertTrue(deleted["ok"], deleted)
 

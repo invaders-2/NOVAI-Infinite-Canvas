@@ -398,7 +398,7 @@ THINK_TOOLS_400 = (
     '"param":"reasoning_effort","code":null}}'
 )
 
-_TOOL = {"type": "function", "name": "novai_create_node", "description": "建节点",
+_TOOL = {"type": "function", "name": "shotpad_create_node", "description": "建节点",
          "parameters": {"type": "object", "properties": {}}}
 
 
@@ -422,7 +422,7 @@ def think_upstream(upstream, monkeypatch):
 
 def test_retry_body_drops_reasoning_effort_for_function_tools_400():
     body = {"model": "gpt-6.2-astra", "messages": [{"role": "user", "content": "hi"}],
-            "tools": [{"type": "function", "function": {"name": "novai_create_node"}}],
+            "tools": [{"type": "function", "function": {"name": "shotpad_create_node"}}],
             "tool_choice": "auto", "reasoning_effort": "medium"}
     retry = responses._retry_body_for_400(body, 400, THINK_TOOLS_400)
     assert retry is not None

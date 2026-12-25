@@ -69,7 +69,7 @@ SKIP_SSE_EVENTS = {"message_delta", "reasoning_delta", "heartbeat", "self_check"
 WORKER_EVENT_LIMIT = 80
 WORKER_TEXT_LIMIT = 200
 WORKER_TEXT_FIELDS = {"line": 200, "message": 200, "title": 80, "reason": 120, "stage": 80}
-# Codex 的 MCP 工具名是 mcp:<server>/<tool>，tool 又带 novai_ 前缀；旧目录里还有 canvas_get 这类别名。
+# Codex 的 MCP 工具名是 mcp:<server>/<tool>，tool 又带 shotpad_ 前缀（旧 novai_ 也兼容）；旧目录里还有 canvas_get 这类别名。
 TOOL_ALIASES = {
     "canvas_get": "get_canvas", "canvas_list": "list_canvases", "canvas_create": "create_canvas",
     "node_create": "create_node", "node_update": "update_node", "node_delete": "delete_node",
@@ -1108,14 +1108,19 @@ def _node_prompt(node):
 
 
 def normalize_tool_name(tool):
-    """Codex 的 mcp:novai/novai_canvas_action 与 legacy 的 canvas_action 归一到同一个名字。"""
+    """Codex 的 mcp:shotpad/shotpad_canvas_action 与 legacy 的 canvas_action 归一成同名。
+
+    2026-12-25 前上游 event 里是 mcp:novai/novai_*，现在仍兼容。
+    """
     text = str(tool or "").strip()
     if text.startswith("mcp:"):
         text = text[len("mcp:"):]
         if "/" in text:
             text = text.split("/", 1)[1]
-    if text.startswith("novai_"):
-        text = text[len("novai_"):]
+    for prefix in ("shotpad_", "novai_"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+            break
     return TOOL_ALIASES.get(text, text)
 
 
@@ -1876,7 +1881,7 @@ class SpendLogGuard(object):
 
 
 def estimate_credits_from_events(events):
-    """从 step_start 的 tool+args 估积分；工具名先归一成 legacy 口径（mcp:novai/novai_* -> *）。"""
+    """从 step_start 的 tool+args 估积分；工具名先归一成 legacy 口径（mcp:shotpad/shotpad_* 或旧 mcp:novai/novai_* -> *）。"""
     estimator = _budget_estimator()
     if estimator is None:
         return None

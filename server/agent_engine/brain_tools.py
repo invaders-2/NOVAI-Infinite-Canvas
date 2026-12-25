@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """主脑的 9 个编排 / 只读工具（设计稿 §7.1）：服务端确定性实现，不依赖模型能力。
 
-登记进 AGENT_TOOLS 后走现有 MCP / beat-tools 通道（Codex 主脑看到的是 novai_dispatch_worker 等）：
+登记进 AGENT_TOOLS 后走现有 MCP / beat-tools 通道（Codex 主脑看到的是 shotpad_dispatch_worker 等）：
 - 只在 NOVAI_AGENT_MULTI_AGENT=1 时由 sync() 挂进去，关着时注册表与现在逐字一致；
 - 主脑目录只允许这 9 个（get_canvas / read_node 复用既有只读工具），写 / 花钱工具在目录与入口都被拦；
 - 工人目录去掉 dispatch 等编排工具（防套娃）。

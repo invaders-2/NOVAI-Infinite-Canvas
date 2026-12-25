@@ -89,7 +89,7 @@ class HttpMcpSession:
         params = {
             "protocolVersion": self.protocol_version,
             "capabilities": {"roots": {"listChanged": False}, "sampling": {}},
-            "clientInfo": {"name": "novai", "version": "1.0"},
+            "clientInfo": {"name": "shotpad", "version": "1.0"},
         }
         try:
             result = self._request("initialize", params)

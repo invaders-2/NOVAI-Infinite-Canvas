@@ -8,7 +8,7 @@ Codex 0.139 会把 skills 全量清单写进 developer 消息，来源含 CODEX_
 「Exceeded skills context budget ...」，gpt-5.4-mini 在这种提示下只回计划、不发
 function_call（实测 15 条评测全部 0 工具调用）。
 
-约定：NOVAI 的技能只走 MCP（mcp_servers.novai），Codex 自带的那套对所有模型都关：
+约定：NOVAI 的技能只走 MCP（mcp_servers.shotpad），Codex 自带的那套对所有模型都关：
 - config.toml 里写死 [skills] include_instructions = false（兜底，用户手改 config 也不会漏）；
 - thread/start / thread/resume 再显式带 config.skills.include_instructions=false。
 """

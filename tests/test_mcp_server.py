@@ -19,12 +19,12 @@ from server.mcp import jsonrpc  # noqa: E402
 from server.mcp.stdio import StdioMcpSession  # noqa: E402
 
 SERVER_ENTRY = str(ROOT / "novai_mcp_server.py")
-EXPECTED_TOOLS = ["novai_canvas_list", "novai_canvas_get", "novai_node_create",
-                  "novai_node_update", "novai_image_generate", "novai_canvas_create",
-                  "novai_node_delete",
+EXPECTED_TOOLS = ["shotpad_canvas_list", "shotpad_canvas_get", "shotpad_node_create",
+                  "shotpad_node_update", "shotpad_image_generate", "shotpad_canvas_create",
+                  "shotpad_node_delete",
                   # 4 个新增工具（等任务 / 看图 / 导出到授权文件夹 / 从授权文件夹导入）
-                  "novai_task_wait", "novai_view_media", "novai_export_nodes",
-                  "novai_import_files"]
+                  "shotpad_task_wait", "shotpad_view_media", "shotpad_export_nodes",
+                  "shotpad_import_files"]
 
 
 class _FakeNovai(BaseHTTPRequestHandler):
@@ -83,13 +83,13 @@ class McpServerProcessTests(unittest.TestCase):
         with self._session() as session:
             # 客户端先提 2025-03-26，服务端只认 2024-11-05，最终以服务端返回的为准
             self.assertEqual(session.negotiated_version, "2024-11-05")
-            self.assertEqual(session.server_info.get("name"), "novai-mcp-server")
+            self.assertEqual(session.server_info.get("name"), "shotpad-mcp-server")
             names = [tool["name"] for tool in session.list_tools()]
             self.assertEqual(names, EXPECTED_TOOLS)
 
     def test_tools_call_canvas_list(self):
         with self._session() as session:
-            result = session.call_tool("novai_canvas_list", {"limit": 1})
+            result = session.call_tool("shotpad_canvas_list", {"limit": 1})
         self.assertFalse(result["isError"])
         text = result["content"][0]["text"]
         self.assertIn("c1", text)
@@ -97,14 +97,14 @@ class McpServerProcessTests(unittest.TestCase):
 
     def test_tools_call_canvas_get(self):
         with self._session() as session:
-            result = session.call_tool("novai_canvas_get", {"canvas_id": "c1"})
+            result = session.call_tool("shotpad_canvas_get", {"canvas_id": "c1"})
         self.assertFalse(result["isError"])
         self.assertIn("1 个节点", result["content"][0]["text"])
         self.assertEqual(result["structuredContent"]["node_count"], 1)
 
     def test_tools_call_missing_canvas_maps_to_error_content(self):
         with self._session() as session:
-            result = session.call_tool("novai_canvas_get", {"canvas_id": "missing"})
+            result = session.call_tool("shotpad_canvas_get", {"canvas_id": "missing"})
         self.assertTrue(result["isError"])
         self.assertIn("HTTP 404", result["content"][0]["text"])
 

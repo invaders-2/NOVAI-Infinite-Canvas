@@ -31,7 +31,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from server.routes import mcp as mcp_routes  # noqa: E402
 
 CLIENT = TestClient(main.app)
-FIELDS = {"enabled", "server_entry", "mcp_servers_json", "codex_command", "http_url",
+FIELDS = {"enabled", "server_entry", "server_name", "mcp_servers_json", "codex_command", "http_url",
           "docs_path", "server_py", "base_url"}
 
 
@@ -55,6 +55,7 @@ class ConnectInfoTests(unittest.TestCase):
         self.assertEqual(set(body["server_entry"].keys()), {"command", "args", "env"})
         self.assertIsInstance(body["server_entry"]["args"], list)
         self.assertIsInstance(body["server_entry"]["env"], dict)
+        self.assertEqual(body["server_name"], "shotpad-canvas")
         self.assertIsInstance(body["codex_command"], str)
         self.assertIsInstance(body["http_url"], str)
         self.assertEqual(body["docs_path"], "docs/v2/MCP_SERVER.md")
@@ -74,7 +75,7 @@ class ConnectInfoTests(unittest.TestCase):
         self.assertEqual(body["base_url"], "http://127.0.0.1:3000")
 
     def _expected_codex_command(self, base_url, command, args):
-        parts = ["codex", "mcp", "add", "novai-canvas",
+        parts = ["codex", "mcp", "add", "shotpad-canvas",
                  "--env", "NOVAI_BASE_URL=%s" % base_url, "--", command] + list(args)
         return " ".join(shlex.quote(part) for part in parts)
 
@@ -111,7 +112,7 @@ class ConnectInfoTests(unittest.TestCase):
         dumped = json.dumps(body["mcp_servers_json"], ensure_ascii=False)
         loaded = json.loads(dumped)
         self.assertEqual(loaded, body["mcp_servers_json"])
-        self.assertEqual(loaded["mcpServers"]["novai-canvas"], body["server_entry"])
+        self.assertEqual(loaded["mcpServers"]["shotpad-canvas"], body["server_entry"])
 
     def test_http_url_empty_without_http_config(self):
         tmp = tempfile.mkdtemp(prefix="novai-connect-cfg-")

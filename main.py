@@ -63098,7 +63098,7 @@ def _agent_run_focus_text(focus, canvas):
 
 # ---------------------------------------------------------------------------
 # A5 / A3：Codex 每轮拼在用户输入前面的系统段（不是用户说的话）
-#   A5 焦点：只给节点 id / 种类 / 标题 / 尺寸 / 状态，图本身让模型用 novai_view_media 读，
+#   A5 焦点：只给节点 id / 种类 / 标题 / 尺寸 / 状态，图本身让模型用 shotpad_view_media 读，
 #            绝不把 base64（data: URL）塞进提示词。
 #   A3 记忆：新会话第一轮注入画布记忆（档案 + 进度 + 本对话摘要 + 全局偏好 + 相关旧会话）。
 # ---------------------------------------------------------------------------
@@ -63159,7 +63159,7 @@ def _agent_run_focus_brief(focus, canvas):
     lines = []
     if chosen:
         lines.append("本轮焦点节点（用户选中 / 指定的；要对它们下手就用这些 id，"
-                     "要读内容用 novai_read_node，要看图 / 视频用 novai_view_media，别先列全画布找）：")
+                     "要读内容用 shotpad_read_node，要看图 / 视频用 shotpad_view_media，别先列全画布找）：")
         for nid, node in chosen[:AGENT_FOCUS_BRIEF_LIMIT]:
             beat = _agent_is_beat_node(node)
             kind = (str(node.get("kind") or "") if beat else "") or str(
@@ -63192,7 +63192,7 @@ def _agent_run_focus_brief(focus, canvas):
     images = [_agent_brief_url(u) for u in (focus.get("reference_images") or [])]
     images = [u for u in images if u]
     if images:
-        lines.append("用户附带的参考图地址（不是节点 id；要判断内容用 novai_view_media 或直接把它们放进 reference_urls）：")
+        lines.append("用户附带的参考图地址（不是节点 id；要判断内容用 shotpad_view_media 或直接把它们放进 reference_urls）：")
         lines.extend("- " + u for u in images[:5])
     videos = [_agent_brief_url(u) for u in (focus.get("reference_videos") or [])]
     videos = [v for v in videos if v]
@@ -63220,7 +63220,7 @@ def _agent_run_skill_brief(skill_ref="", skill_name="", skill_id=""):
     if not target:
         return ""
     lines = ["###### 系统注入 · 本轮指定技能（不是用户消息）",
-             "用户这轮指定了技能《%s》。先调用 novai_activate_skill(name=\"%s\") 读正文"
+             "用户这轮指定了技能《%s》。先调用 shotpad_activate_skill(name=\"%s\") 读正文"
              "（一次返回一段，按返回里的 next_offset 继续读，不要只看开头就动手）；"
              "正文里的流程与检查清单优先于通用做法。" % (target, target)]
     if ref and ref != target:

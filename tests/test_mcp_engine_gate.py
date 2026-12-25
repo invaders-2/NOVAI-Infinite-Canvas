@@ -65,7 +65,7 @@ def _ping(request_id=1):
 
 def _canvas_list(request_id=2):
     return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call",
-            "params": {"name": "novai_canvas_list", "arguments": {"limit": 1}}}
+            "params": {"name": "shotpad_canvas_list", "arguments": {"limit": 1}}}
 
 
 class _Base(unittest.TestCase):

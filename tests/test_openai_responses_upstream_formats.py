@@ -650,7 +650,7 @@ def test_web_search_switch_off(upstream, monkeypatch):
 
 def test_map_native_web_search_collapses_duplicates():
     tools = [{"type": "function", "name": "web_search", "parameters": {}},
-             {"type": "function", "function": {"name": "mcp__novai__web_search"}},
+             {"type": "function", "function": {"name": "mcp__shotpad__web_search"}},
              {"type": "function", "name": "shell"}]
     mapped = passthrough.map_native_web_search(tools)
     assert [tool.get("type") for tool in mapped] == ["web_search", "function"]

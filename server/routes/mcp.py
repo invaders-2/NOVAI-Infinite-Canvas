@@ -52,6 +52,10 @@ _SERVER_PY_NAME = "novai_mcp_server.py"
 _DOCS_PATH = "docs/v2/MCP_SERVER.md"
 _DEFAULT_PORT = 3000
 
+# 对外 MCP 服务器名。2026-12-25 由 novai-canvas 改为 shotpad-canvas；旧名仍识别并引导迁移。
+MCP_SERVER_NAME = "shotpad-canvas"
+LEGACY_MCP_SERVER_NAME = "novai-canvas"
+
 
 def _server_port() -> int:
     """当前实际监听端口：main 启动时会把最终端口写回 NOVAI_PORT（含 --port 覆盖），没跑主程序时用默认 3000。"""
@@ -261,13 +265,14 @@ def _connect_info() -> Dict[str, Any]:
                 break
     except Exception:
         http_url = ""
-    codex_command = _shell_join(["codex", "mcp", "add", "novai-canvas",
+    codex_command = _shell_join(["codex", "mcp", "add", MCP_SERVER_NAME,
                                  "--env", "NOVAI_BASE_URL=%s" % base_url, "--",
                                  server_entry["command"]] + list(server_entry["args"]))
     return {
         "enabled": registry.enabled(),
         "server_entry": server_entry,
-        "mcp_servers_json": {"mcpServers": {"novai-canvas": server_entry}},
+        "server_name": MCP_SERVER_NAME,
+        "mcp_servers_json": {"mcpServers": {MCP_SERVER_NAME: server_entry}},
         "codex_command": codex_command,
         "http_url": http_url,
         "docs_path": _DOCS_PATH,
@@ -362,8 +367,21 @@ def _read_text(path: str) -> str:
         return fh.read()
 
 
+def _entry_base_url(entry: Any) -> str:
+    if not isinstance(entry, dict):
+        return ""
+    env = entry.get("env")
+    if not isinstance(env, dict):
+        return ""
+    return str(env.get("NOVAI_BASE_URL") or "").strip()
+
+
 def _json_configured(path: str, label: str) -> Dict[str, Any]:
-    """mcpServers 形态的 JSON（Claude / WorkBuddy / Kimi）配置检测。"""
+    """mcpServers 形态的 JSON（Claude / WorkBuddy / Kimi）配置检测。
+
+    shotpad-canvas 是正式名；旧名 novai-canvas 也算已接入（legacy_name=True），
+    前端据此提示重新接入，一键接入时会把旧键迁移成新名。
+    """
     try:
         if not os.path.isfile(path):
             return {"configured": False, "configured_base_url": ""}
@@ -372,22 +390,26 @@ def _json_configured(path: str, label: str) -> Dict[str, Any]:
         return {"configured": False, "configured_base_url": "",
                 "reason": "读取 %s 配置失败：%s" % (label, exc)}
     servers = payload.get("mcpServers") if isinstance(payload, dict) else None
-    entry = servers.get("novai-canvas") if isinstance(servers, dict) else None
-    base_url = ""
-    if isinstance(entry, dict):
-        env = entry.get("env")
-        if isinstance(env, dict):
-            base_url = str(env.get("NOVAI_BASE_URL") or "").strip()
-    return {"configured": isinstance(servers, dict) and "novai-canvas" in servers,
-            "configured_base_url": base_url}
+    servers = servers if isinstance(servers, dict) else {}
+    current = servers.get(MCP_SERVER_NAME)
+    legacy = servers.get(LEGACY_MCP_SERVER_NAME)
+    entry = current if isinstance(current, dict) else legacy
+    return {"configured": isinstance(current, dict) or isinstance(legacy, dict),
+            "configured_base_url": _entry_base_url(entry),
+            "legacy_name": LEGACY_MCP_SERVER_NAME in servers}
 
 
 def _claude_configured() -> Dict[str, Any]:
     return _json_configured(_claude_config_path(), "Claude")
 
 
-_CODEX_CONNECTION_RE = re.compile(
-    r'mcp_servers\s*(?:\.\s*novai-canvas|\[\s*["\']?novai-canvas["\']?\s*\])')
+def _codex_connection_re(name: str) -> "re.Pattern[str]":
+    return re.compile(r'mcp_servers\s*(?:\.\s*%s|\[\s*["\']?%s["\']?\s*\])'
+                      % (re.escape(name), re.escape(name)))
+
+
+_CODEX_CONNECTION_RE = _codex_connection_re(MCP_SERVER_NAME)
+_CODEX_LEGACY_CONNECTION_RE = _codex_connection_re(LEGACY_MCP_SERVER_NAME)
 
 
 _BASE_URL_RE = re.compile(r'NOVAI_BASE_URL\s*=\s*["\']([^"\']*)["\']')
@@ -403,8 +425,11 @@ def _codex_configured() -> Dict[str, Any]:
         return {"configured": False, "configured_base_url": "",
                 "reason": "读取 GPT CLI 配置失败：%s" % exc}
     match = _BASE_URL_RE.search(text)
-    return {"configured": bool(_CODEX_CONNECTION_RE.search(text)),
-            "configured_base_url": str(match.group(1) or "").strip() if match else ""}
+    current = bool(_CODEX_CONNECTION_RE.search(text))
+    legacy = bool(_CODEX_LEGACY_CONNECTION_RE.search(text))
+    return {"configured": current or legacy,
+            "configured_base_url": str(match.group(1) or "").strip() if match else "",
+            "legacy_name": legacy}
 
 
 # CLI 侧配置检测：claude mcp get / hermes mcp list。单次 3s 超时 + 30s 缓存，
@@ -424,7 +449,7 @@ def _cli_configured(agent_id: str, command: str, probe_args: List[str],
                     deadline: float) -> Dict[str, Any]:
     if not command:
         return {"configured": False, "configured_base_url": ""}
-    key = "%s|%s" % (agent_id, command)
+    key = "%s|%s|%s" % (agent_id, command, " ".join(probe_args))
     now = time.monotonic()
     cached = _CLI_DETECT_CACHE.get(key)
     if cached and now - cached[0] < _CLI_DETECT_TTL:
@@ -436,10 +461,13 @@ def _cli_configured(agent_id: str, command: str, probe_args: List[str],
         result = subprocess.run([command] + list(probe_args), capture_output=True, text=True,
                                 timeout=min(_CLI_DETECT_TIMEOUT, remaining))
         text = ((result.stdout or "") + (result.stderr or "")).strip()
-        configured = result.returncode == 0 and "novai-canvas" in text
+        hit_new = MCP_SERVER_NAME in text
+        hit_legacy = LEGACY_MCP_SERVER_NAME in text
+        configured = result.returncode == 0 and (hit_new or hit_legacy)
         match = _BASE_URL_TEXT_RE.search(text)
         outcome = {"configured": bool(configured),
-                   "configured_base_url": str(match.group(1) or "").strip() if (configured and match) else ""}
+                   "configured_base_url": str(match.group(1) or "").strip() if (configured and match) else "",
+                   "legacy_name": bool(hit_legacy)}
     except Exception:
         outcome = {"configured": False, "configured_base_url": ""}
     _CLI_DETECT_CACHE[key] = (time.monotonic(), dict(outcome))
@@ -456,7 +484,11 @@ def _agent_configured(agent_id: str, command: str, deadline: float) -> Dict[str,
     if agent_id == "kimi":
         return _json_configured(_kimi_config_path(), "Kimi Code")
     if agent_id == "claude-cli":
-        return _cli_configured(agent_id, command, ["mcp", "get", "novai-canvas"], deadline)
+        found = _cli_configured(agent_id, command, ["mcp", "get", MCP_SERVER_NAME], deadline)
+        if found.get("configured"):
+            return found
+        legacy = _cli_configured(agent_id, command, ["mcp", "get", LEGACY_MCP_SERVER_NAME], deadline)
+        return legacy if legacy.get("configured") else found
     if agent_id == "hermes":
         return _cli_configured(agent_id, command, ["mcp", "list"], deadline)
     return {"configured": False, "configured_base_url": "",
@@ -596,7 +628,10 @@ def _atomic_write_text(path: str, text: str) -> None:
 
 
 def _write_json_mcp_config(path: str, label: str) -> Dict[str, Any]:
-    """把 novai-canvas 合并进 mcpServers：先备份、坏 JSON 不动原文件、原子写、幂等。"""
+    """把 shotpad-canvas 合并进 mcpServers：先备份、坏 JSON 不动原文件、原子写、幂等。
+
+    旧名 novai-canvas 会在写入时删掉（迁移）；其余服务器原样保留。
+    """
     entry = _connect_info()["server_entry"]
     backup = ""
     if os.path.isfile(path):
@@ -627,16 +662,19 @@ def _write_json_mcp_config(path: str, label: str) -> Dict[str, Any]:
     if not isinstance(servers, dict):
         raise HTTPException(status_code=400,
                             detail="%s 配置里的 mcpServers 必须是对象（原文件未改动）" % label)
-    existing = servers.get("novai-canvas")
+    legacy_present = LEGACY_MCP_SERVER_NAME in servers
+    existing = servers.get(MCP_SERVER_NAME)
     if (isinstance(existing, dict)
+            and not legacy_present
             and existing.get("command") == entry["command"]
             and existing.get("args") == entry["args"]
             and existing.get("env") == entry["env"]
             and existing.get("disabled") is not True):
         return {"ok": True, "action": "written", "path": path, "backup": backup,
                 "already": True, "needs_restart": True}
-    # 旧配置（旧端口 / disabled:true / 命令不对）要真的覆盖掉；entry 本身不带 disabled
-    servers["novai-canvas"] = entry
+    # 旧配置（旧端口 / disabled:true / 命令不对 / 旧名）要真的覆盖掉；entry 本身不带 disabled
+    servers[MCP_SERVER_NAME] = entry
+    servers.pop(LEGACY_MCP_SERVER_NAME, None)
     payload["mcpServers"] = servers
     text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     try:
@@ -645,7 +683,8 @@ def _write_json_mcp_config(path: str, label: str) -> Dict[str, Any]:
         raise HTTPException(status_code=500,
                             detail="写入 %s 配置失败（原文件未改动）：%s" % (label, exc))
     return {"ok": True, "action": "written", "path": path, "backup": backup,
-            "already": False, "needs_restart": True}
+            "already": False, "needs_restart": True,
+            "migrated_from_legacy": bool(legacy_present)}
 
 
 def _agent_installed(agent_id: str) -> bool:
@@ -691,6 +730,15 @@ def _run_agent_cli(label: str, argv: List[str], stdin_text: Optional[str] = None
     return {"ok": True, "action": "command", "output": output[:2000], "needs_restart": True}
 
 
+def _remove_legacy_cli_server(command: str, argv_tail: List[str]) -> None:
+    """新名写成功之后，顺手删掉旧的 novai-canvas CLI 配置；失败不影响本次接入。"""
+    try:
+        subprocess.run([command] + argv_tail, capture_output=True, text=True,
+                       timeout=_INSTALL_TIMEOUT)
+    except Exception:
+        pass
+
+
 def _install_codex() -> Dict[str, Any]:
     codex = _cli_agent_command("codex")
     if not codex:
@@ -701,10 +749,12 @@ def _install_codex() -> Dict[str, Any]:
     if not args:
         raise HTTPException(status_code=400,
                             detail="仓库里找不到 main.py，无法生成 MCP 启动参数，未写入 GPT CLI 配置")
-    argv = [codex, "mcp", "add", "novai-canvas",
+    argv = [codex, "mcp", "add", MCP_SERVER_NAME,
             "--env", "NOVAI_BASE_URL=%s" % info["base_url"],
             "--", command] + args
-    return _run_agent_cli("GPT CLI", argv)
+    result = _run_agent_cli("GPT CLI", argv)
+    _remove_legacy_cli_server(codex, ["mcp", "remove", LEGACY_MCP_SERVER_NAME])
+    return result
 
 
 def _install_claude_cli() -> Dict[str, Any]:
@@ -717,10 +767,11 @@ def _install_claude_cli() -> Dict[str, Any]:
     if not args:
         raise HTTPException(status_code=400,
                             detail="仓库里找不到 main.py，无法生成 MCP 启动参数，未写入 Claude CLI 配置")
-    argv = [claude, "mcp", "add", "-s", "user", "novai-canvas",
+    argv = [claude, "mcp", "add", "-s", "user", MCP_SERVER_NAME,
             "-e", "NOVAI_BASE_URL=%s" % info["base_url"],
             "--", command] + args
     result = _run_agent_cli("Claude CLI", argv)
+    _remove_legacy_cli_server(claude, ["mcp", "remove", "-s", "user", LEGACY_MCP_SERVER_NAME])
     _reset_cli_detect_cache()
     return result
 
@@ -735,17 +786,18 @@ def _install_hermes() -> Dict[str, Any]:
     if not args:
         raise HTTPException(status_code=400,
                             detail="仓库里找不到 main.py，无法生成 MCP 启动参数，未写入 Hermes 配置")
-    argv = [hermes, "mcp", "add", "novai-canvas", "--command", command,
+    argv = [hermes, "mcp", "add", MCP_SERVER_NAME, "--command", command,
             "--env", "NOVAI_BASE_URL=%s" % info["base_url"], "--args"] + args
     # hermes mcp add 是交互式的：连上之后会问「Enable all N tools?」，自动化要直接把 Y 喂进去
     result = _run_agent_cli("Hermes", argv, stdin_text="y\n")
+    _remove_legacy_cli_server(hermes, ["mcp", "remove", LEGACY_MCP_SERVER_NAME])
     _reset_cli_detect_cache()
     return result
 
 
 @router.post("/install-agent")
 def mcp_install_agent(payload: InstallAgentRequest) -> Dict[str, Any]:
-    """一键把 novai-canvas 写进本机 Agent 配置（JSON 类直接写，CLI 类走官方命令）。"""
+    """一键把 shotpad-canvas 写进本机 Agent 配置（JSON 类直接写，CLI 类走官方命令）。"""
     agent_id = str(payload.id or "").strip()
     if agent_id not in _INSTALLABLE_AGENT_IDS:
         reason = _MANUAL_AGENT_REASONS.get(agent_id)

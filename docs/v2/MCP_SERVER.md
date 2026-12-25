@@ -1,5 +1,7 @@
 # NOVAI MCP Server：外部 Agent 调用 NOVAI
 
+> 2026-12-25 起：MCP 服务器名是 `shotpad-canvas`（旧名 `novai-canvas` 仍识别，重新「一键接入」会迁移并删掉旧键）；工具名统一为 `shotpad_*`（旧 `novai_*` 只在 dispatch 兼容）；initialize 的 `serverInfo.name` 是 `shotpad-mcp-server`。
+
 本文讲**这一个方向**：外部 Agent（Claude Desktop / Codex / 其它 MCP 客户端）通过 MCP 调用 NOVAI 的画布能力。
 
 - 入口：源码版是仓库根目录的 `novai_mcp_server.py`（和 `novai_cli.py` 同级）；安装版由主程序 `NOVAI --mcp`（源码运行为 `python3 main.py --mcp`）直接提供同样的 stdio 服务，两者协议与 7 个工具一致。
@@ -29,7 +31,7 @@ NOVAI_BASE_URL=http://127.0.0.1:8000 python3 /绝对路径/NOVAI-v16/novai_mcp_s
 ```json
 {
   "mcpServers": {
-    "novai": {
+    "shotpad-canvas": {
       "command": "/usr/bin/python3",
       "args": ["/绝对路径/NOVAI-v16/novai_mcp_server.py"],
       "env": {
@@ -49,7 +51,7 @@ NOVAI_BASE_URL=http://127.0.0.1:8000 python3 /绝对路径/NOVAI-v16/novai_mcp_s
 `~/.codex/config.toml`（字段名以当前 Codex 版本为准）：
 
 ```toml
-[mcp_servers.novai]
+[mcp_servers.shotpad-canvas]
 command = "/usr/bin/python3"
 args = ["/绝对路径/NOVAI-v16/novai_mcp_server.py"]
 env = { NOVAI_BASE_URL = "http://127.0.0.1:8000", NOVAI_MCP_TIMEOUT = "30" }
@@ -102,7 +104,7 @@ curl -s -X POST $BASE \
 # ③ tools/call：列画布（只读）
 curl -s -X POST $BASE \
   -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"novai_canvas_list","arguments":{"limit":5}}}'
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"shotpad_canvas_list","arguments":{"limit":5}}}'
 ```
 
 实际返回（本机实测，缩进过便于阅读）：
@@ -113,12 +115,12 @@ HTTP/1.1 200 OK
 Content-Type: application/json
 Mcp-Session-Id: sess_xxx
 # ① 响应体
-{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"novai-mcp-server","version":"1.0"}}}
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"shotpad-mcp-server","version":"1.0"}}}
 
 # ② tools/list（节选）
-{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"novai_canvas_list",...}, ...共 7 个]}}
+{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"shotpad_canvas_list",...}, ...共 7 个]}}
 
-# ③ tools/call novai_canvas_list
+# ③ tools/call shotpad_canvas_list
 {"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"共 1 个画布（显示前 5 个）：\n- <canvas_id> | 演示画布 | 更新: 179…"}],"isError":false,"structuredContent":{"canvases":[…]}}}
 ```
 
@@ -126,18 +128,18 @@ Mcp-Session-Id: sess_xxx
 
 | 工具 | 作用 | 关键参数 | 是否修改数据 |
 | --- | --- | --- | --- |
-| `novai_canvas_list` | 列出画布（id / 标题 / 更新时间） | `limit?`（1–200，默认 20） | 只读 |
-| `novai_canvas_get` | 画布结构摘要（节点数量、节点 id/类型/标题、连线数） | `canvas_id` | 只读 |
-| `novai_canvas_create` | 新建空白画布，返回 canvas_id | `title?` | **会修改数据**（新建画布） |
-| `novai_node_create` | 新建节点，返回 node_id | `canvas_id`，`type?`（text/prompt/image/video，默认 text），`title?`、`x?`、`y?`、`text?` | **会修改画布** |
-| `novai_node_update` | 更新节点标题/文本/生成参数 | `canvas_id`、`node_id`，`title?`、`text?`、`settings?` | **会修改画布** |
-| `novai_node_delete` | 删除节点，不可撤销 | `canvas_id`、`node_id` | **会修改画布**（被连线引用时后端返回 409 需要确认） |
-| `novai_image_generate` | 触发一次图片生成（异步，不等出图） | `canvas_id`、`prompt`，`node_id?` | **会修改画布并消耗生成额度** |
+| `shotpad_canvas_list` | 列出画布（id / 标题 / 更新时间） | `limit?`（1–200，默认 20） | 只读 |
+| `shotpad_canvas_get` | 画布结构摘要（节点数量、节点 id/类型/标题、连线数） | `canvas_id` | 只读 |
+| `shotpad_canvas_create` | 新建空白画布，返回 canvas_id | `title?` | **会修改数据**（新建画布） |
+| `shotpad_node_create` | 新建节点，返回 node_id | `canvas_id`，`type?`（text/prompt/image/video，默认 text），`title?`、`x?`、`y?`、`text?` | **会修改画布** |
+| `shotpad_node_update` | 更新节点标题/文本/生成参数 | `canvas_id`、`node_id`，`title?`、`text?`、`settings?` | **会修改画布** |
+| `shotpad_node_delete` | 删除节点，不可撤销 | `canvas_id`、`node_id` | **会修改画布**（被连线引用时后端返回 409 需要确认） |
+| `shotpad_image_generate` | 触发一次图片生成（异步，不等出图） | `canvas_id`、`prompt`，`node_id?` | **会修改画布并消耗生成额度** |
 
 约定：
 
-- 调用写工具前先用 `novai_canvas_list` / `novai_canvas_get` 确认 `canvas_id`（和 `node_id`）。
-- `novai_image_generate` 只负责触发，返回 task/node 提示；出图结果稍后体现在画布节点上。
+- 调用写工具前先用 `shotpad_canvas_list` / `shotpad_canvas_get` 确认 `canvas_id`（和 `node_id`）。
+- `shotpad_image_generate` 只负责触发，返回 task/node 提示；出图结果稍后体现在画布节点上。
 - 工具成功返回 `{"content":[{"type":"text","text":…}],"isError":false}`，能结构化的还会带 `structuredContent`；失败统一 `isError: true` + 可读原因。
 
 ## 安全与边界
@@ -157,7 +159,7 @@ Mcp-Session-Id: sess_xxx
 | `GET /mcp` 返回 405 | HTTP 传输不支持服务端推送流；改用 POST |
 | `-32601 method not found` | JSON-RPC 方法名拼错（只支持 `initialize` / `notifications/initialized` / `tools/list` / `tools/call` / `ping`） |
 | `-32700` | 请求体不是合法 JSON；检查引号与转义 |
-| 工具 isError：画布不存在 | `canvas_id` 错或画布已删除；先用 `novai_canvas_list` 取正确 id |
+| 工具 isError：画布不存在 | `canvas_id` 错或画布已删除；先用 `shotpad_canvas_list` 取正确 id |
 | 工具 isError：节点不存在 / 被连线引用 | `node_id` 错；或删除的节点仍被连线引用，后端返回 409（需要先断开连线） |
 | 工具 isError：生图未配置模型 | NOVAI 的「设置 → API 设置」里生图平台没有填模型 |
 

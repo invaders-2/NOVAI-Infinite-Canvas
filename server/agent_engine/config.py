@@ -4,7 +4,7 @@
 隔离原则：
 - 只用 <NOVAI_DATA_DIR>/agent_home，**绝不读写用户的 ~/.codex**（CODEX_HOME 显式指过去）；
 - config.toml 是**静态**的：模型商 novai（base_url 指向本机 /v1，wire_api=responses），
-  MCP 服务器 novai 用 `env_vars` 把每个运行的 NOVAI_* 环境变量转给子进程。
+  MCP 服务器 shotpad 用 `env_vars` 把每个运行的 NOVAI_* 环境变量转给子进程。
   这样 config 里不会出现令牌，多个运行并发也不需要抢写同一份配置；
   CODEX_HOME 仍然共享，thread/resume 才能在下次运行接上同一个 Codex thread。
 - 子进程的 HOME 也隔离到 <CODEX_HOME>/home（Windows 还有 USERPROFILE），里面放一个空的
@@ -251,14 +251,14 @@ def _render_user_mcp_servers(servers: Optional[List[Dict[str, Any]]]) -> List[st
     走不通：模型看不到那些工具，只能退回 novai_photoshop_*（要么 502，要么不按技能流程走）。
 
     只透传 enabled 的 stdio 服务：env 值以内联表写进 config.toml，所以 config.toml 必须
-    保持 0600（ensure_home 已按 0600 落盘）。名字冲突（"novai" 是本引擎自己的 MCP）直接跳过。
+    保持 0600（ensure_home 已按 0600 落盘）。名字冲突（"shotpad" 是本引擎自己的 MCP，旧名 "novai" 也跳过）直接跳过。
     """
     lines = []  # type: List[str]
     for server in servers or []:
         if not isinstance(server, dict):
             continue
         name = str(server.get("name") or "").strip()
-        if not name or name == "novai" or not server.get("enabled"):
+        if not name or name in ("shotpad", "novai") or not server.get("enabled"):
             continue
         command = str(server.get("command") or "").strip()
         if str(server.get("type") or "stdio") != "stdio" or not command:
@@ -279,7 +279,7 @@ def _render_user_mcp_servers(servers: Optional[List[Dict[str, Any]]]) -> List[st
         lines.append("startup_timeout_sec = 30")
         if timeout > 0:
             lines.append("tool_timeout_sec = %d" % int(timeout))
-        # 与 [mcp_servers.novai] 同口径：工具默认可用、不逐次弹审批（Shotpad 自己的闸门在工具侧）
+        # 与 [mcp_servers.shotpad] 同口径：工具默认可用、不逐次弹审批（Shotpad 自己的闸门在工具侧）
         lines.append("default_tools_enabled = true")
         lines.append("default_tools_approval_mode = \"approve\"")
     return lines
@@ -324,7 +324,7 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         # 键名在 0.139.0 的二进制里核过（[features] plugins），关掉后同一实测 0 次外连。
         "[features]",
         "plugins = false",
-        # Codex 自带的子 agent 一律关闭：Shotpad 的多 agent 只走 novai_dispatch_worker。
+        # Codex 自带的子 agent 一律关闭：Shotpad 的多 agent 只走 shotpad_dispatch_worker。
         # 键名在 0.139.0 二进制里核过：feature 列表含 multi_agent / multi_agent_v2，
         # 并有 features.multi_agent_v2.* 的错误文案；两个键都显式关。
         "multi_agent = false",
@@ -344,7 +344,7 @@ def render_config(base_url: str, mcp_python: str, mcp_main: str,
         "env_key = \"NOVAI_CODEX_TOKEN\"",
         "requires_openai_auth = false",
         "",
-        "[mcp_servers.novai]",
+        "[mcp_servers.shotpad]",
         "command = %s" % _toml_string(python),
         "args = %s" % args_toml,
         "env_vars = %s" % env_toml,

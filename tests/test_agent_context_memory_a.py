@@ -343,7 +343,7 @@ class A4RebuildTests(FakeEngineCase):
         self.assertTrue(any("原会话无法恢复，已按记录重建" in text for text in thoughts),
                         "界面要有一行提示")
         text = self.turn_texts()[0]
-        self.assertIn("原会话无法恢复，已按 NOVAI 记录重建", text)
+        self.assertIn("原会话无法恢复，已按 Shotpad 记录重建", text)
         self.assertIn("9:16 竖版", text, "摘要要带进新线程")
         self.assertIn("以前定的风格是 9:16 竖版", text, "最近对话要带进新线程")
         self.assertIn("接着做", text)
@@ -419,7 +419,7 @@ class A5FocusBriefContentTests(unittest.TestCase):
     def test_skill_brief_points_at_activate_skill_without_body(self):
         brief = self.main._agent_run_skill_brief("store:卖点提炼", "卖点提炼", "")
         self.assertIn("卖点提炼", brief)
-        self.assertIn("novai_activate_skill", brief)
+        self.assertIn("shotpad_activate_skill", brief)
         self.assertIn("next_offset", brief)
         self.assertLess(len(brief), 400, "技能正文不该塞进这段（只给怎么读）")
 

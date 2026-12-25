@@ -137,7 +137,7 @@ class InstalledAgentsTests(unittest.TestCase):
 
     def test_cli_config_detection_is_cached(self):
         fake = SimpleNamespace(returncode=0, stderr="",
-                               stdout="novai-canvas:\n  env NOVAI_BASE_URL=http://127.0.0.1:4321\n")
+                               stdout="shotpad-canvas:\n  env NOVAI_BASE_URL=http://127.0.0.1:4321\n")
         with patch.object(mcp_routes.os.path, "isdir", side_effect=fake_isdir(set())), \
                 patch.object(mcp_routes.shutil, "which",
                              side_effect=fake_which({"claude": "/x/claude"})), \

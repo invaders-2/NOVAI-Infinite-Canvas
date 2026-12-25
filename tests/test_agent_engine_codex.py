@@ -217,7 +217,7 @@ class ScenarioTests(EngineHarness):
         for params in (weak_params, strong_params):
             self.assertIn("## 画布知识（BEAT）", params["baseInstructions"])
             self.assertIn("## 先问还是先做", params["baseInstructions"])
-            self.assertIn("novai_task_wait", params["baseInstructions"])
+            self.assertIn("shotpad_task_wait", params["baseInstructions"])
 
     def test_base_instructions_are_the_prompt_body(self):
         """提示词正文只走 baseInstructions，且与 render_agents_md 逐字一致。"""

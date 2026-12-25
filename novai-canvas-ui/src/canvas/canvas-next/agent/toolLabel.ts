@@ -2,8 +2,9 @@
  * 工具名 → 中文动作名（任务步骤行 / 「在做什么」那一行）
  *
  * 同一个工具在上游有几种写法，画布助手面板统一收敛成人话，不能把原始工具名摆给用户：
- *   mcp:novai/novai_create_node · mcp__novai__novai_create_node · novai_create_node · create_node
- * 先剥 MCP 命名空间与 novai_ 前缀再查表；查不到就用调用方给的描述（描述也没有才退回工具体名）。
+ *   mcp:shotpad/shotpad_create_node · mcp__shotpad__shotpad_create_node · shotpad_create_node · create_node
+ *   以及 2026-12-25 之前的 mcp:novai/novai_* 旧写法。
+ * 先剥 MCP 命名空间与 shotpad_ / novai_ 前缀再查表；查不到就用调用方给的描述（描述也没有才退回工具体名）。
  */
 
 /** 已知工具 → 中文动作（键是剥掉命名空间后的工具名，动词在前 / 名词在前的写法都收） */
@@ -74,29 +75,29 @@ export const STEP_LABEL: Record<string, string> = {
 
 export const TOOL_NAMES = new Set(Object.keys(STEP_LABEL));
 
-/** 看起来就是工具名（不是给人看的描述）：带了 MCP 命名空间、novai_ 前缀，或整串都是 snake_case */
+/** 看起来就是工具名（不是给人看的描述）：带了 MCP 命名空间、shotpad_ / novai_ 前缀，或整串都是 snake_case */
 export function isToolToken(value: unknown): boolean {
   const text = String(value ?? "").trim();
   if (!text) return false;
-  if (/^mcp[:_]/i.test(text) || text.includes("__") || /^novai_/i.test(text)) return true;
+  if (/^mcp[:_]/i.test(text) || text.includes("__") || /^(?:shotpad|novai)_/i.test(text)) return true;
   if (/[\u4e00-\u9fa5\s]/.test(text)) return false;
   return /^[a-z][a-z0-9]*(?:[_:][a-z0-9]+)+$/i.test(text);
 }
 
-/** 剥掉 MCP 命名空间（mcp:server/tool、mcp__server__tool）与 novai_ 前缀，只留工具体名 */
+/** 剥掉 MCP 命名空间（mcp:server/tool、mcp__server__tool）与 shotpad_ / novai_ 前缀，只留工具体名 */
 export function normalizeToolName(value: unknown): string {
   let name = String(value ?? "").trim();
   if (!name) return "";
   name = name.split("/").pop() || name;
   name = name.split("__").pop() || name;
   name = name.replace(/^mcp[:_]+/i, "");
-  while (/^novai_/i.test(name)) name = name.replace(/^novai_/i, "");
+  while (/^(?:shotpad|novai)_/i.test(name)) name = name.replace(/^(?:shotpad|novai)_/i, "");
   return name;
 }
 
 /**
  * 工具 → 中文动作名。未知工具退回 fallback（描述或原名）；fallback 是原始工具名时只留工具体，
- * 保证面板里不会出现 mcp:novai/... 这种带命名空间的原名。
+ * 保证面板里不会出现 mcp:shotpad/... 这种带命名空间的原名。
  */
 export function toolLabel(tool: unknown, fallback?: unknown): string {
   const key = normalizeToolName(tool);
@@ -110,12 +111,12 @@ export function toolLabel(tool: unknown, fallback?: unknown): string {
   return isToolToken(fb) ? fbKey || fb : fb;
 }
 
-/** 描述里夹着的原始工具名（mcp:novai/… / novai_…）换成中文动作名；不认识的只留工具体，不再带命名空间 */
-const RAW_TOOL_IN_TEXT = /(?:mcp[:_][^\s，。、；：（）()]+|novai_[a-z0-9_]+)/gi;
+/** 描述里夹着的原始工具名（mcp:shotpad/… / shotpad_… / 旧 novai_…）换成中文动作名；不认识的只留工具体，不再带命名空间 */
+const RAW_TOOL_IN_TEXT = /(?:mcp[:_][^\s，。、；：（）()]+|(?:shotpad|novai)_[a-z0-9_]+)/gi;
 const scrubToolTokens = (text: string): string =>
   text.replace(RAW_TOOL_IN_TEXT, (token) => STEP_LABEL[normalizeToolName(token)] || normalizeToolName(token));
 
-/** 上游把工具调用写成「调用画布工具 novai_create_node」：直接换成动作名，不留工具体 */
+/** 上游把工具调用写成「调用画布工具 shotpad_create_node」：直接换成动作名，不留工具体 */
 const CALL_DESC = /^(?:调用画布工具|调用工具|执行)\s+(.+)$/;
 
 /** 渲染步骤行用：后端给的人话描述优先（更具体），描述里带原始工具名时换成中文动作 */

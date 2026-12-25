@@ -19,7 +19,7 @@ class PromptContractTests(unittest.TestCase):
 
     def test_files_are_looked_up_in_the_authorized_folder_first(self):
         for needle in ("授权文件夹清单", "不要先反问路径", "已列出前 80 个",
-                       "novai_import_files", "文件总数"):
+                       "shotpad_import_files", "文件总数"):
             self.assertIn(needle, self.text)
 
     def test_video_replace_and_extend_are_spelled_out(self):
@@ -57,7 +57,7 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("授权文件夹/白底导出", text)
         self.assertIn("不会覆盖同名文件", text)
         self.assertIn("货号.png", text)
-        self.assertIn("不要再调 novai_export_nodes", text)
+        self.assertIn("不要再调 shotpad_export_nodes", text)
         # 旧口径（同轮并发 3 个 cutout / 先改标题再 export_nodes）必须删干净
         self.assertNotIn("并发发起 3 个 cutout 调用", text)
         self.assertNotIn('title="SKU-A001"', text)
@@ -66,10 +66,10 @@ class PromptContractTests(unittest.TestCase):
         """整理 / 排版 / 改节点一律走画布工具；shell 不许读画布数据、找素材、分析图片。"""
         text = self.text
         self.assertIn("## 整理 / 排版 / 改节点只用画布工具（不要用 shell）", text)
-        for needle in ("novai_arrange_canvas", "novai_update_node", "novai_canvas_action",
-                       "novai_view_media", "novai_view_image",
+        for needle in ("shotpad_arrange_canvas", "shotpad_update_node", "shotpad_canvas_action",
+                       "shotpad_view_media", "shotpad_view_image",
                        "禁止用 shell", "读画布数据", "找画布素材", "分析图片",
-                       "不得写入 NOVAI 的数据目录"):
+                       "不得写入 Shotpad 的数据目录"):
             self.assertIn(needle, text)
         # 协作档「直接做」清单里的整理一行也要同口径，不然协作档会去用 shell
         confirm = engine_prompt.autonomy_notice("collab")
@@ -95,10 +95,10 @@ class PromptContractTests(unittest.TestCase):
         self.assertEqual(worker, base, "工人不加主控段")
         self.assertEqual(single, base + "\n" + engine_prompt.MULTI_AGENT_SINGLE, "分流到单 agent 加「一个人完成」段")
         self.assertIn("这次由你一个人完成", single)
-        self.assertNotIn("novai_dispatch_worker", single)
+        self.assertNotIn("shotpad_dispatch_worker", single)
         self.assertIn("这次由我依次完成", off)
-        self.assertNotIn("novai_dispatch_worker", off)
-        self.assertIn("novai_dispatch_worker", on)
+        self.assertNotIn("shotpad_dispatch_worker", off)
+        self.assertIn("shotpad_dispatch_worker", on)
         self.assertIn("简单的一步任务也要派一个 agent", on)
         self.assertIn("不要调用 spawn_agent", on)
 
@@ -187,7 +187,7 @@ class PromptContractTests(unittest.TestCase):
         self.assertNotIn(engine_prompt.WEAK_MODEL_PATCH_MARKER, strong)
         self.assertNotIn("## 弱模型补丁", strong)
         for needle in ("## 怎么工作", "## 先问还是先做", "## 直接做 vs 必须确认（协作档口径）",
-                       "## 画布知识（BEAT）", "## 文件与授权文件夹", "novai_task_wait",
+                       "## 画布知识（BEAT）", "## 文件与授权文件夹", "shotpad_task_wait",
                        "不要用提问代替动手"):
             self.assertIn(needle, weak)
             self.assertIn(needle, strong)
@@ -274,7 +274,7 @@ class PromptContractTests(unittest.TestCase):
         self.assertIn("目标平台固定给这五个", text)
         self.assertIn("不要只给两个", text)                 # 技能正文的旧两选一不能照抄
         self.assertIn("用户已经点名过平台", text)             # 用户已给平台时不重复问
-        self.assertIn("NOVAI：中文自然语言提示词", text)
+        self.assertIn("Shotpad：中文自然语言提示词", text)
         self.assertIn("Midjourney：英文提示词 + MJ 参数", text)
         self.assertIn("不要写 `--ar` / `--no` 这类 MJ 参数", text)
         self.assertIn("Nano Banana Pro 支持画面内文字", text)
@@ -298,7 +298,7 @@ class PromptContractTests(unittest.TestCase):
         self.assertLess(len(text), 14600, "baseInstructions 只能小步增加，不能借机膨胀")
 
     def test_old_contract_is_kept(self):
-        for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",
+        for needle in ("先计划", "shotpad_task_wait", "shotpad_view_media", "只写自己负责的分组",
                        "花钱先估算", "技能照旧", "授权文件夹"):
             self.assertIn(needle, self.text)
 

@@ -119,7 +119,7 @@ class RenderConfigTests(unittest.TestCase):
         # 新块插在 [shell_environment_policy] 之前，novai 那条照旧
         self.assertLess(text.index('[mcp_servers."photoshop"]'),
                         text.index("[shell_environment_policy]"))
-        self.assertIn("[mcp_servers.novai]", text)
+        self.assertIn("[mcp_servers.shotpad]", text)
 
     def test_user_mcp_servers_skipped_when_disabled_or_http(self):
         text = engine_config.render_config(
@@ -208,7 +208,7 @@ class HomeTests(unittest.TestCase):
 
     def test_agents_md_keeps_the_contract(self):
         text = engine_prompt.render_agents_md()
-        for needle in ("先计划", "novai_task_wait", "novai_view_media", "只写自己负责的分组",
+        for needle in ("先计划", "shotpad_task_wait", "shotpad_view_media", "只写自己负责的分组",
                        "花钱先估算", "技能照旧", "授权文件夹"):
             self.assertIn(needle, text)
         self.assertIn(engine_prompt.PROMPT_VERSION, text)
@@ -247,7 +247,7 @@ class AgentsFileIsNotThePromptTests(unittest.TestCase):
             self.assertEqual(handle.read(), "")
         # 正文本身没消失：它仍然是 baseInstructions 用的那份渲染结果
         body = engine_prompt.render_agents_md(strong=True)
-        for needle in ("先计划", "novai_task_wait", "novai_view_media"):
+        for needle in ("先计划", "shotpad_task_wait", "shotpad_view_media"):
             self.assertIn(needle, body)
 
 

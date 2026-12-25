@@ -120,13 +120,13 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
         <h2>7 个工具</h2>
         <div class="table">
             <div class="th">工具</div><div class="th">作用</div><div class="th">关键参数</div><div class="th">数据</div>
-            <div class="row tool">novai_canvas_list</div><div class="row">列出画布（id / 标题 / 更新时间）</div><div class="row">limit? (1–200)</div><div class="row">只读</div>
-            <div class="row tool">novai_canvas_get</div><div class="row">画布结构摘要（节点、连线）</div><div class="row">canvas_id</div><div class="row">只读</div>
-            <div class="row tool">novai_canvas_create</div><div class="row">新建空白画布</div><div class="row">title?</div><div class="row">写入</div>
-            <div class="row tool">novai_node_create</div><div class="row">新建节点</div><div class="row">canvas_id, type?, title?, text?</div><div class="row">写入</div>
-            <div class="row tool">novai_node_update</div><div class="row">更新节点标题 / 文本 / 参数</div><div class="row">canvas_id, node_id</div><div class="row">写入</div>
-            <div class="row tool">novai_node_delete</div><div class="row">删除节点（不可撤销）</div><div class="row">canvas_id, node_id</div><div class="row">写入</div>
-            <div class="row tool">novai_image_generate</div><div class="row">触发一次图片生成（异步）</div><div class="row">canvas_id, prompt</div><div class="row">写入 + 消耗额度</div>
+            <div class="row tool">shotpad_canvas_list</div><div class="row">列出画布（id / 标题 / 更新时间）</div><div class="row">limit? (1–200)</div><div class="row">只读</div>
+            <div class="row tool">shotpad_canvas_get</div><div class="row">画布结构摘要（节点、连线）</div><div class="row">canvas_id</div><div class="row">只读</div>
+            <div class="row tool">shotpad_canvas_create</div><div class="row">新建空白画布</div><div class="row">title?</div><div class="row">写入</div>
+            <div class="row tool">shotpad_node_create</div><div class="row">新建节点</div><div class="row">canvas_id, type?, title?, text?</div><div class="row">写入</div>
+            <div class="row tool">shotpad_node_update</div><div class="row">更新节点标题 / 文本 / 参数</div><div class="row">canvas_id, node_id</div><div class="row">写入</div>
+            <div class="row tool">shotpad_node_delete</div><div class="row">删除节点（不可撤销）</div><div class="row">canvas_id, node_id</div><div class="row">写入</div>
+            <div class="row tool">shotpad_image_generate</div><div class="row">触发一次图片生成（异步）</div><div class="row">canvas_id, prompt</div><div class="row">写入 + 消耗额度</div>
         </div>
         <p class="hint">写工具没有二次确认；是否执行由 MCP 客户端自己的确认机制负责。</p>
     </section>

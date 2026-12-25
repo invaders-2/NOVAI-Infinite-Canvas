@@ -92,7 +92,7 @@ class RoutingTests(unittest.TestCase):
 
     def test_prompt_tells_brain_to_dispatch_all_at_once(self):
         text = prompt.render_agents_md(strong=True, multi_agent=True)
-        self.assertIn("连续调用 novai_dispatch_worker", text)
+        self.assertIn("连续调用 shotpad_dispatch_worker", text)
         self.assertIn("不要派一个等一个", text)
 
     def test_image_batch_with_prompts_stays_single(self):
@@ -123,7 +123,7 @@ class RoutingTests(unittest.TestCase):
         text = prompt.render_agents_md(strong=True, multi_agent=True, single=True)
         self.assertEqual(text, base + "\n" + prompt.MULTI_AGENT_SINGLE)
         self.assertIn("这次由你一个人完成", text)
-        self.assertNotIn("novai_dispatch_worker", text)
+        self.assertNotIn("shotpad_dispatch_worker", text)
         self.assertNotIn("你是主控", text)
         self.assertNotIn("这个版本没有并行", text)
 

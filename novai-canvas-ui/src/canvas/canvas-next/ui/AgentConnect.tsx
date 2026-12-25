@@ -45,11 +45,12 @@ const CONFIG_PATH_FALLBACK: Record<AgentId, string> = {
 };
 
 type ServerEntry = { command?: string; args?: string[]; env?: Record<string, string> };
-type ConnectInfo = { base_url?: string; server_entry?: ServerEntry; mcp_servers_json?: unknown; codex_command?: string; http_url?: string; docs_path?: string };
+type ConnectInfo = { server_name?: string; base_url?: string; server_entry?: ServerEntry; mcp_servers_json?: unknown; codex_command?: string; http_url?: string; docs_path?: string };
 type AgentState = {
   installed: boolean;
   configured: boolean;
   configuredBaseUrl: string;
+  legacyName: boolean;
   path: string;
   command: string;
   configPath: string;
@@ -62,7 +63,7 @@ type ActionKind = "install" | "open" | "copy-command" | "copy-config" | "copy-pr
 type PlanAction = { kind: ActionKind; label: string };
 type Plan = { primary?: PlanAction; ghost?: PlanAction };
 
-const EMPTY_STATE: AgentState = { installed: false, configured: false, configuredBaseUrl: "", path: "", command: "", configPath: "", kind: "", reason: "" };
+const EMPTY_STATE: AgentState = { installed: false, configured: false, configuredBaseUrl: "", legacyName: false, path: "", command: "", configPath: "", kind: "", reason: "" };
 
 /** 后端报错 / 状态原因可能带内部组件名，交给用户看之前统一换成产品名 */
 function brandNeutral(text: string): string {
@@ -88,6 +89,7 @@ function normalizeAgents(list: unknown): Record<string, AgentState> {
       installed: item.installed !== false,
       configured: item.configured === true,
       configuredBaseUrl: String(item.configured_base_url || item.configuredBaseUrl || ""),
+      legacyName: item.legacy_name === true || item.legacyName === true,
       path: String(item.path || ""),
       command: String(item.command || ""),
       configPath: String(item.config_path || item.configPath || ""),
@@ -144,7 +146,7 @@ function promptOf(ctl: Ctl, info: ConnectInfo | null): string {
   const base = String(info?.base_url || "").replace(/\/$/, "");
   return "请通过 MCP 连接 Shotpad 画布，继续当前项目。\n"
     + "当前画布：「" + name + "」（id：" + canvasId + "）\n"
-    + "服务器名：novai-canvas\n"
+    + "服务器名：" + (info?.server_name || "shotpad-canvas") + "\n"
     + "stdio 命令：" + (serverCommand(info) || "配置未生成") + "\n"
     + "base_url：" + base + "\n"
     + "要求：先列出可用的画布工具再动手。如果 Shotpad 工具没出现，先停下让我重启 Claude；连接后把这张画布当当前项目，先读结构再继续。\n"
@@ -248,7 +250,9 @@ function AgentConnect({ ctl, close }: { ctl: Ctl; close: () => void }) {
   const configuredOf = (id: AgentId) => !!stateOf(id)?.installed && !!stateOf(id)?.configured;
   const isStale = (id: AgentId) => {
     const st = stateOf(id);
-    if (!st?.installed || !st.configured || !st.configuredBaseUrl) return false;
+    if (!st?.installed || !st.configured) return false;
+    if (st.legacyName) return true;
+    if (!st.configuredBaseUrl) return false;
     const current = String(info?.base_url || "").replace(/\/$/, "");
     return !!current && st.configuredBaseUrl.replace(/\/$/, "") !== current;
   };
@@ -358,7 +362,7 @@ function AgentConnect({ ctl, close }: { ctl: Ctl; close: () => void }) {
       if (alive.current) {
         setStates((prev) => {
           const cur = prev[id] || EMPTY_STATE;
-          return { ...prev, [id]: { ...cur, installed: true, configured: true, configPath: String(data?.path || cur.configPath || "") } };
+          return { ...prev, [id]: { ...cur, installed: true, configured: true, legacyName: false, configPath: String(data?.path || cur.configPath || "") } };
         });
         setConfirmId(null);
       }
@@ -455,7 +459,7 @@ function AgentConnect({ ctl, close }: { ctl: Ctl; close: () => void }) {
 
             <h3 className="ac-title">{meta.title}</h3>
             <p className="ac-desc">{meta.desc}</p>
-            {stale ? <p className="ac-stale">配置指向旧地址 {st?.configuredBaseUrl}，建议重新接入</p> : null}
+            {stale ? <p className="ac-stale">{st?.legacyName ? "检测到旧版 MCP 配置，点「一键接入」会迁移到新服务器名" : "配置指向旧地址 " + (st?.configuredBaseUrl || "") + "，建议重新接入"}</p> : null}
             {reason ? <p className="ac-reason">{reason}</p> : null}
 
             {active === "claude" ? (

@@ -357,15 +357,15 @@ def test_non_stream_namespaced_function_call_splits_namespace(upstream):
     # 否则 Codex 按 namespace 路由时找不到工具（真机判 unsupported）。
     tool_calls = [{
         "id": "call_1", "type": "function",
-        "function": {"name": "mcp__novai__novai_create_node",
+        "function": {"name": "mcp__shotpad__shotpad_create_node",
                      "arguments": json.dumps({"type": "text"})},
     }]
     upstream.set_json(_completion("", tool_calls))
     result = call_create({"model": "test-provider/test-model", "input": "建节点", "stream": False})
     item = result["output"][0]
     assert item["type"] == "function_call"
-    assert item["namespace"] == "mcp__novai"
-    assert item["name"] == "novai_create_node"
+    assert item["namespace"] == "mcp__shotpad"
+    assert item["name"] == "shotpad_create_node"
     assert item["call_id"] == "call_1"
     assert item["arguments"] == json.dumps({"type": "text"})
 
@@ -420,7 +420,7 @@ def test_stream_namespaced_function_call_splits_namespace(upstream):
     upstream.set_stream([
         _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
             {"index": 0, "id": "call_1", "type": "function",
-             "function": {"name": "mcp__novai__novai_task_wait", "arguments": ""}}]}}]}),
+             "function": {"name": "mcp__shotpad__shotpad_task_wait", "arguments": ""}}]}}]}),
         _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
             {"index": 0, "function": {"arguments": '{"task_id":'}}]}}]}),
         _sse_line({"choices": [{"index": 0, "delta": {"tool_calls": [
@@ -434,21 +434,21 @@ def test_stream_namespaced_function_call_splits_namespace(upstream):
     added = next(event for event in events if event["type"] == "response.output_item.added")
     added_item = added["data"]["item"]
     assert added_item["type"] == "function_call"
-    assert added_item["namespace"] == "mcp__novai"
-    assert added_item["name"] == "novai_task_wait"
+    assert added_item["namespace"] == "mcp__shotpad"
+    assert added_item["name"] == "shotpad_task_wait"
 
     done_item = next(event for event in events if event["type"] == "response.output_item.done")["data"]["item"]
-    assert done_item["namespace"] == "mcp__novai"
-    assert done_item["name"] == "novai_task_wait"
+    assert done_item["namespace"] == "mcp__shotpad"
+    assert done_item["name"] == "shotpad_task_wait"
     assert done_item["arguments"] == '{"task_id": "t1"}'
 
     args_done = next(event for event in events if event["type"] == "response.function_call_arguments.done")
-    assert args_done["data"]["name"] == "novai_task_wait"
+    assert args_done["data"]["name"] == "shotpad_task_wait"
 
     completed = events[-1]["data"]["response"]
     item = completed["output"][0]
-    assert item["namespace"] == "mcp__novai"
-    assert item["name"] == "novai_task_wait"
+    assert item["namespace"] == "mcp__shotpad"
+    assert item["name"] == "shotpad_task_wait"
     assert item["call_id"] == "call_1"
 
 
@@ -522,14 +522,14 @@ def test_function_call_output_backfill_joins_namespace(upstream):
         "stream": False,
         "input": [
             {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "建节点"}]},
-            {"type": "function_call", "call_id": "call_1", "namespace": "mcp__novai",
-             "name": "novai_create_node", "arguments": json.dumps({"type": "text"})},
+            {"type": "function_call", "call_id": "call_1", "namespace": "mcp__shotpad",
+             "name": "shotpad_create_node", "arguments": json.dumps({"type": "text"})},
             {"type": "function_call_output", "call_id": "call_1", "output": "ok"},
         ],
     }
     call_create(payload)
     messages = upstream.calls[0]["body"]["messages"]
-    assert messages[1]["tool_calls"][0]["function"]["name"] == "mcp__novai__novai_create_node"
+    assert messages[1]["tool_calls"][0]["function"]["name"] == "mcp__shotpad__shotpad_create_node"
     assert messages[1]["tool_calls"][0]["function"]["arguments"] == json.dumps({"type": "text"})
     assert messages[2] == {"role": "tool", "tool_call_id": "call_1", "content": "ok"}
 
@@ -623,26 +623,26 @@ def test_tool_choice_strings_and_legacy_layout():
     assert legacy == [{"type": "function", "function": {"name": "f"}}]
     # tool_choice 的 namespace 形式也要合成 chat 全名
     assert responses.convert_tool_choice(
-        {"type": "function", "namespace": "mcp__novai", "name": "novai_create_node"}) == \
-        {"type": "function", "function": {"name": "mcp__novai__novai_create_node"}}
+        {"type": "function", "namespace": "mcp__shotpad", "name": "shotpad_create_node"}) == \
+        {"type": "function", "function": {"name": "mcp__shotpad__shotpad_create_node"}}
     assert responses.convert_tool_choice(
-        {"type": "function", "function": {"namespace": "mcp__novai", "name": "novai_task_wait"}}) == \
-        {"type": "function", "function": {"name": "mcp__novai__novai_task_wait"}}
+        {"type": "function", "function": {"namespace": "mcp__shotpad", "name": "shotpad_task_wait"}}) == \
+        {"type": "function", "function": {"name": "mcp__shotpad__shotpad_task_wait"}}
 
 
 def test_split_and_join_function_name():
-    assert responses.split_function_name("mcp__novai__novai_create_node") == \
-        ("mcp__novai", "novai_create_node")
-    assert responses.split_function_name("mcp__novai__novai_task_wait") == \
-        ("mcp__novai", "novai_task_wait")
+    assert responses.split_function_name("mcp__shotpad__shotpad_create_node") == \
+        ("mcp__shotpad", "shotpad_create_node")
+    assert responses.split_function_name("mcp__shotpad__shotpad_task_wait") == \
+        ("mcp__shotpad", "shotpad_task_wait")
     assert responses.split_function_name("mcp__my_server__tool_name") == \
         ("mcp__my_server", "tool_name")
     # 不是 mcp__ 前缀、或拆不出三段，都按普通函数名处理
     assert responses.split_function_name("exec_command") == ("", "exec_command")
-    assert responses.split_function_name("mcp__novai") == ("", "mcp__novai")
+    assert responses.split_function_name("mcp__shotpad") == ("", "mcp__shotpad")
     assert responses.split_function_name("") == ("", "")
-    assert responses.join_function_name("novai_create_node", "mcp__novai") == \
-        "mcp__novai__novai_create_node"
+    assert responses.join_function_name("shotpad_create_node", "mcp__shotpad") == \
+        "mcp__shotpad__shotpad_create_node"
     assert responses.join_function_name("exec_command", "") == "exec_command"
     assert responses.join_function_name("exec_command", None) == "exec_command"
 
@@ -743,14 +743,14 @@ def test_upstream_body_is_redacted(upstream, monkeypatch):
 
 def test_convert_tools_flattens_codex_mcp_namespace():
     # Codex 0.139 把每个 MCP server 打包成一个 namespace 工具；chat/completions 没有 namespace，
-    # 必须摊平成普通 function，否则模型完全看不到 novai_* 工具。摊平后的名字还必须是 Codex
-    # 路由表里的全名（mcp__novai__<原始名>），否则模型调用裸名会被判 unsupported。
+    # 必须摊平成普通 function，否则模型完全看不到 shotpad_* 工具。摊平后的名字还必须是 Codex
+    # 路由表里的全名（mcp__shotpad__<原始名>），否则模型调用裸名会被判 unsupported。
     tools = [
-        {"type": "namespace", "name": "mcp__novai", "description": "Tools in the mcp__novai namespace.",
+        {"type": "namespace", "name": "mcp__shotpad", "description": "Tools in the mcp__shotpad namespace.",
          "tools": [
-             {"type": "function", "name": "novai_create_node",
+             {"type": "function", "name": "shotpad_create_node",
               "parameters": {"type": "object", "properties": {"type": {"type": "string"}}}},
-             {"type": "function", "name": "novai_task_wait", "description": "等任务",
+             {"type": "function", "name": "shotpad_task_wait", "description": "等任务",
               "parameters": {"type": "object", "properties": {}}},
          ]},
         {"type": "function", "name": "exec_command",
@@ -759,7 +759,7 @@ def test_convert_tools_flattens_codex_mcp_namespace():
     ]
     converted = responses.convert_tools(tools)
     names = [item["function"]["name"] for item in converted]
-    assert names == ["mcp__novai__novai_create_node", "mcp__novai__novai_task_wait", "exec_command"]
+    assert names == ["mcp__shotpad__shotpad_create_node", "mcp__shotpad__shotpad_task_wait", "exec_command"]
     assert converted[0]["function"]["parameters"]["properties"]["type"]["type"] == "string"
     assert converted[1]["function"]["description"] == "等任务"
 
@@ -767,10 +767,10 @@ def test_convert_tools_flattens_codex_mcp_namespace():
 def test_convert_tools_namespace_handles_legacy_layout_and_empty_name():
     # 兼容旧式 {"type":"function","function":{...}} 的内层工具：同样要拼 Codex 全名。
     legacy = responses.convert_tools([{
-        "type": "namespace", "name": "mcp__novai",
-        "tools": [{"type": "function", "function": {"name": "novai_read_doc", "parameters": {}}}],
+        "type": "namespace", "name": "mcp__shotpad",
+        "tools": [{"type": "function", "function": {"name": "shotpad_read_doc", "parameters": {}}}],
     }])
-    assert [item["function"]["name"] for item in legacy] == ["mcp__novai__novai_read_doc"]
+    assert [item["function"]["name"] for item in legacy] == ["mcp__shotpad__shotpad_read_doc"]
     # namespace 自身没名字时不能拼出 "__" 前缀，保留内层原名（避免造出 "___foo"）。
     unnamed = responses.convert_tools([{
         "type": "namespace", "name": "",

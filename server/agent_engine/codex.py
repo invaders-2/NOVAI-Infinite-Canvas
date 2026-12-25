@@ -4,7 +4,7 @@
 进程与线程：
 - 每个运行单独起 `codex app-server`（stdio JSON-RPC 一行一条），进程 env 里带本次运行的
   NOVAI_AGENT_RUN_ID / NOVAI_CANVAS_ID / NOVAI_AUTHORIZED_FOLDERS / 令牌；config.toml 用
-  mcp_servers.novai.env_vars 把这些值转给 MCP 子进程 —— 这是「run id 不串」的硬保证。
+  mcp_servers.shotpad.env_vars 把这些值转给 MCP 子进程 —— 这是「run id 不串」的硬保证。
 - CODEX_HOME 共享，所以下次运行可以 thread/resume 同一个 Codex thread；resume 失败
   （协议文档里的 no rollout found 等）就退回 thread/start，并在事件里说明。
 
@@ -63,7 +63,7 @@ _TOOL_ITEM_TYPES = ("commandExecution", "mcpToolCall", "fileChange", "dynamicToo
 # 与 CODEX_HOME 无关）。本机 222 条技能远超 2% 上下文预算，日志报
 # 「Exceeded skills context budget ...」，gpt-5.4-mini 在这份长提示下只回计划、不发
 # function_call（实测 0 工具调用，见 _dev-super-assistant/evidence/交付三-2-收尾-1128/model-filter）。
-# Shotpad 的技能只走 MCP（mcp_servers.novai），Codex 自带的那套对所有模型一律关掉：
+# Shotpad 的技能只走 MCP（mcp_servers.shotpad），Codex 自带的那套对所有模型一律关掉：
 # 1) CODEX_HOME 隔离，用户 ~/.codex/skills 不会读；config.toml 里写死
 #    [skills] include_instructions = false（见 config.render_config）；
 # 2) thread/start / thread/resume 再显式覆盖一次 config，保证每个运行都带上，不依赖
@@ -865,7 +865,7 @@ class CodexEngine(AgentEngine):
             multi_agent=enabled_now, role=str(self.spec.role or ""),
             single=bool(enabled_now and not str(self.spec.role or "")))
         developer = ("你现在在 Shotpad 画布助手里工作。用户在画布上让你做的事，"
-                     "必须直接调用 novai_* 工具完成，不要用 shell 翻项目、"
+                     "必须直接调用 shotpad_* 工具完成，不要用 shell 翻项目、"
                      "不要只描述打算怎么做。\n"
                      "本次运行的第一条用户消息开头有一段「授权文件夹清单」"
                      "（系统注入，不是用户说的话），里面是授权文件夹的目录、"
@@ -918,7 +918,7 @@ class CodexEngine(AgentEngine):
             return ""
         return ("###### 系统注入 · 当前画布 id（不是用户消息，由 Shotpad 在本次运行开始时写入）\n"
                 "当前画布 id：%s\n"
-                "novai_* 工具不传 canvas_id 时默认就是这张画布。\n"
+                "shotpad_* 工具不传 canvas_id 时默认就是这张画布。\n"
                 "###### 系统注入结束" % canvas_id)
 
     def _build_manifest_block(self) -> str:
@@ -967,7 +967,7 @@ class CodexEngine(AgentEngine):
                 lines.append(("用户：" if item.get("role") == "user" else "助手：") + str(item.get("text") or ""))
         dropped = int(picked.get("dropped") or 0)
         if dropped > 0:
-            lines.append("（还有 %d 条更早的对话没放进来；要翻旧事用 novai_recall_memory 检索）" % dropped)
+            lines.append("（还有 %d 条更早的对话没放进来；要翻旧事用 shotpad_recall_memory 检索）" % dropped)
         lines.append("###### 系统注入结束")
         return "\n".join(lines)
 

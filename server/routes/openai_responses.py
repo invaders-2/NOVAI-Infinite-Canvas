@@ -472,7 +472,7 @@ def _chat_role(role: Any) -> str:
 def split_function_name(name: Any) -> Tuple[str, str]:
     """chat 全名 -> (namespace, 内部名)。
 
-    Codex 的 MCP 工具在 chat/completions 里是一个全名（mcp__novai__novai_create_node），
+    Codex 的 MCP 工具在 chat/completions 里是一个全名（mcp__shotpad__shotpad_create_node），
     但回给 Codex 的 ResponseItem::FunctionCall 要拆成 namespace + name 两段（Codex 按
     namespace 路由），拼在 name 里会被判 unsupported。普通 function 没有 namespace，
     原样返回（namespace 为空串）。
@@ -652,11 +652,11 @@ def convert_tools(tools: Any) -> List[Dict[str, Any]]:
     """Responses tools -> chat tools。
 
     Codex 0.139 把每个 MCP server 的所有工具打包成一个 **namespace** 工具
-    （{"type":"namespace","name":"mcp__novai","tools":[...]}）。chat/completions 没有
-    namespace 概念，必须摊平成普通 function 工具，否则 MCP 工具（novai_*）在模型眼里整个消失。
+    （{"type":"namespace","name":"mcp__shotpad","tools":[...]}）。chat/completions 没有
+    namespace 概念，必须摊平成普通 function 工具，否则 MCP 工具（shotpad_*）在模型眼里整个消失。
 
     摊平后的函数名必须是 Codex 路由表里的全名（namespace + "__" + 原始名，例如
-    mcp__novai__novai_create_node）：只摊平不拼前缀的话，模型会调用裸名 novai_create_node，
+    mcp__shotpad__shotpad_create_node）：只摊平不拼前缀的话，模型会调用裸名 shotpad_create_node，
     Codex 找不到对应路由，直接判 unsupported。
     """
     result: List[Dict[str, Any]] = []

@@ -113,7 +113,7 @@ class InstallClaudeTests(_HomeMixin):
         self.assertFalse(body["already"])
         self.assertTrue(body["needs_restart"])
         payload = self.read_json(path)
-        self.assertEqual(payload["mcpServers"]["novai-canvas"], self.info()["server_entry"])
+        self.assertEqual(payload["mcpServers"]["shotpad-canvas"], self.info()["server_entry"])
 
     def test_preserves_other_servers_and_makes_backup(self):
         path = claude_config_path(self.home)
@@ -134,7 +134,7 @@ class InstallClaudeTests(_HomeMixin):
         payload = self.read_json(path)
         self.assertEqual(payload["theme"], "dark")
         self.assertEqual(payload["mcpServers"]["other"], {"command": "x"})
-        self.assertIn("novai-canvas", payload["mcpServers"])
+        self.assertIn("shotpad-canvas", payload["mcpServers"])
 
     def test_bad_json_keeps_original_bytes(self):
         path = claude_config_path(self.home)
@@ -151,7 +151,7 @@ class InstallClaudeTests(_HomeMixin):
 
     def test_already_configured_is_idempotent(self):
         path = claude_config_path(self.home)
-        self.write_json(path, {"mcpServers": {"novai-canvas": self.info()["server_entry"]}})
+        self.write_json(path, {"mcpServers": {"shotpad-canvas": self.info()["server_entry"]}})
         with open(path, "rb") as fh:
             before = fh.read()
         mtime = os.path.getmtime(path)
@@ -206,7 +206,7 @@ class InstallJsonAgentTests(_HomeMixin):
         self.assertEqual(body["backup"], "")
         self.assertFalse(body["already"])
         payload = self.read_json(path)
-        self.assertEqual(payload["mcpServers"]["novai-canvas"], self.info()["server_entry"])
+        self.assertEqual(payload["mcpServers"]["shotpad-canvas"], self.info()["server_entry"])
 
     def test_kimi_preserves_other_keys_and_makes_backup(self):
         path = kimi_config_path(self.home)
@@ -225,7 +225,7 @@ class InstallJsonAgentTests(_HomeMixin):
         payload = self.read_json(path)
         self.assertEqual(payload["theme"], "dark")
         self.assertEqual(payload["mcpServers"]["other"], {"command": "x"})
-        self.assertIn("novai-canvas", payload["mcpServers"])
+        self.assertIn("shotpad-canvas", payload["mcpServers"])
 
     def test_kimi_installed_via_cli_only(self):
         with patch.object(mcp_routes.os.path, "isdir", return_value=False), \
@@ -266,7 +266,7 @@ class InstallJsonAgentTests(_HomeMixin):
 
     def test_already_configured_is_idempotent(self):
         path = kimi_config_path(self.home)
-        self.write_json(path, {"mcpServers": {"novai-canvas": self.info()["server_entry"]}})
+        self.write_json(path, {"mcpServers": {"shotpad-canvas": self.info()["server_entry"]}})
         with open(path, "rb") as fh:
             before = fh.read()
         with patch.object(mcp_routes, "_desktop_agent_path", side_effect=all_apps):
@@ -286,7 +286,7 @@ class InstallJsonAgentTests(_HomeMixin):
 
 
 class UpdateExistingConfigTests(_HomeMixin):
-    """已存在 novai-canvas 时必须真的更新旧地址 / disabled，而不是无脑 already。"""
+    """已存在 shotpad-canvas 时必须真的更新旧地址 / disabled，而不是无脑 already。"""
 
     def _install_kimi(self):
         with patch.object(mcp_routes, "_desktop_agent_path", side_effect=all_apps):
@@ -294,7 +294,7 @@ class UpdateExistingConfigTests(_HomeMixin):
 
     def test_stale_base_url_is_updated(self):
         path = kimi_config_path(self.home)
-        self.write_json(path, {"mcpServers": {"novai-canvas": {
+        self.write_json(path, {"mcpServers": {"shotpad-canvas": {
             "command": "old-python",
             "args": ["old.py"],
             "env": {"NOVAI_BASE_URL": "http://127.0.0.1:3971"},
@@ -306,10 +306,10 @@ class UpdateExistingConfigTests(_HomeMixin):
         self.assertTrue(body["backup"].startswith(path + ".bak."))
         entry = self.info()["server_entry"]
         payload = self.read_json(path)
-        self.assertEqual(payload["mcpServers"]["novai-canvas"], entry)
-        self.assertEqual(payload["mcpServers"]["novai-canvas"]["env"]["NOVAI_BASE_URL"],
+        self.assertEqual(payload["mcpServers"]["shotpad-canvas"], entry)
+        self.assertEqual(payload["mcpServers"]["shotpad-canvas"]["env"]["NOVAI_BASE_URL"],
                          entry["env"]["NOVAI_BASE_URL"])
-        self.assertNotEqual(payload["mcpServers"]["novai-canvas"]["env"]["NOVAI_BASE_URL"],
+        self.assertNotEqual(payload["mcpServers"]["shotpad-canvas"]["env"]["NOVAI_BASE_URL"],
                             "http://127.0.0.1:3971")
         self.assertEqual(payload["theme"], "dark")
 
@@ -318,19 +318,19 @@ class UpdateExistingConfigTests(_HomeMixin):
         entry = self.info()["server_entry"]
         disabled = dict(entry)
         disabled["disabled"] = True
-        self.write_json(path, {"mcpServers": {"novai-canvas": disabled}, "theme": "dark"})
+        self.write_json(path, {"mcpServers": {"shotpad-canvas": disabled}, "theme": "dark"})
         resp = self._install_kimi()
         self.assertEqual(resp.status_code, 200, resp.text)
         self.assertFalse(resp.json()["already"])
         payload = self.read_json(path)
-        existing = payload["mcpServers"]["novai-canvas"]
+        existing = payload["mcpServers"]["shotpad-canvas"]
         self.assertNotIn("disabled", existing)
         self.assertEqual(existing, entry)
         self.assertEqual(payload["theme"], "dark")
 
     def test_identical_entry_returns_already_and_leaves_file_untouched(self):
         path = kimi_config_path(self.home)
-        self.write_json(path, {"mcpServers": {"novai-canvas": self.info()["server_entry"]}})
+        self.write_json(path, {"mcpServers": {"shotpad-canvas": self.info()["server_entry"]}})
         with open(path, "rb") as fh:
             before = fh.read()
         mtime = os.path.getmtime(path)
@@ -345,7 +345,7 @@ class UpdateExistingConfigTests(_HomeMixin):
 class InstallCodexTests(_HomeMixin):
 
     def test_runs_codex_mcp_add_with_argv(self):
-        fake = SimpleNamespace(returncode=0, stdout="added novai-canvas", stderr="")
+        fake = SimpleNamespace(returncode=0, stdout="added shotpad-canvas", stderr="")
         info = self.info()
         with patch.object(mcp_routes.shutil, "which",
                           side_effect=fake_which({"codex": "/usr/local/bin/codex"})), \
@@ -354,15 +354,17 @@ class InstallCodexTests(_HomeMixin):
         self.assertEqual(resp.status_code, 200, resp.text)
         body = resp.json()
         self.assertEqual(body["action"], "command")
-        self.assertIn("added novai-canvas", body["output"])
+        self.assertIn("added shotpad-canvas", body["output"])
         self.assertTrue(body["needs_restart"])
-        run.assert_called_once()
-        argv = run.call_args[0][0]
-        self.assertEqual(argv, ["/usr/local/bin/codex", "mcp", "add", "novai-canvas",
-                                "--env", "NOVAI_BASE_URL=%s" % info["base_url"], "--",
-                                info["server_entry"]["command"]] + info["server_entry"]["args"])
-        self.assertNotEqual(run.call_args[1].get("shell"), True)
-        self.assertEqual(run.call_args[1].get("timeout"), 20)
+        self.assertEqual(run.call_count, 2, "先加新名，再清理旧名")
+        add = run.call_args_list[0]
+        self.assertEqual(add[0][0], ["/usr/local/bin/codex", "mcp", "add", "shotpad-canvas",
+                                     "--env", "NOVAI_BASE_URL=%s" % info["base_url"], "--",
+                                     info["server_entry"]["command"]] + info["server_entry"]["args"])
+        self.assertNotEqual(add[1].get("shell"), True)
+        self.assertEqual(add[1].get("timeout"), 20)
+        self.assertEqual(run.call_args_list[1][0][0],
+                         ["/usr/local/bin/codex", "mcp", "remove", "novai-canvas"])
 
     def test_codex_failure_is_500_with_output(self):
         fake = SimpleNamespace(returncode=1, stdout="", stderr="boom: invalid config")
@@ -396,20 +398,23 @@ class InstallCodexTests(_HomeMixin):
 class InstallClaudeCliTests(_HomeMixin):
 
     def test_runs_claude_mcp_add_with_argv(self):
-        fake = SimpleNamespace(returncode=0, stdout="Added MCP server novai-canvas", stderr="")
+        fake = SimpleNamespace(returncode=0, stdout="Added MCP server shotpad-canvas", stderr="")
         info = self.info()
         with patch.object(mcp_routes.shutil, "which",
                           side_effect=fake_which({"claude": "/x/claude"})), \
                 patch.object(mcp_routes.subprocess, "run", return_value=fake) as run:
             resp = self.install({"id": "claude-cli", "confirm": True})
         self.assertEqual(resp.status_code, 200, resp.text)
-        self.assertIn("novai-canvas", resp.json()["output"])
-        argv = run.call_args[0][0]
-        self.assertEqual(argv, ["/x/claude", "mcp", "add", "-s", "user", "novai-canvas",
-                                "-e", "NOVAI_BASE_URL=%s" % info["base_url"], "--",
-                                info["server_entry"]["command"]] + info["server_entry"]["args"])
-        self.assertNotEqual(run.call_args[1].get("shell"), True)
-        self.assertEqual(run.call_args[1].get("timeout"), 20)
+        self.assertIn("shotpad-canvas", resp.json()["output"])
+        self.assertEqual(run.call_count, 2)
+        add = run.call_args_list[0]
+        self.assertEqual(add[0][0], ["/x/claude", "mcp", "add", "-s", "user", "shotpad-canvas",
+                                     "-e", "NOVAI_BASE_URL=%s" % info["base_url"], "--",
+                                     info["server_entry"]["command"]] + info["server_entry"]["args"])
+        self.assertNotEqual(add[1].get("shell"), True)
+        self.assertEqual(add[1].get("timeout"), 20)
+        self.assertEqual(run.call_args_list[1][0][0],
+                         ["/x/claude", "mcp", "remove", "-s", "user", "novai-canvas"])
 
     def test_not_installed_is_400(self):
         with patch.object(mcp_routes.shutil, "which", return_value=""), \
@@ -423,21 +428,24 @@ class InstallClaudeCliTests(_HomeMixin):
 class InstallHermesTests(_HomeMixin):
 
     def test_runs_hermes_mcp_add_with_argv(self):
-        fake = SimpleNamespace(returncode=0, stdout="Added MCP server novai-canvas", stderr="")
+        fake = SimpleNamespace(returncode=0, stdout="Added MCP server shotpad-canvas", stderr="")
         info = self.info()
         with patch.object(mcp_routes.shutil, "which",
                           side_effect=fake_which({"hermes": "/x/hermes"})), \
                 patch.object(mcp_routes.subprocess, "run", return_value=fake) as run:
             resp = self.install({"id": "hermes", "confirm": True})
         self.assertEqual(resp.status_code, 200, resp.text)
-        argv = run.call_args[0][0]
-        self.assertEqual(argv, ["/x/hermes", "mcp", "add", "novai-canvas",
-                                "--command", info["server_entry"]["command"],
-                                "--env", "NOVAI_BASE_URL=%s" % info["base_url"],
-                                "--args"] + info["server_entry"]["args"])
-        self.assertNotEqual(run.call_args[1].get("shell"), True)
+        self.assertEqual(run.call_count, 2)
+        add = run.call_args_list[0]
+        self.assertEqual(add[0][0], ["/x/hermes", "mcp", "add", "shotpad-canvas",
+                                     "--command", info["server_entry"]["command"],
+                                     "--env", "NOVAI_BASE_URL=%s" % info["base_url"],
+                                     "--args"] + info["server_entry"]["args"])
+        self.assertNotEqual(add[1].get("shell"), True)
         # hermes mcp add 会问「Enable all N tools?」，自动化要喂 Y，否则会取消不落盘
-        self.assertEqual(run.call_args[1].get("input"), "y\n")
+        self.assertEqual(add[1].get("input"), "y\n")
+        self.assertEqual(run.call_args_list[1][0][0],
+                         ["/x/hermes", "mcp", "remove", "novai-canvas"])
 
     def test_failure_is_500(self):
         fake = SimpleNamespace(returncode=1, stdout="", stderr="boom: bad config")
@@ -468,18 +476,18 @@ class ConfiguredDetectionTests(_HomeMixin):
 
     def test_json_agents_and_codex_configured_flags(self):
         claude_path = claude_config_path(self.home)
-        self.write_json(claude_path, {"mcpServers": {"novai-canvas": {
+        self.write_json(claude_path, {"mcpServers": {"shotpad-canvas": {
             "command": "x", "args": [],
             "env": {"NOVAI_BASE_URL": "http://127.0.0.1:4321"}}}})
         workbuddy_path = workbuddy_config_path(self.home)
-        self.write_json(workbuddy_path, {"mcpServers": {"novai-canvas": {
+        self.write_json(workbuddy_path, {"mcpServers": {"shotpad-canvas": {
             "command": "x", "args": [], "env": {"NOVAI_BASE_URL": "http://127.0.0.1:4323"}}}})
         kimi_path = kimi_config_path(self.home)
-        self.write_json(kimi_path, {"mcpServers": {"novai-canvas": {"command": "x"}}})
+        self.write_json(kimi_path, {"mcpServers": {"shotpad-canvas": {"command": "x"}}})
         codex_path = codex_config_path(self.home)
         os.makedirs(os.path.dirname(codex_path), exist_ok=True)
         with open(codex_path, "w", encoding="utf-8") as fh:
-            fh.write('[mcp_servers.novai-canvas]\ncommand = "x"\n'
+            fh.write('[mcp_servers.shotpad-canvas]\ncommand = "x"\n'
                      'env = { NOVAI_BASE_URL = "http://127.0.0.1:4322" }\n')
         mtimes = {path: os.path.getmtime(path) for path in
                   (claude_path, workbuddy_path, kimi_path, codex_path)}
@@ -509,8 +517,8 @@ class ConfiguredDetectionTests(_HomeMixin):
         def fake_run(argv, **kwargs):
             if "get" in argv:
                 return SimpleNamespace(returncode=0, stderr="",
-                                       stdout="novai-canvas:\n  NOVAI_BASE_URL=http://127.0.0.1:4324\n")
-            return SimpleNamespace(returncode=0, stderr="", stdout="MCP Servers:\n  novai-canvas\n")
+                                       stdout="shotpad-canvas:\n  NOVAI_BASE_URL=http://127.0.0.1:4324\n")
+            return SimpleNamespace(returncode=0, stderr="", stdout="MCP Servers:\n  shotpad-canvas\n")
 
         with patch.object(mcp_routes.os.path, "isdir", return_value=False), \
                 patch.object(mcp_routes.shutil, "which",
@@ -559,6 +567,85 @@ class ConfiguredDetectionTests(_HomeMixin):
         self.assertFalse(agents["codex"]["configured"])
         self.assertIn("reason", agents["codex"])
 
+
+class LegacyNameMigrationTests(_HomeMixin):
+    """旧 novai-canvas 配置：仍识别为已接入（legacy_name），重新一键接入后迁移掉。"""
+
+    def test_legacy_json_and_codex_names_are_detected_with_legacy_flag(self):
+        self.write_json(claude_config_path(self.home), {"mcpServers": {"novai-canvas": {
+            "command": "x", "args": [], "env": {"NOVAI_BASE_URL": "http://127.0.0.1:4321"}}}})
+        self.write_json(workbuddy_config_path(self.home), {"mcpServers": {"novai-canvas": {
+            "command": "x", "args": [], "env": {"NOVAI_BASE_URL": "http://127.0.0.1:4323"}}}})
+        self.write_json(kimi_config_path(self.home), {"mcpServers": {"novai-canvas": {"command": "x"}}})
+        codex_path = codex_config_path(self.home)
+        os.makedirs(os.path.dirname(codex_path), exist_ok=True)
+        with open(codex_path, "w", encoding="utf-8") as fh:
+            fh.write('[mcp_servers.novai-canvas]\ncommand = "x"\n'
+                     'env = { NOVAI_BASE_URL = "http://127.0.0.1:4322" }\n')
+        with patch.object(mcp_routes.os.path, "isdir", return_value=False), \
+                patch.object(mcp_routes.shutil, "which", return_value=""), \
+                patch.object(mcp_routes.subprocess, "run") as run:
+            agents = self.agents()
+        run.assert_not_called()
+        for agent_id, url in (("claude", "http://127.0.0.1:4321"),
+                              ("workbuddy", "http://127.0.0.1:4323"),
+                              ("kimi", ""),
+                              ("codex", "http://127.0.0.1:4322")):
+            with self.subTest(agent=agent_id):
+                self.assertTrue(agents[agent_id]["configured"])
+                self.assertTrue(agents[agent_id]["legacy_name"])
+                self.assertEqual(agents[agent_id]["configured_base_url"], url)
+
+    def test_claude_cli_legacy_name_probe_falls_back(self):
+        def fake_run(argv, **kwargs):
+            if argv[-1] == "shotpad-canvas":
+                return SimpleNamespace(returncode=1, stdout="", stderr="No MCP server found")
+            if argv[-1] == "novai-canvas":
+                return SimpleNamespace(returncode=0, stderr="",
+                                       stdout="novai-canvas:\n  NOVAI_BASE_URL=http://127.0.0.1:4324\n")
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+        with patch.object(mcp_routes.os.path, "isdir", return_value=False), \
+                patch.object(mcp_routes.shutil, "which",
+                             side_effect=fake_which({"claude": "/x/claude"})), \
+                patch.object(mcp_routes.subprocess, "run", side_effect=fake_run) as run:
+            agents = self.agents()
+        self.assertTrue(agents["claude-cli"]["configured"])
+        self.assertTrue(agents["claude-cli"]["legacy_name"])
+        self.assertEqual(agents["claude-cli"]["configured_base_url"], "http://127.0.0.1:4324")
+        self.assertEqual(run.call_count, 2, "先查新名，没有时再查一次旧名")
+
+    def test_install_migrates_legacy_json_server_name(self):
+        path = kimi_config_path(self.home)
+        self.write_json(path, {"mcpServers": {
+            "novai-canvas": {"command": "old-python", "args": ["old.py"]},
+            "other": {"command": "x"},
+        }, "theme": "dark"})
+        with patch.object(mcp_routes, "_desktop_agent_path", side_effect=all_apps):
+            resp = self.install({"id": "kimi", "confirm": True})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        body = resp.json()
+        self.assertFalse(body["already"])
+        self.assertTrue(body["migrated_from_legacy"])
+        payload = self.read_json(path)
+        self.assertNotIn("novai-canvas", payload["mcpServers"])
+        self.assertEqual(payload["mcpServers"]["shotpad-canvas"], self.info()["server_entry"])
+        self.assertEqual(payload["mcpServers"]["other"], {"command": "x"})
+        self.assertEqual(payload["theme"], "dark")
+
+    def test_install_drops_legacy_name_even_when_new_entry_matches(self):
+        path = kimi_config_path(self.home)
+        self.write_json(path, {"mcpServers": {
+            "shotpad-canvas": self.info()["server_entry"],
+            "novai-canvas": self.info()["server_entry"],
+        }})
+        with patch.object(mcp_routes, "_desktop_agent_path", side_effect=all_apps):
+            resp = self.install({"id": "kimi", "confirm": True})
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertFalse(resp.json()["already"])
+        payload = self.read_json(path)
+        self.assertNotIn("novai-canvas", payload["mcpServers"])
+        self.assertIn("shotpad-canvas", payload["mcpServers"])
 
 if __name__ == "__main__":
     unittest.main()

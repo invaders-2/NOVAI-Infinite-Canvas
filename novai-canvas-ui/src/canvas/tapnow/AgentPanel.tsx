@@ -494,7 +494,7 @@ export function AgentPanel({ draft }: { draft?: AgentDraft | null }) {
       // 验收口：?debugChecklist=run|done|fail 注入一张「任务清单」卡（事件按后端快照的形状造，走同一个 taskChecklist 解析）
       const debugChecklist = new URLSearchParams(location.search).get("debugChecklist");
       if (debugChecklist) a.msgs = [...a.msgs, debugChecklistMessage(debugChecklist)];
-      // 验收口：?debugToolSteps=raw 注入一组上游原始工具名（mcp:novai/… / novai_… / mcp__novai__…）的步骤行，验中文动作名
+      // 验收口：?debugToolSteps=raw 注入一组上游原始工具名（mcp:shotpad/… / novai_… / mcp__shotpad__…）的步骤行，验中文动作名
       if (new URLSearchParams(location.search).get("debugToolSteps") === "raw") a.msgs = [...a.msgs, debugRawToolStepsMessage()];
       // 验收口：?debugApproval=budget|budget-nolimit|limit|command 注入一张确认卡（只在前端内存；点同意会 POST 到假 run）
       const debugApproval = new URLSearchParams(location.search).get("debugApproval");
@@ -3526,24 +3526,24 @@ function debugRunChecklist() {
 /** 验收口：?debugToolSteps=raw —— 上游原始工具名（三种写法混着来）的步骤行，验面板显示中文动作名。 */
 function debugRawToolStepsMessage(): AgentMsg {
   const names = [
-    "mcp:novai/novai_create_node",
-    "novai_node_update",
-    "mcp__novai__novai_node_delete",
-    "mcp:novai/novai_connect_nodes",
-    "mcp__novai__novai_image_generate",
-    "mcp__novai__novai_generate_video",
-    "mcp__novai__novai_analyze_video",
-    "novai_canvas_action",
-    "mcp__novai__novai_view_media",
-    "mcp__novai__novai_task_wait",
-    "mcp__novai__novai_export_nodes",
-    "mcp__novai__novai_import_files",
-    "mcp__novai__novai_canvas_get",
+    "mcp:shotpad/shotpad_create_node",
+    "shotpad_node_update",
+    "mcp__shotpad__shotpad_node_delete",
+    "mcp:shotpad/shotpad_connect_nodes",
+    "mcp__shotpad__shotpad_image_generate",
+    "mcp__shotpad__shotpad_generate_video",
+    "mcp__shotpad__shotpad_analyze_video",
+    "shotpad_canvas_action",
+    "mcp__shotpad__shotpad_view_media",
+    "mcp__shotpad__shotpad_task_wait",
+    "mcp__shotpad__shotpad_export_nodes",
+    "mcp__shotpad__shotpad_import_files",
+    "mcp__shotpad__shotpad_canvas_get",
   ];
   const tools: AgentMsg["tools"] = names.map((name) => ({ label: name, tool: name, state: "done", secs: "0.4" }));
-  // server 端 step_start 的 description 也带原名（「调用画布工具 novai_xxx」）：同样不能漏出来
-  tools.push({ label: "调用画布工具 novai_node_create", tool: "mcp:novai/novai_node_create", state: "done", secs: "0.4" });
-  tools.push({ label: "调用工具 novai_node_update", tool: "novai_node_update", state: "done", secs: "0.4" });
+  // server 端 step_start 的 description 也带原名（「调用画布工具 shotpad_xxx」）：同样不能漏出来
+  tools.push({ label: "调用画布工具 shotpad_node_create", tool: "mcp:shotpad/shotpad_node_create", state: "done", secs: "0.4" });
+  tools.push({ label: "调用工具 shotpad_node_update", tool: "shotpad_node_update", state: "done", secs: "0.4" });
   return { id: mid(), role: "a", at: Date.now(), took: 12, text: "步骤动作名演示（原始工具名应显示成中文）。", procOpen: true, tools };
 }
 
@@ -3643,7 +3643,7 @@ function debugAgentUi(mode: string): { msgs: AgentMsg[]; busy?: boolean; queue?:
     const tools: AgentMsg["tools"] = labels.map((label, index) => ({ label, state: "done", secs: (index === 4 ? 42 : 1 + index * 0.6).toFixed(1) }));
     // 「用到」：读过的技能 + 命中的记忆（和真实事件同形：activate_skill 的 args.name、recall 的 result.items）
     tools.splice(1, 0,
-      { label: "启用技能", tool: "novai_activate_skill", state: "done", secs: "0.3", args: { name: "电商详情页" } },
+      { label: "启用技能", tool: "shotpad_activate_skill", state: "done", secs: "0.3", args: { name: "电商详情页" } },
       { label: "翻历史记忆", tool: "recall", state: "done", secs: "0.5", args: { q: "品牌配色" }, result: { items: [{ snippet: "长期记忆：品牌只用黑白灰，不加彩色点缀", source_label: "长期记忆" }] } });
     return {
       msgs: [userRun, {
