@@ -20133,7 +20133,7 @@ def friendly_image_error_detail(text, size="", model=""):
         return "上游（Azure/OpenAI 系）内容安全系统拒绝了本次生图请求。可能是提示词或参考图触发了内容审核。请改写提示词、避免敏感/暴力/成人/名人/版权角色等描述；若使用了人物参考图，可换一张图再试。这是上游平台的审核策略，并非本系统报错。"
     if "rate limit" in lower_text or "429" in lower_text:
         return "请求过于频繁，已被上游限流（已自动退避重试 3 次仍失败）。请稍等一分钟再试，或减少同时生成的数量。"
-    if _chat_responses.is_chat_completions_disabled(400, raw_text):
+    if _chat_responses.is_chat_completions_disabled(400, text):
         return "该平台已停用常规对话接口（/v1/chat/completions），请在「API 设置」中将该平台的「对话接口」切换为「Responses API」后重试。"
     if "unauthorized" in lower_text or "401" in lower_text:
         return "API Key 无效或已过期，请到「API 设置」检查 Key。"

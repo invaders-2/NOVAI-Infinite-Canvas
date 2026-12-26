@@ -385,6 +385,15 @@ class MainIntegrationResponsesTests(unittest.TestCase):
         friendly = main.friendly_chat_error_detail(SCREENSHOT_ERROR_BODY, "gpt-5.4")
         self.assertIn("Responses API", friendly)
 
+    def test_image_error_detail_does_not_break_on_generic_400(self):
+        # 2026-12-26: 这里曾把 text 写成未定义的 raw_text，任何没命中的上游 400 都会变成
+        # NameError，把「Shotpad 不提供换脸功能」这类真实错误文案整条盖掉。
+        body = json.dumps({"code": "face_swap_disabled", "detail": "Shotpad 不提供换脸功能"},
+                          ensure_ascii=False)
+        detail = main.friendly_image_error_detail(body, "2160x3840", "seedream-5-5")
+        self.assertIsInstance(detail, str)
+        self.assertNotIn("raw_text", detail)
+
 
 if __name__ == "__main__":
     unittest.main()
