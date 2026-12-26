@@ -99,6 +99,28 @@ _BA_FACE_VERB = re.compile(
     re.IGNORECASE,
 )
 
+# 单字「不」不放进 _NEGATION_ZH：那里和命中词之间允许隔 8 个字，
+# 「不知道把谁的脸换到图2」会被整段吞成否定。中文里「不换脸」「不换她的脸」
+# 「不要把脸换掉」「不进行任何人脸替换」确是明确否定，这里只认紧贴命中词
+# 所在小句里的短结构：不 + 常见动词 + 最长 4 个字的宾语。
+_BARE_BU_AUXILIARY = (
+    r"(?:会|要|想|能|可|得|应|该|做|作|用|是|为|算|属|采|涉|"
+    r"进行|参与|采用|使用|支持|提供|允许|接受|包含|出现|需要|须|必|"
+    r"建议|考虑|拿|把|给|替|对|动|改|弄)"
+)
+_CLAUSE_SEPARATORS = "，,。；;！!？?\n"
+_CONTRAST_RE = re.compile(r"(?:但是|但|不过|可是|然而|而是|却)")
+_BARE_BU_NEGATION_RE = re.compile(
+    r"(?:不$|不" + _BARE_BU_AUXILIARY + r"{1,3}[^，,。；;！!？?\s]{0,4}$)"
+)
+
+
+def _negated_at(text: str, position: int) -> bool:
+    """命中词前面、同一个小句里的「不…」短否定，不再把它当成换脸意图。"""
+    start = max(text.rfind(ch, 0, position) for ch in _CLAUSE_SEPARATORS) + 1
+    head = _CONTRAST_RE.split(text[start:position])[-1].strip()
+    return bool(head and _BARE_BU_NEGATION_RE.search(head))
+
 # 音频驱动人物说话：mode / task_type 等字段值。
 _TALKING_VALUE_TOKENS = (
     "digital_human", "digital-human", "digital human", "digitalhuman",
@@ -184,10 +206,12 @@ def match_face_swap(text: Any) -> Optional[str]:
         return None
     cleaned = _strip_negated(_strip_benign(raw))
     for idx, pattern in enumerate(_FACE_SWAP_PATTERNS):
-        if pattern.search(cleaned):
-            return "face_swap_pattern_%d" % (idx + 1)
-    if _BA_FACE_VERB.search(cleaned):
-        return "face_swap_ba_verb"
+        for match in pattern.finditer(cleaned):
+            if not _negated_at(cleaned, match.start()):
+                return "face_swap_pattern_%d" % (idx + 1)
+    for match in _BA_FACE_VERB.finditer(cleaned):
+        if not _negated_at(cleaned, match.start()):
+            return "face_swap_ba_verb"
     return None
 
 
