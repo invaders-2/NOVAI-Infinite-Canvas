@@ -1,173 +1,140 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#020202">
-  <meta name="description" content="探索 Shotpad 桌面端智能画布。观看真实界面操作，了解图片版本、调色和原图对比。下载 macOS、Windows 或 Linux 桌面客户端。">
-  <title>Shotpad · AI 影像创作工作台</title>
-  <link rel="icon" href="./images/logo.svg">
-  <link rel="canonical" href="https://shotpad.cn/">
-  <link rel="stylesheet" href="./site.css">
-  <script defer src="./site.js"></script>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shotpad · 给创作者的 AI 无限画布</title>
+<meta property="og:type" content="website">
+<meta property="og:title" content="Shotpad · 给创作者的 AI 无限画布">
+<meta property="og:description" content="在 Shotpad 的 AI 无限画布上，连接参考图、分镜与视频。">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/images/logo.svg">
+<link rel="canonical" href="https://shotpad.cn/">
+<meta property="og:url" content="https://shotpad.cn/">
+<script defer src="assets/official.js"></script>
+<meta name="description" content="从一张参考图到一支影片，在 Shotpad 无限画布上连接图片与视频节点。">
+<link rel="stylesheet" href="assets/home.css">
+<script defer src="assets/home.js"></script>
+<script defer src="assets/detail.js"></script>
+<script defer src="assets/closing.js"></script>
+<script defer src="assets/journey.js"></script>
 </head>
 <body id="top">
-<svg id="icon-set" aria-hidden="true" style="position:absolute;width:0;height:0"><symbol viewBox="0 0 24 24" id="nv-list"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-play"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-history"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-image"><rect rx="2" ry="2" x="3" y="3" width="18" height="18"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-type"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-expand"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-pause"><rect rx="1" x="14" y="4" width="4" height="16"/><rect rx="1" x="6" y="4" width="4" height="16"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-workflow"><rect rx="2" x="3" y="3" width="8" height="8"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect rx="2" x="13" y="13" width="8" height="8"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-film"><rect rx="2" x="3" y="3" width="18" height="18"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-arrowup"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-download"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-close"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
-<symbol viewBox="0 0 24 24" id="nv-eye"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></symbol></svg>
 <header>
-  <div class="wrap bar">
-    <a href="#top" class="brand" aria-label="Shotpad 首页"><img class="brand-logo" src="/images/logo-horizontal.svg" alt="Shotpad"></a>
-    <nav id="nav" aria-label="官网导航">
-      <a href="#studio">画布演示</a><a href="#projects">动画展映</a><a href="#faq">常见问题</a><a href="/pricing">价格</a>
-      <button data-contact>联系与投诉</button>
-    </nav>
-    <a class="glass" href="#download"><i data-icon="download"></i>下载 Shotpad</a>
-    <button id="menu" aria-controls="nav" aria-expanded="false" aria-label="菜单"><i data-icon="list"></i></button>
-  </div>
+  <a href="#home"><img src="assets/wordmark.svg" alt="Shotpad" width="136" height="24"></a>
+  <nav aria-label="主导航">
+    <a href="#home">无限画布</a>
+    <a href="#work">镜头集</a>
+    <a href="#canvas">功能演示</a>
+    <a href="/docs">帮助文档</a>
+    <a href="/pricing">价格</a>
+  </nav>
+  <a class="btn" href="#download">下载</a>
 </header>
-
 <main>
-  <section class="hero" aria-labelledby="intro">
-    <video class="scene" poster="./aurora-0.jpg" src="./aurora.mp4" muted loop playsinline preload="metadata" aria-hidden="true"></video>
-    <div class="wrap lead">
-      <div class="eyebrow"><span class="beam"></span>Shotpad　/　桌面影像创作</div>
-      <h1 id="intro">一张画布，<br>一组镜头。</h1>
-      <p>把参考图、镜头笔记和视频连在一起。<br>从第一版构图到最后一次调色，随时回看。</p>
-      <div class="actions">
-        <a class="primary" href="#download"><i data-icon="download"></i>下载客户端</a>
-        <button class="glass" data-recording><i data-icon="play"></i>观看画布实录</button>
+  <section id="home" aria-label="Shotpad 无限画布创作过程">
+    <div class="stage">
+      <canvas id="journey" aria-label="从蓝橙时装参考图沿画布连线展开多组分镜，最后播放阶梯上的裙摆"></canvas>
+      <img class="tools" src="assets/canvas/tools.png" alt="">
+      <div class="headline">
+        <p>Shotpad AI 无限画布</p>
+        <h1>从一张图，<br>到一支影片。</h1>
+        <div class="actions">
+          <button id="film" class="btn play">观看宣传片 <span>01:30</span></button>
+          <a href="#canvas">操作演示 <svg width="16" height="16" viewBox="0 0 20 20"><path d="M10 2v15m-6-6 6 6 6-6"/></svg></a>
+        </div>
       </div>
-    </div>
-    <div class="wrap filmstrip">
-      <div class="credit">
-        <button id="motion" aria-label="暂停背景动画"><i data-icon="pause"></i></button>
-        <div><strong id="film-title">极夜来信</strong><span>原创渲染动画 · 非 AI 模型生成</span></div>
+      <div class="chapters" role="group" aria-label="跳转至画布阶段">
+        <button data-at="0">参考图</button>
+        <button data-at=".31">连接节点</button>
+        <button data-at=".56">展开分镜</button>
+        <button data-at=".94">生成视频</button>
       </div>
-      <div class="frames" role="group" aria-label="切换背景动画"></div>
+      <button class="advance" aria-label="向下滚动展开画布">向下滚动 ↓</button>
+      <div class="hero">
+        <div class="reel" role="region" aria-label="蓝与橙，八个镜头" aria-roledescription="轮播">
+          <div class="gallery">
+            <button class="result" data-clip="0" aria-label="播放或暂停阶梯裙摆视频" hidden><video muted playsinline preload="none" poster="assets/canvas/0.webp" src="assets/canvas/runway.mp4"></video><span hidden>阶梯上的裙摆</span></button>
+            <button data-clip="2" aria-label="播放镜头 · 白色镜框"><img draggable="false" src="assets/canvas/2.webp" alt="白色镜框"><span hidden>白色镜框</span></button>
+            <button data-clip="3" aria-label="播放镜头 · 穿过拱门"><img draggable="false" src="assets/canvas/3.webp" alt="穿过拱门"><span hidden>穿过拱门</span></button>
+            <button data-clip="6" aria-label="播放镜头 · 水面倒影"><img draggable="false" src="assets/canvas/6.webp" alt="水面倒影"><span hidden>水面倒影</span></button>
+            <button data-clip="7" aria-label="播放镜头 · 光影交界"><img draggable="false" src="assets/canvas/7.webp" alt="光影交界"><span hidden>光影交界</span></button>
+            <button data-clip="5" aria-label="播放镜头 · 织物微距"><img draggable="false" src="assets/canvas/5.webp" alt="织物微距"><span hidden>织物微距</span></button>
+            <button data-clip="4" aria-label="播放镜头 · 俯视旋转"><img draggable="false" src="assets/canvas/4.webp" alt="俯视旋转"><span hidden>俯视旋转</span></button>
+            <button data-clip="1" aria-label="播放镜头 · 午后沙发"><img draggable="false" src="assets/canvas/1.webp" alt="午后沙发"><span hidden>午后沙发</span></button>
+          </div>
+          <div class="transport">
+            <button aria-label="上一镜"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+            <output aria-live="polite"></output>
+            <button aria-label="下一镜"><svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+          </div>
+        </div>
+      </div>
+      <section class="feature" aria-label="画布操作实录" inert>
+        <div class="feature-copy">
+          <h2>素材库</h2>
+        </div>
+        <div class="screen">
+          <button class="toggle" aria-label="自动播放整个操作演示"></button>
+        </div>
+        <div class="steps" role="group" aria-label="选择画布演示">
+          <button data-demo="0" aria-pressed="true">素材</button>
+          <button data-demo="1" aria-pressed="false">助手</button>
+          <button data-demo="2" aria-pressed="false">脚本</button>
+          <button data-demo="3" aria-pressed="false">表格</button>
+          <button data-demo="4" aria-pressed="false">调色</button>
+          <button data-demo="5" aria-pressed="false">连线</button>
+          <button data-demo="6" aria-pressed="false">首尾帧</button>
+          <button data-demo="7" aria-pressed="false">声音</button>
+          <button data-demo="8" aria-pressed="false">剪辑</button>
+          <button data-demo="9" aria-pressed="false">预览</button>
+        </div>
+      </section>
+      <canvas id="closing" aria-hidden="true"></canvas>
+      <section class="download-panel" aria-label="下载 Shotpad" inert>
+        <h2><img src="assets/wordmark.svg" alt="Shotpad" width="1135" height="200"></h2>
+        <div class="btns">
+          <a class="btn btn-white" href="https://api.shotpad.cn/updates/Shotpad-2.0.39-arm64.dmg" data-platform="macos" data-installer="mac">macOS · Apple 芯片</a>
+          <a class="btn btn-subtle" href="https://api.shotpad.cn/updates/Shotpad-Electron-Setup-2.0.39.exe" data-platform="windows" data-installer="win">Windows · x64</a>
+          <a class="btn btn-subtle" href="https://api.shotpad.cn/updates/Shotpad-2.0.39.AppImage" data-platform="linux" data-installer="linux">Linux · AppImage</a>
+        </div>
+      </section>
     </div>
+    <div id="finish" aria-hidden="true"></div>
+    <div id="download" aria-hidden="true"></div>
+    <div id="work" aria-hidden="true"></div>
+    <div id="bridge" aria-hidden="true"></div>
+    <div id="canvas" aria-hidden="true"></div>
   </section>
+</main>
+<dialog aria-label="视频播放器">
+  <button aria-label="关闭视频">×</button>
+  <video playsinline controls></video>
+</dialog>
 
-  <section class="wrap section" id="studio" aria-labelledby="studio-heading">
-    <div class="eyebrow">01　/　桌面客户端实录</div>
-    <h2 id="studio-heading">细看每一次调整</h2>
-    <div class="workbench">
-      <div class="steps" role="group" aria-label="选择界面演示">
-        <button aria-controls="canvas" aria-pressed="true"><i data-icon="workflow"></i>画布连线</button>
-        <button aria-controls="versions" aria-pressed="false"><i data-icon="history"></i>历史版本</button>
-        <button aria-controls="color" aria-pressed="false"><i data-icon="sun"></i>图片调色</button>
-        <button aria-controls="compare" aria-pressed="false"><i data-icon="eye"></i>对比原图</button>
-      </div>
-      <div class="console">
-        <section id="canvas" class="panel">
-          <button class="capture canvas" data-recording aria-label="放大观看画布实录">
-            <video muted playsinline loop preload="none" poster="./arctic.webp" src="./canvas.mp4"></video>
-            <span class="expand"><i data-icon="expand"></i></span>
-          </button>
-          <div class="caption"><p>《极夜来信》示例项目。先导入素材，再把参考图、笔记和视频连起来。</p><button class="more" data-recording>放大播放</button></div>
-        </section>
-        <section id="versions" class="panel" hidden>
-          <button class="capture" data-screen aria-label="放大查看所选图片版本">
-            <img class="active" src="./before.webp" alt="极夜来信第一版，星空下的湖面" loading="lazy">
-            <img src="./large.webp" alt="极夜来信第二版，极光映入湖面" loading="lazy">
-            <span class="expand"><i data-icon="expand"></i></span>
-          </button>
-          <div class="caption"><p>双击图片，回看同一节点的不同版本。</p>
-            <div class="choices" role="group" aria-label="选择图片版本">
-              <button aria-pressed="true">版本 1</button><button aria-pressed="false">版本 2</button>
-            </div>
-          </div>
-        </section>
-        <section id="color" class="panel" hidden>
-          <button class="capture" data-screen aria-label="放大查看调色界面">
-            <img class="active" src="./color.webp" alt="蚀光的原图与调色面板" loading="lazy">
-            <img src="./warm.webp" alt="蚀光应用暖阳日系预设" loading="lazy">
-            <img src="./cold.webp" alt="蚀光应用冷调电影预设" loading="lazy">
-            <span class="expand"><i data-icon="expand"></i></span>
-          </button>
-          <div class="caption"><p>切换预设，观察海面和云层的色调变化。</p>
-            <div class="choices" role="group" aria-label="选择调色预设">
-              <button aria-pressed="true">原图</button><button aria-pressed="false">暖阳日系</button><button aria-pressed="false">冷调电影</button>
-            </div>
-          </div>
-        </section>
-        <section id="compare" class="panel" hidden>
-          <div class="comparison">
-            <video muted playsinline preload="metadata" poster="./compare.webp" src="./compare.mp4" aria-hidden="true"></video>
-            <input type="range" min="8" max="92" value="50" aria-label="原图所占比例">
-          </div>
-          <div class="caption"><p>左右拖动分隔线，对比天色和湖面倒影。</p><button class="more" data-screen>查看完整界面</button></div>
-        </section>
-      </div>
-    </div>
-    <p class="source">深色界面实录与截图 · 示例素材由本地渲染后导入 · 网页仅供浏览</p>
-  </section>
-
-  <section class="wrap section" id="projects">
-    <div class="eyebrow">02　/　动画展映</div>
-    <h2>三段光影实验</h2>
-    <p class="sub">以下动画均由本地程序渲染，用于展示导入素材，不能代表 AI 模型的生成效果。</p>
-    <div id="reels"></div>
-  </section>
-  <section class="wrap section" id="download" aria-labelledby="download-title">
-    <div class="eyebrow">03　/　客户端下载</div>
-    <h2 id="download-title">选择你的桌面系统</h2>
-    <p class="sub">客户端可免费下载。云端 AI 生成服务单独计费，使用前请查看<a href="/legal/refund">积分与退款政策</a>。</p>
-    <div class="platforms">
-      <article>
-        <div class="platform"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="4" width="26" height="19" rx="4"/><path d="M16 23v5m-6 0h12M8 18h16"/></svg><h3>macOS</h3></div>
-        <p>Apple 芯片 · ARM64</p>
-        <div data-package="mac"></div>
-      </article>
-      <article>
-        <div class="platform"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 6l24-3v26L4 26zM15 5v22M4 16h24"/></svg><h3>Windows</h3></div>
-        <p>Windows 10 / 11 · x64</p>
-        <div data-package="win"></div>
-      </article>
-      <article>
-        <div class="platform"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22" rx="4"/><path d="M9 12l4 4-4 4m8 0h6"/></svg><h3>Linux</h3></div>
-        <p>64 位 · x86-64</p>
-        <div data-package="linux"></div>
-        <div data-package="deb"></div>
-      </article>
-    </div>
-    <div class="download-links">
-      <span id="release-status" role="status">正在查询正式版本…</span>
-      <a href="/docs">安装指南</a>
-      <a href="/docs#changelog">更新日志</a>
-    </div>
-  </section>
+<div class="cta-section" aria-label="下载与计费说明">
+  <p>客户端免费下载，云端 AI 生成按积分计费。查看 <a href="/pricing">价格</a> 与 <a href="/legal/refund">积分与退款政策</a>。</p>
+  <p><a data-installer="deb" href="https://api.shotpad.cn/updates/shotpad-desktop_2.0.39_amd64.deb">Linux · DEB</a>　<a href="/docs">安装指南</a>　<a href="/docs#changelog">更新日志</a>　<a href="#faq">常见问题</a></p>
+</div>
   <section class="wrap section faq" id="faq">
     <div>
-      <div class="eyebrow">04　/　使用说明</div>
+      <div class="eyebrow">Shotpad</div>
       <h2>常见问题</h2>
       <button class="glass" data-contact>联系与投诉</button>
     </div>
     <div>
-      <details open><summary>如何获取新版本？</summary><p>官网每小时检查正式发布的安装包，按平台更新下载链接。已安装的客户端会在启动后检查更新，按应用提示完成安装。</p></details>
+      <details><summary>如何获取新版本？</summary><p>官网每小时检查正式发布的安装包，按平台更新下载链接。已安装的客户端会在启动后检查更新，按应用提示完成安装。</p></details>
       <details><summary>能直接在网页上创作吗？</summary><p>这里提供录屏和界面演示。新建画布、上传素材和生成作品需要使用桌面客户端。</p></details>
-      <details><summary>画面是模型生成的吗？</summary><p>《极夜来信》《蚀光》《绯红》是本地渲染的原创动画。界面来自实际运行的画布前端，示例项目使用预先导入的素材，没有演示模型生成过程。</p></details>
+      <details><summary>演示中的画面从哪里来？</summary><p>蓝橙系列使用已有的 AI 影像素材。页面展示 Shotpad 客户端的操作实录，滚动浏览不会发起生成任务或消耗积分。</p></details>
       <details><summary>可以使用哪些模型，如何计费？</summary><p>客户端按账号权限和当时上架的模型提供服务。生成任务按模型与规格消耗预付积分。Shotpad 提供六档一次性预付积分包，1 credit = $0.01，无自动续费，未用积分不过期；每次生成前，应用内都会明码标价。购买前请查看<a href="/pricing">价格页</a>。</p></details>
       <details><summary>积分扣费有疑问怎么办？</summary><p>生成任务先预扣积分，再按实际用量结算。任务退回的积分会记入账户余额。积分付款由 Waffo（Waffo.com Limited）作为记录商户（Merchant of Record）处理。若要核对扣费或申请购买退款，请通过「联系与投诉」提供订单号或任务时间；退款规则见<a href="/legal/refund">积分与退款政策</a>。请勿发送完整兑换码或支付凭据。</p></details>
       <details><summary>支持哪些支付方式？</summary><p>在客户端内购买积分包时，支付由 Waffo 处理，支持主流国际银行卡（Visa / Mastercard / AMEX / JCB）、Apple Pay、Google Pay、微信支付、支付宝；税费（如适用）由 Waffo 代收代缴。所有积分包均为一次性预付，无自动续费。</p></details>
     </div>
   </section>
-</main>
 <footer class="wrap">
   <div class="footer-row">
     <a href="#top" class="brand" aria-label="Shotpad 首页"><img class="brand-logo" src="/images/logo-horizontal.svg" alt="Shotpad"></a>
-    <a href="#top">回到顶部 <i data-icon="arrowup"></i></a>
+    <a href="#top">回到顶部 ↑</a>
   </div>
   <div class="legal">
     <div>© 2026 Shotpad · shotpad.cn 运营者</div>
@@ -183,9 +150,8 @@
     <a class="email" href="mailto:support@shotpad.cn">support@shotpad.cn</a>
   </div>
 </footer>
-<dialog id="viewer" aria-label="作品与界面"><button class="close" aria-label="关闭"><i data-icon="close"></i></button><div class="content"></div></dialog>
 <dialog id="contact" aria-labelledby="ct">
-  <button class="close" aria-label="关闭"><i data-icon="close"></i></button>
+  <button class="close" aria-label="关闭">×</button>
   <h2 id="ct">联系与投诉</h2>
   <p>Shotpad 由个人运营。使用问题、侵权投诉或隐私请求均可发至</p>
   <a class="email" href="mailto:support@shotpad.cn">support@shotpad.cn</a>
@@ -194,27 +160,27 @@
   <p class="copy-result" role="status"></p>
 </dialog>
 <dialog id="privacy" class="notice" aria-labelledby="privacy-title">
-  <button class="close" aria-label="关闭"><i data-icon="close"></i></button>
+  <button class="close" aria-label="关闭">×</button>
   <h2 id="privacy-title">网站隐私说明</h2>
   <p>本说明适用于 Shotpad 官网的浏览、样片播放及安装包下载。</p>
   <h3>浏览与下载</h3>
-  <p>官网源站位于新加坡，通过 Cloudflare 提供访问服务。访问时，网络服务商和源站会处理 IP 地址、请求路径及浏览器信息。服务器可能记录访问时间、响应状态等信息，用于提供文件、排查故障和保障访问安全。点击下载后，浏览器会连接 GitHub 获取文件，相关请求按下载服务商的隐私政策处理。</p>
+  <p>官网源站位于新加坡，通过 Cloudflare 提供访问服务。访问时，网络服务商和源站会处理 IP 地址、请求路径及浏览器信息。服务器可能记录访问时间、响应状态等信息，用于提供文件、排查故障和保障访问安全。点击下载后，浏览器会连接 api.shotpad.cn 获取安装包。</p>
   <h3>支付信息</h3>
   <p>购买积分时，支付由记录商户 Waffo（Waffo.com Limited）处理。本站不保存您的银行卡号、CVV 或支付密码。完整说明见<a href="/legal/privacy">隐私政策</a>。</p>
   <h3>页面交互</h3>
-  <p>浏览官网无需注册或登录。样片播放、版本切换和调色对比在浏览器内完成，无需上传素材。官网页面不投放第三方广告。</p>
+  <p>浏览官网无需注册或登录。样片播放、镜头切换和画布演示在浏览器内完成，无需上传素材。官网页面不投放第三方广告。</p>
   <h3>联系与隐私请求</h3>
   <p>Shotpad 由个人运营。如需查询、更正或删除与您有关的信息，请发邮件至 <a class="email" href="mailto:support@shotpad.cn">support@shotpad.cn</a>。请说明涉及的页面、时间和请求内容，方便核实处理。来信地址与正文用于处理和回复请求。</p>
   <h3>客户端服务</h3>
   <p>账号、创作素材和生成任务的处理方式请查阅<a href="/legal/privacy">《隐私政策》</a>与<a href="/legal/terms">《服务条款》</a>。官网主域名为 https://shotpad.cn，API 域名为 https://api.shotpad.cn。</p>
 </dialog>
 <dialog id="terms" class="notice" aria-labelledby="terms-title">
-  <button class="close" aria-label="关闭"><i data-icon="close"></i></button>
+  <button class="close" aria-label="关闭">×</button>
   <h2 id="terms-title">网站使用条款</h2>
   <h3>展示范围</h3>
   <p>本网站提供 Shotpad 桌面客户端的介绍、操作演示、下载链接与积分价格说明。积分购买与云端生成在 Shotpad 客户端内完成；客户端功能以实际发布版本和账号权限为准。</p>
   <h3>样片与素材</h3>
-  <p>页面中的录屏使用示例项目。原创样片由本地渲染制作，不能据此推断特定模型的生成效果。浏览本网站不代表获得将素材用于商业宣传或再分发的授权。</p>
+  <p>页面中的录屏使用示例项目。样片使用已有影像素材，不能据此推断特定模型的生成效果。浏览本网站不代表获得将素材用于商业宣传或再分发的授权。</p>
   <h3>下载安装</h3>
   <p>请按操作系统选择正式发布的安装包。《服务条款》与《隐私政策》适用于 Shotpad 的网站、客户端及其云端服务，可通过本页底部链接查看全文。反馈侵权或下载问题，请使用本页底部的「联系与投诉」。</p>
 </dialog>
