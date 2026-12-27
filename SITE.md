@@ -70,3 +70,6 @@
 
 - 没有 push、没有合 main、没有部署。
 - 没有改动基线 worktree（fix/…-site）或其分支。
+
+## 正式版下载同步
+首页与文档共用 assets/downloads.js。网关主机的 shotpad-downloads.path 监听 Electron 三份 latest*.yml，shotpad-downloads.timer 每 30 秒补查。由 /usr/local/lib/shotpad/sync_downloads.py（系统 Python 3 + PyYAML）核对文件名、大小和 SHA-512，按平台原子发布 current/downloads.json。安装包先上传，最后发布正式清单。回滚也以正式清单为准。排查用 journalctl -u shotpad-downloads.service。部署新站时保留线上 downloads.json，deploy 目录不可放到站点公开目录。

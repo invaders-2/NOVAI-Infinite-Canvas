@@ -1,26 +1,38 @@
 {
   "mac": {
-    "version": "2.0.39",
-    "size": 288463401,
-    "sha256": "22a34f0b59dd6631424ebf31aff0024df2be6803278c1c597a986dc2b202a1ab",
-    "mirror": false
+    "version": "2.0.41",
+    "filename": "Shotpad-2.0.41-arm64.dmg",
+    "size": 288545600,
+    "sha512": "CztlxG18Jqq3oDhQGgSOeqX2NBqOIV4OLUUHGgjSl7bbNV/zRKzErBpBnN1gLjdoO/iIwZivgT5hHfqbtC+wgA==",
+    "mtime": "1798203107291798839",
+    "mirror": false,
+    "sha256": "6396ebb32a112d2d34983864b03af322f77ce6e2c600cdaff2551487384480e0"
   },
   "win": {
-    "version": "2.0.39",
-    "size": 364242010,
-    "sha256": "0090ee41911fef8bd5073d23830cb1f59c009514886b1a8404b1a80cf4aa4e5e",
-    "mirror": false
+    "version": "2.0.41",
+    "filename": "Shotpad-Electron-Setup-2.0.41.exe",
+    "size": 364301926,
+    "sha512": "vlZfeX+P7hp2EkJNjsK8Qv/6/ubLIX/RVuVVwtzYuTZbZM2h6fWJm58GBDXpD/irfCqwiCE5Wz5bW4LPdtDCig==",
+    "mtime": "1798203175879961098",
+    "mirror": false,
+    "sha256": "bd84a47f616e3fe2dda74d2c6b3cf66e3c4466fb6e3836f3d3d01072a4d4abcc"
   },
   "linux": {
-    "version": "2.0.39",
-    "size": 327954012,
-    "sha256": "07599c43bf65fb35df9f02b9764d00a6cfc3b8300f754abbdd5aa0bd67c633a8",
-    "mirror": false
+    "version": "2.0.41",
+    "filename": "Shotpad-2.0.41.AppImage",
+    "size": 328007445,
+    "sha512": "3Gs2r/9ZNZ+iq/dKnZGC65MpHleYhnQdFJV6At+Eus0UEEgkrlu8pX1/yL9eg0XGe8KZ2WCVYKhmFFPVgzZLwQ==",
+    "mtime": "1798203205960032213",
+    "mirror": false,
+    "sha256": "54b35c274ea92badb1e84602b6b22dbc27487b8113344d37a19354f3625f5698"
   },
   "deb": {
-    "version": "2.0.39",
-    "size": 261318554,
-    "sha256": "99f464a5b4654a8427c6aa8f0fefd5106c843d65011c1dea985cc29aead010a9",
-    "mirror": false
+    "version": "2.0.41",
+    "filename": "novai-desktop_2.0.41_amd64.deb",
+    "size": 261339970,
+    "sha512": "kcm6LDfz4xSUw/lOEdRkA7Nc7+9WeshMzgClEcKfd1k5GkzCm3iZm0cM0cOYfelPtpcGRDzWo7kZJg8iaNBkCA==",
+    "mtime": "1798203240876114711",
+    "mirror": false,
+    "sha256": "0ca760c9926d4a0572360e3b73dcfbab7a8f08f0305d8fb103e2091042178fec"
   }
 }

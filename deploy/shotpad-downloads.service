@@ -1,0 +1,15 @@
+[Unit]
+Description=Sync verified Shotpad installers from Electron release manifests
+
+[Service]
+Type=oneshot
+User=caddy
+SupplementaryGroups=novai
+ExecStart=/usr/bin/python3 -I /usr/local/lib/shotpad/sync_downloads.py /var/lib/novai-gateway/data/updates /opt/shotpad-site/current/downloads.json
+ProtectSystem=strict
+ReadWritePaths=/opt/shotpad-site/current
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+Nice=10

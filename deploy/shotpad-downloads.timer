@@ -1,0 +1,10 @@
+[Unit]
+Description=Recheck installer uploads and site switches
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

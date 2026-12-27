@@ -11,13 +11,14 @@
 <link rel="icon" href="/images/logo.svg">
 <link rel="canonical" href="https://shotpad.cn/">
 <meta property="og:url" content="https://shotpad.cn/">
-<script defer src="assets/official.js"></script>
+<script defer src="assets/official.js?v=2"></script>
 <meta name="description" content="从一张参考图到一支影片，在 Shotpad 无限画布上连接图片与视频节点。">
 <link rel="stylesheet" href="assets/home.css">
 <script defer src="assets/home.js"></script>
 <script defer src="assets/detail.js"></script>
 <script defer src="assets/closing.js"></script>
 <script defer src="assets/journey.js"></script>
+<script defer src="assets/downloads.js?v=1"></script>
 </head>
 <body id="top">
 <header>
@@ -94,9 +95,9 @@
       <section class="download-panel" aria-label="下载 Shotpad" inert>
         <h2><img src="assets/wordmark.svg" alt="Shotpad" width="1135" height="200"></h2>
         <div class="btns">
-          <a class="btn btn-white" href="https://api.shotpad.cn/updates/Shotpad-2.0.39-arm64.dmg" data-platform="macos" data-installer="mac">macOS · Apple 芯片</a>
-          <a class="btn btn-subtle" href="https://api.shotpad.cn/updates/Shotpad-Electron-Setup-2.0.39.exe" data-platform="windows" data-installer="win">Windows · x64</a>
-          <a class="btn btn-subtle" href="https://api.shotpad.cn/updates/Shotpad-2.0.39.AppImage" data-platform="linux" data-installer="linux">Linux · AppImage</a>
+          <a class="btn btn-white" href="https://api.shotpad.cn/updates/Shotpad-2.0.41-arm64.dmg" data-platform="macos" data-installer="mac">macOS · Apple 芯片<span class="dl-ver">v2.0.41</span></a>
+          <a class="btn btn-subtle" href="https://api.shotpad.cn/updates/Shotpad-Electron-Setup-2.0.41.exe" data-platform="windows" data-installer="win">Windows · x64<span class="dl-ver">v2.0.41</span></a>
+          <a class="btn btn-subtle" href="https://api.shotpad.cn/updates/Shotpad-2.0.41.AppImage" data-platform="linux" data-installer="linux">Linux · AppImage<span class="dl-ver">v2.0.41</span></a>
         </div>
       </section>
     </div>
@@ -114,7 +115,7 @@
 
 <div class="cta-section" aria-label="下载与计费说明">
   <p>客户端免费下载，云端 AI 生成按积分计费。查看 <a href="/pricing">价格</a> 与 <a href="/legal/refund">积分与退款政策</a>。</p>
-  <p><a data-installer="deb" href="https://api.shotpad.cn/updates/shotpad-desktop_2.0.39_amd64.deb">Linux · DEB</a>　<a href="/docs">安装指南</a>　<a href="/docs#changelog">更新日志</a>　<a href="#faq">常见问题</a></p>
+  <p><a data-installer="deb" href="https://api.shotpad.cn/updates/novai-desktop_2.0.41_amd64.deb">Linux · DEB<span class="dl-ver">v2.0.41</span></a>　<a href="/docs">安装指南</a>　<a href="/docs#changelog">更新日志</a>　<a href="#faq">常见问题</a></p>
 </div>
   <section class="wrap section faq" id="faq">
     <div>
@@ -123,7 +124,7 @@
       <button class="glass" data-contact>联系与投诉</button>
     </div>
     <div>
-      <details><summary>如何获取新版本？</summary><p>官网每小时检查正式发布的安装包，按平台更新下载链接。已安装的客户端会在启动后检查更新，按应用提示完成安装。</p></details>
+      <details><summary>如何获取新版本？</summary><p>官网在正式版安装包校验通过后，自动更新各平台的下载链接。已安装的客户端会在启动后检查更新，按应用提示完成安装。</p></details>
       <details><summary>能直接在网页上创作吗？</summary><p>这里提供录屏和界面演示。新建画布、上传素材和生成作品需要使用桌面客户端。</p></details>
       <details><summary>演示中的画面从哪里来？</summary><p>蓝橙系列使用已有的 AI 影像素材。页面展示 Shotpad 客户端的操作实录，滚动浏览不会发起生成任务或消耗积分。</p></details>
       <details><summary>可以使用哪些模型，如何计费？</summary><p>客户端按账号权限和当时上架的模型提供服务。生成任务按模型与规格消耗预付积分。Shotpad 提供六档一次性预付积分包，1 credit = $0.01，无自动续费，未用积分不过期；每次生成前，应用内都会明码标价。购买前请查看<a href="/pricing">价格页</a>。</p></details>

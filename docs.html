@@ -282,6 +282,7 @@ footer.doc-foot a:hover{color:var(--text)}
   .btn-lg{height:36px;padding:0 15px;font-size:13.5px}
 }
 </style>
+<script defer src="/assets/downloads.js?v=1"></script>
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
@@ -336,7 +337,7 @@ footer.doc-foot a:hover{color:var(--text)}
       <span class="crumb">帮助文档<b>v2.0.39</b></span>
       <span class="spacer"></span>
       <button class="btn" id="theme-toggle" type="button" aria-label="切换到浅色模式">浅色</button>
-      <a class="btn btn-primary" href="/#download">下载 v2.0.39</a>
+      <a class="btn btn-primary" href="/#download">下载最新版</a>
     </div>
 
     <div class="doc">
@@ -348,7 +349,7 @@ footer.doc-foot a:hover{color:var(--text)}
         <p class="sub">跟着图文步骤做：下载安装 → 登录 → 生成图片 / 视频 / 音频 / 文本 → 用 AI 画布助手 → 素材库与应用市场。</p>
         <div class="meta-row">
           <span>官网 <a href="https://shotpad.cn/" target="_blank" rel="noopener">shotpad.cn</a></span>
-          <span>最新版 <a href="/#download">v2.0.39 下载</a></span>
+          <span>最新版 <a href="/#download">客户端下载</a></span>
           <span>客服 <a href="mailto:support@shotpad.cn">support@shotpad.cn</a></span>
         </div>
         <div class="hero-cta">
@@ -383,23 +384,23 @@ footer.doc-foot a:hover{color:var(--text)}
             <tbody>
               <tr>
                 <td>官网首页（推荐）</td>
-                <td>自动识别系统并匹配最新安装包</td>
+                <td>选择对应系统的最新安装包</td>
                 <td><a href="https://shotpad.cn/" target="_blank" rel="noopener">shotpad.cn</a></td>
               </tr>
               <tr>
                 <td>macOS（Apple 芯片）</td>
-                <td><code>Shotpad-2.0.39-arm64.dmg</code><br><em>M1–M4，macOS 12+</em></td>
-                <td><a href="https://api.shotpad.cn/updates/Shotpad-2.0.39-arm64.dmg">下载 dmg</a></td>
+                <td><code data-filename="mac">Shotpad-2.0.41-arm64.dmg</code><br><em>M1–M4，macOS 12+</em></td>
+                <td><a href="https://api.shotpad.cn/updates/Shotpad-2.0.41-arm64.dmg" data-installer="mac">下载 dmg</a></td>
               </tr>
               <tr>
                 <td>Windows（64 位）</td>
-                <td><code>Shotpad-Electron-Setup-2.0.39.exe</code><br><em>Win 10 / 11</em></td>
-                <td><a href="https://api.shotpad.cn/updates/Shotpad-Electron-Setup-2.0.39.exe">下载 exe</a></td>
+                <td><code data-filename="win">Shotpad-Electron-Setup-2.0.41.exe</code><br><em>Win 10 / 11</em></td>
+                <td><a href="https://api.shotpad.cn/updates/Shotpad-Electron-Setup-2.0.41.exe" data-installer="win">下载 exe</a></td>
               </tr>
               <tr>
                 <td>Linux（64 位）</td>
-                <td><code>Shotpad-2.0.39.AppImage</code> / <code>shotpad-desktop_2.0.39_amd64.deb</code></td>
-                <td><a href="https://api.shotpad.cn/updates/Shotpad-2.0.39.AppImage">下载 AppImage</a></td>
+                <td><code data-filename="linux">Shotpad-2.0.41.AppImage</code> / <code data-filename="deb">novai-desktop_2.0.41_amd64.deb</code></td>
+                <td><a href="https://api.shotpad.cn/updates/Shotpad-2.0.41.AppImage" data-installer="linux">下载 AppImage</a> / <a data-installer="deb" href="https://api.shotpad.cn/updates/novai-desktop_2.0.41_amd64.deb">下载 DEB</a></td>
               </tr>
             </tbody>
           </table>
@@ -410,13 +411,13 @@ footer.doc-foot a:hover{color:var(--text)}
         <h3><span class="h3-num">1.1</span>macOS</h3>
         <p>双击 dmg，把 Shotpad 拖进「应用程序」后双击打开。</p>
         <div class="hero-cta">
-          <a class="btn" href="https://api.shotpad.cn/updates/Shotpad-2.0.39-arm64.dmg">Shotpad-2.0.39-arm64.dmg&nbsp;&darr;</a>
+          <a class="btn" href="https://api.shotpad.cn/updates/Shotpad-2.0.41-arm64.dmg" data-installer="mac"><span data-filename="mac">Shotpad-2.0.41-arm64.dmg</span>&nbsp;&darr;</a>
         </div>
 
         <h3><span class="h3-num">1.2</span>Windows</h3>
         <p>双击 exe，按向导安装到默认用户目录或 D 盘自建目录，双击桌面图标启动。</p>
         <div class="hero-cta">
-          <a class="btn" href="https://api.shotpad.cn/updates/Shotpad-Electron-Setup-2.0.39.exe">Shotpad-Electron-Setup-2.0.39.exe&nbsp;&darr;</a>
+          <a class="btn" href="https://api.shotpad.cn/updates/Shotpad-Electron-Setup-2.0.41.exe" data-installer="win"><span data-filename="win">Shotpad-Electron-Setup-2.0.41.exe</span>&nbsp;&darr;</a>
         </div>
 
         
@@ -825,10 +826,10 @@ footer.doc-foot a:hover{color:var(--text)}
           <span class="sec-num">10</span>
           <h2>更新日志</h2>
         </div>
-        <p class="lead">当前版本 <strong>v2.0.39</strong>。下面收录 v2.0.39 至 v2.0.23 的完整更新记录，最新版安装包请前往 <a href="/#download">下载页</a>。</p>
+        <p class="lead">下面收录 v2.0.39 至 v2.0.23 的完整更新记录，最新版安装包请前往 <a href="/#download">下载页</a>。</p>
 
         <article class="release">
-          <div class="release-head"><h3>v2.0.39</h3><span class="new">最新</span><time datetime="2026-12-24">2026-12-24</time></div>
+          <div class="release-head"><h3>v2.0.39</h3><time datetime="2026-12-24">2026-12-24</time></div>
           <ul class="changes">
             <li><span class="tag tag-feature">新增</span><span>充值与收款全面切换 Waffo：支持微信支付、支付宝、Visa、Mastercard、Apple Pay 与 Google Pay 一次性美元积分包，更新服务条款与 24 小时违规举报说明。</span></li>
             <li><span class="tag tag-improve">优化</span><span>macOS 原生升级自动将旧版应用重命名为 Shotpad.app（带回滚保护）；菜单栏托盘图标收窄至标准 14pt，启动页与全站字标统一光学比例，登录页升级 V6 动态变形 Logo。</span></li>

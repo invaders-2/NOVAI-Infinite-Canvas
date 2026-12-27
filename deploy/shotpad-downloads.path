@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Shotpad stable release manifests
+
+[Path]
+PathChanged=/var/lib/novai-gateway/data/updates/latest.yml
+PathChanged=/var/lib/novai-gateway/data/updates/latest-linux.yml
+PathChanged=/var/lib/novai-gateway/data/updates/latest-mac.yml
+
+[Install]
+WantedBy=multi-user.target
