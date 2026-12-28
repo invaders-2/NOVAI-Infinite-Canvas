@@ -600,9 +600,17 @@ async function imageRequestBody(backendMod, name, patch) {
     const sd55Body = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: '3:4', size: '1K' });
     assert.strictEqual(sd55Body.size, '832x1120', 'Seedream 5.5 1K 3:4 的 768x1024 要放大到 832x1120');
     assert.strictEqual(sd55Body.size.split('x').reduce((a, b) => a * Number(b), 1) >= 921600, true, '总像素不得低于 921600');
-    assert.strictEqual(Object.prototype.hasOwnProperty.call(sd55Body, 'resolution'), false, '精确像素模式不发 resolution');
+    assert.strictEqual(sd55Body.resolution, '1K', 'exact_size 机型也把选中的档位发给后端（不能只靠 size 反推）');
     const sd55Valid = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: '1:1', size: '1K' });
     assert.strictEqual(sd55Valid.size, '1024x1024', '已经够 921600 的 1K 方图原样发送');
+
+    // 4K 3:4：前端按长边 4096 钳出来的是 2480x3312，不在 Seedream 5.5 的 4K 推荐像素表（2448x3264）里。
+    // 只发 size 不带 resolution，后端按像素距离会把它判成 2K → 弹「面板所选 4K · 最终 2K」。
+    const sd55FourK = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: '3:4', size: '4K' });
+    assert.strictEqual(sd55FourK.size, '2480x3312', '4K 3:4 的前端钳制像素');
+    assert.strictEqual(sd55FourK.resolution, '4K', 'exact_size 机型也要带用户选的 4K 档，后端才能按 4K 推荐像素换');
+    const sd55TwoK = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: '16:9', size: '2K' });
+    assert.strictEqual(sd55TwoK.resolution, '2K', '2K 16:9 的 2048x1152 也要带档位（按像素距离会被判成 1.5K）');
 
     // Seedream 5.5 原图比例：size=auto 时不能丢掉用户选的 2K 档，否则后端会拿 caps 的首档 1K 算。
     const sd55Auto = await imageRequestBody(backendMod, 'seedream-5-5', { ratio: 'auto', size: '2K' });

@@ -83,6 +83,26 @@ class ApimartImageCapsTableTests(unittest.TestCase):
         self.assertEqual(main.apimart_image_resolution_from_size_for_model("3840x2160", "seedream-5-5"), "4K")
         self.assertEqual(main.apimart_image_resolution_from_size_for_model("3264x2448", "seedream-5-5"), "4K")
 
+    def test_seedream_5_5_clamped_4k_sizes_use_explicit_tier_pixels(self):
+        # 前端 exact_size 像素是「长边 4096 再按 max_pixels 钳」算的：4K 的 3:4 → 2480x3312、
+        # 4:3 → 3312x2480 … 这些不在 Seedream 5.5 文档的 4K 推荐像素表里（3:4 是 2448x3264）。
+        # 只发 size 不带 resolution 时，后端按像素距离就近会判成 2K —— 线上
+        # 「面板所选 4K · 最终 2K」就是这么来的；带 resolution=4K 后按比例换成文档像素。
+        caps = main.APIMART_IMAGE_MODEL_CAPS["seedream-5-5"]
+        clamped = {
+            "4:3": ("3312x2480", "3264x2448"),
+            "3:4": ("2480x3312", "2448x3264"),
+            "3:2": ("3520x2336", "3504x2336"),
+            "2:3": ("2336x3520", "2336x3504"),
+            "21:9": ("4096x1755", "4368x1872"),
+        }
+        for ratio, (size, want) in clamped.items():
+            self.assertEqual(main.apimart_image_resolution_from_size_for_model(size, "seedream-5-5"), "2K", ratio)
+            self.assertEqual(main.apimart_exact_size_tier_value(caps, "4K", size), want, ratio)
+        # 1.5K / 2K 也有同样的像素距离误判（例如 2K 16:9 的 2048x1152 会判 1.5K）
+        self.assertEqual(main.apimart_image_resolution_from_size_for_model("2048x1152", "seedream-5-5"), "1.5K")
+        self.assertEqual(main.apimart_image_resolution_for_model("seedream-5-5", "2K"), "2K")
+
     def test_minimax_h3_image_caps_match_docs(self):
         # 文档：1K/2K/4K（不传默认 4K）、n 1–10、参考图 ≤16 张、输出 jpeg/png/webp、
         # quality/style/seed/mask_url 上游忽略；精确像素与 resolution 互斥所以不开 exact_size。

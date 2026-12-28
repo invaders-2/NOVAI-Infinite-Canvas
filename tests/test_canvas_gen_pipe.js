@@ -445,7 +445,7 @@ assert.strictEqual(optimize.pickOptimizerModel(TEXT_MODELS, { kind: 'image', mod
 const backendSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/novaiBackend.ts'), 'utf8');
 assert(/const size = tierMode \? imageSize\(imageParams, true\) : await requestImageSize\(req\.model, imageSize\(imageParams\)\)/.test(backendSrc),
     '图片请求组装：caps 声明分辨率档时只发比例串 + resolution（档位直发、像素由后端换算），没有档位能力的模型才走尺寸钳制');
-assert(/tierMode \? capsTier : undefined/.test(backendSrc), '档位走 resolution 字段下发：前端不再把档位反推成 WxH 发出去（c74a0398）');
+assert(backendSrc.includes('const resolution = capsTier || undefined;'), '档位走 resolution 字段下发：caps 声明的档位一律随请求交给后端（exact_size 机型也从档位换算，不再只靠 WxH 反推）');
 assert(/promptForModel\(req\.model, req\.resolvedPrompt\)/.test(backendSrc), '图片请求组装要经过 MJ 提示词清洗');
 assert(/clampImageSize\(size, \{ maxLongEdge/.test(backendSrc), '尺寸钳制读 /api/model-caps 的像素上限');
 const panelSrc = fs.readFileSync(path.join(ROOT, 'novai-canvas-ui/src/canvas/canvas-next/ui/GenPanel.tsx'), 'utf8');

@@ -1251,14 +1251,14 @@ export function createNovaiBackend(): CanvasBackend {
         const tier = imageResolutionTier(imageParams);
         const capsRow = capsItem as (ModelCapsItem & { exact_size?: unknown }) | undefined;
         const needsPixels = capsRow?.exact_size === true || capsItem?.exact_size_pair === true || Math.floor(Number(capsItem?.min_side)) > 0;
-        const autoRatio = /auto|自适应|source/i.test(String(imageParams.ratio || ""));
         const capsTier = capsImageTierValue(capsItem, tier);
         const tierMode = !needsPixels && !!capsTier;
         const size = tierMode ? imageSize(imageParams, true) : await requestImageSize(req.model, imageSize(imageParams));
         const n = await requestImageCount(req.model, imageParams.count);
-        // exact_size 机型的 size 要发 auto 才能让后端按参考图算；但 tier 不能跟着丢，
-        // 否则后端会拿 caps 的首档（1K）算，用户选的 2K 被静默吃掉（Seedream 5.5 实测）。
-        const resolution = tierMode || (needsPixels && autoRatio) ? (capsTier || undefined) : undefined;
+        // 档位一律随请求下发：exact_size 机型的 size 已经被前端按长边 + 像素上限钳过，
+        // 只靠 size 反推档位会判错（Seedream 5.5 3:4 4K 钳成 2480x3312，不在它的 4K 推荐像素表里
+        // → 后端误判 2K，弹「面板所选 4K · 最终 2K」）。带 resolution 后后端按比例换成文档 4K 像素。
+        const resolution = capsTier || undefined;
         return { outputs: await createImageTask(req, prompt, imageParams, refs.filter((ref) => ref.kind === "image"), signal, onEvent, size, n, capsItem, resolution) };
       }
       if (req.kind === "video") {

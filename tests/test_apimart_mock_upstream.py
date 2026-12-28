@@ -1341,6 +1341,28 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assertEqual(body.get("size"), "2448x3264")
         self.assertNotIn("resolution", body)
 
+    def test_seedream_5_5_clamped_4k_size_with_explicit_tier_uses_doc_pixels(self):
+        # 线上：前端 3:4 + 4K 按长边 4096 + max_pixels 钳成 2480x3312，没带 resolution。
+        # 2480x3312 不在 Seedream 5.5 的 4K 推荐像素表（2448x3264）里 → 后端按像素距离
+        # 误判 2K，size_notice 说「该模型最高支持 2K，已按 2K 生成（原请求 4K）」。
+        notice = {}
+
+        async def run(size, resolution):
+            await main._generate_ai_image_unlimited(
+                prompt="mock", size=size, quality="", model="seedream-5-5",
+                reference_images=[], provider_id=self.provider_id, background="auto", n=1,
+                resolution=resolution, size_notice_out=notice)
+
+        asyncio.run(run("2480x3312", None))
+        self.assertIn("最高支持 2K", notice.get("size_notice") or "")
+
+        notice = {}
+        asyncio.run(run("2480x3312", "4K"))
+        body = self.image_body("seedream-5-5")
+        self.assertEqual(body.get("size"), "2448x3264")
+        self.assertNotIn("resolution", body)
+        self.assertFalse(notice.get("size_notice"))
+
 
     def _video_run(self, model, **kw):
         payload = main.CanvasVideoRequest(prompt="mock video", provider_id=self.provider_id, model=model, **kw)
