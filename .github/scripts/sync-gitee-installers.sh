@@ -139,7 +139,7 @@ for asset in sorted(release.get("assets") or [], key=lambda item: item.get("name
     name = str(asset.get("name") or "")
     if not name:
         continue
-    if name.endswith((".exe", ".dmg")) and (name.startswith("NOVAI-Setup-") or name.startswith("NOVAI-Electron-Setup-")):
+    if name.endswith((".exe", ".dmg")) and (name.startswith("NOVAI-Setup-") or name.startswith("NOVAI-Electron-Setup-") or name.startswith("Shotpad-Setup-") or name.startswith("Shotpad-Electron-Setup-")):
         installers.append(asset)
     elif name.startswith("latest") and name.endswith(".yml"):
         small.append(asset)
