@@ -1,6 +1,20 @@
 {
   "versions": [
     {
+      "version": "2.0.42",
+      "date": "2026-12-28",
+      "changes": [
+        {
+          "type": "fix",
+          "text": "修复提示词里写「不换脸」等否定说法被误判为换脸、直接报「Shotpad 不提供换脸功能」的问题。"
+        },
+        {
+          "type": "fix",
+          "text": "修复生图失败时部分 400 错误被「raw_text is not defined」的脚本报错盖掉，现在正常显示上游的失败原因。"
+        }
+      ]
+    },
+    {
       "version": "2.0.41",
       "date": "2026-12-25",
       "changes": [

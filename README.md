@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片与视频，用节点串联工作流；画布助手一句话就能自己规划并动手。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.41" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.42" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://novai.site">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://novai.site/docs">帮助文档</a> · <a href="#最近更新">更新日志</a></p>
 
@@ -320,6 +320,11 @@ python3 tools/bump_version.py 2.0.08 --write  # 真正落盘：VERSION / desktop
 ---
 
 ## 最近更新
+
+### v2.0.42 · 2026-12-28
+
+- **「不换脸」不再被误判**：提示词里写「不换脸」「不换她的脸」等否定说法，不再被内容规则当成换脸请求直接拦截。
+- **生图失败原因不再被盖掉**：修复部分 400 错误只显示「raw_text is not defined」的问题，正常显示上游的失败原因。
 
 ### v2.0.41 · 2026-12-25
 
