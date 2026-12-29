@@ -68002,7 +68002,9 @@ def _agent_run_parse_round(text):
 # ---------------------------------------------------------------------------
 
 _AGENT_NATIVE_DENY = set()            # 本进程里试过、带 tools 会报错的 provider:model
-_AGENT_NATIVE_PROTOCOLS = ("openai", "volcengine")
+_AGENT_NATIVE_PROTOCOLS = ("openai", "volcengine", "apimart")
+# APIMart / 云网关走 OpenAI 兼容 /chat/completions，同样支持 function tools；不认识的模型
+# 第一次带 tools 被上游拒后由 _agent_run_decide 自动记住并回退 JSON 模式，不会卡住。
 _AGENT_NATIVE_NOTE = (
     "\n【本次可以直接调用工具函数】需要操作画布时直接调用工具（一次可以调用多个；每个工具都可以带 description："
     "给用户看的一句中文，说清对哪个节点做什么）；canvas_id 可以省略。plan 模式下调用工具就是给出方案，系统不会立即执行，"

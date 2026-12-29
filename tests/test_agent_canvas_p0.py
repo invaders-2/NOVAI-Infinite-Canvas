@@ -1039,6 +1039,8 @@ class NativeToolCallTests(unittest.TestCase):
     def test_switch_off_and_unknown_protocol(self):
         with patch.object(main, "effective_protocol", return_value="gemini"):
             self.assertFalse(main._agent_native_enabled(self.chat))
+        with patch.object(main, "effective_protocol", return_value="apimart"):
+            self.assertTrue(main._agent_native_enabled(self.chat), "云网关/APIMart 的聊天接口也支持原生工具调用")
         with patch.dict(os.environ, {"NOVAI_AGENT_NATIVE_TOOLS": "0"}), patch.object(main, "effective_protocol", return_value="openai"):
             self.assertFalse(main._agent_native_enabled(self.chat))
         self.assertFalse(main._agent_native_enabled({**self.chat, "provider_cfg": {}}))
