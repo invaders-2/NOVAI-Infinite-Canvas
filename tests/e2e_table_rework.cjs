@@ -135,6 +135,12 @@ const CSV_REPLACE = ['图片名称,场景,构图,光线,比例,绘图提示词',
       try {
         await seedTable(page, { gens: [] });
         await openFull(page);
+        // 单元格选区不再弹出「1 格 · AI 批量改」浮条（选区高亮 / 就近编辑保留）
+        await page.locator('[data-tabledoc] [data-cell-host="tb:0:0"]').click();
+        await page.waitForTimeout(250);
+        const noAiBar = await page.evaluate(() => ({ bar: !!document.querySelector('[data-tabledoc] [data-tai-toolbar]'), selected: document.querySelectorAll('[data-tabledoc] td.is-sel').length }));
+        check('单元格选区不再出现多余的 AI 批量改浮条', !noAiBar.bar && noAiBar.selected === 1, noAiBar);
+        await page.waitForTimeout(150);
         await openCsvModal(page);
         await page.screenshot({ path: path.join(SHOT_DIR, 'bug3-csv-modal-1440.png') });
         const z = await page.evaluate(() => {

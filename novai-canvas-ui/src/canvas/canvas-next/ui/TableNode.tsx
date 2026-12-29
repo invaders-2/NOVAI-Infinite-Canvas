@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { batchOf, CHANNEL_MODES, CHANNEL_MODE_LABEL, channelItemsForRow, clampSelection, csvFromTable, inputCellHeight, isMediaRef, mediaRefsIn, newRowIds, normalizeAiColumns, ROLE_META, ROLE_ORDER, rolesOf, rowHeight, rowIdsOf, tableChannels, tableFromCsv, tableInputWarnings, tableOf, TABLE_CELL_PREVIEW_W, TABLE_INPUT_COL_W, TABLE_INPUT_MAX_SHOWN, TABLE_INPUT_PREVIEW_W, TABLE_LIMITS, withBatch, withRole, withTable, guessRole, activeViewOf, viewsOf, withViews, visibleCols, viewRows, FILTER_OPS, TABLE_VIEW_LIMIT, colTypeOf, COL_TYPE_LABEL, type ChannelMode, type ColRole, type TableData, type TableSelection, type TableView, type TableViewDef, type FilterOp } from "../table";
-import { openAiColumnPanel, TABLE_AI_BUSY_TITLE, TableAiToolbar, installTableAiGlobals, useAiColumnRun, useTableBatchBusy } from "./TableAi";
+import { openAiColumnPanel, TABLE_AI_BUSY_TITLE, installTableAiGlobals, useAiColumnRun, useTableBatchBusy } from "./TableAi";
 import { tableLlmConfig } from "../tableLlm";
 import { storyboardPipeline } from "../tableFlow";
 import { reviewTable } from "../tableReview";
@@ -551,7 +551,6 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, focusR
             </table>
           </div>
           {previewJob ? null : <>
-            {cellSel ? <TableAiToolbar store={store} nodeId={node.id} table={t} sel={cellSel} rootRef={rootRef} gridRef={gridRef} busy={batchBusy} onClear={() => setCellSel(null)} /> : null}
             {warns.length ? <div className="trefwarn" data-warn="table-input">
               {warns.map((w) => <div className="tw" key={w}><Icon name="alert" size="xs" /><span>{w}</span></div>)}
             </div> : null}
