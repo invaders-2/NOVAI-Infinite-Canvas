@@ -67786,6 +67786,11 @@ def _agent_chat_timeout():
 
 
 _AGENT_CHAT_TOTAL_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_CHAT_TOTAL_TIMEOUT", "120"))
+# 网络抖动 / 连接被对端断开时，非流式决策调用在总预算内重试（0.5s、1.5s 退避 + 抖动）。
+# 只重试「连接层」错误（对端断开 / 读错误 / 连不上 / 连接超时），不重试 4xx/5xx、读超时与总超时。
+_AGENT_CHAT_TRANSIENT_RETRIES = 2
+_AGENT_CHAT_TRANSIENT_EXCEPTIONS = (httpx.RemoteProtocolError, httpx.ReadError,
+                                    httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 # 本次运行用户自己写的文字（初始指令 + 运行中插话）：网关按它审内容，所以只放用户原话。
@@ -67815,8 +67820,16 @@ def _agent_apply_user_text_metadata(chat, body):
     return body
 
 
-async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
-    """一次非流式 HTTP 请求（单独抽出来，外层用总时长兜底）。"""
+async def _agent_chat_http_once(chat, messages, think_fields, tools=None, idempotency_key=None):
+    """一次非流式 HTTP 请求（单独抽出来，外层用总时长兜底）。
+
+    idempotency_key 只在同一次逻辑调用的重试之间复用：云网关按它把重试映射回第一次的结果，
+    避免「第一次其实已经成功、只是回包连接被断开」时重复扣费。"""
+    headers = dict(chat.get("headers") or {})
+    provider_id = str((chat.get("provider_cfg") or {}).get("id")
+                      or chat.get("provider") or "").strip().lower()
+    if idempotency_key and provider_id == cloud_account.CLOUD_PROVIDER_ID:
+        headers["X-Novai-Idempotency-Key"] = str(idempotency_key)
     async with httpx.AsyncClient(
             http2=False, verify=_SSL_CONTEXT,
             **provider_httpx_proxy(chat.get("provider_cfg")),
@@ -67830,10 +67843,43 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None):
             body["stream"] = False
         _agent_apply_user_text_metadata(chat, body)
         response = await post_chat_with_think(client, f"{chat['base']}/chat/completions",
-                                              chat["headers"], body, think_fields,
+                                              headers, body, think_fields,
                                               provider=chat.get("provider_cfg"))
         response.raise_for_status()
         return response.json()
+
+
+async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None):
+    """非流式模型调用：连接被断开等连接层错误，在总时长预算内重试两次。
+
+    同一个 idempotency_key 贯穿几次尝试；云网关收到过一次完整结果后，重试直接拿回原结果，
+    不再新开一单。4xx/5xx、读超时、总超时都不重试。"""
+    deadline = time.monotonic() + float(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
+    idempotency_key = secrets.token_hex(16)
+    last_exc = None
+    for attempt in range(_AGENT_CHAT_TRANSIENT_RETRIES + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.05:
+            raise asyncio.TimeoutError()
+        try:
+            return await asyncio.wait_for(
+                _agent_chat_http_once(chat, messages, think_fields, tools=tools,
+                                      idempotency_key=idempotency_key),
+                timeout=remaining)
+        except _AGENT_CHAT_TRANSIENT_EXCEPTIONS as exc:
+            last_exc = exc
+            if attempt >= _AGENT_CHAT_TRANSIENT_RETRIES:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.8:
+                raise
+            delay = min(0.5 * (2 ** attempt) + random.uniform(0, 0.3),
+                        max(0.0, remaining - 0.4))
+            print(f"[Agent] 请求上游模型接口连接被断开（{type(exc).__name__}），"
+                  f"{delay:.1f}s 后重试（第 {attempt + 1}/{_AGENT_CHAT_TRANSIENT_RETRIES} 次）"
+                  f" model={_agent_chat_vision_key(chat)}", flush=True)
+            await asyncio.sleep(delay)
+    raise last_exc  # pragma: no cover
 
 
 async def _agent_run_chat(chat, messages):
@@ -67841,8 +67887,7 @@ async def _agent_run_chat(chat, messages):
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
     non_stream_started = time.monotonic()
     try:
-        raw = await asyncio.wait_for(_agent_chat_http_once(chat, messages, think_fields),
-                                     timeout=_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
+        raw = await _agent_chat_http_with_retry(chat, messages, think_fields)
     except asyncio.TimeoutError:
         _agent_decision_timeout_log("non_stream_total", _agent_chat_vision_key(chat),
                                     _AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
@@ -67983,9 +68028,7 @@ async def _agent_run_chat_raw(chat, messages, tools=None):
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
     non_stream_started = time.monotonic()
     try:
-        raw = await asyncio.wait_for(
-            _agent_chat_http_once(chat, messages, think_fields, tools=tools),
-            timeout=_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
+        raw = await _agent_chat_http_with_retry(chat, messages, think_fields, tools=tools)
     except asyncio.TimeoutError:
         _agent_decision_timeout_log("non_stream_total", _agent_chat_vision_key(chat),
                                     _AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
