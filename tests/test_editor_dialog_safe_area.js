@@ -52,27 +52,27 @@ assert(built.includes('.cn-root .ie-dialog.le,.cn-root .ie-dialog.ca,.cn-root .i
 assert(built.includes('padding:calc(var(--cn-chrome-top,16px) + 48px + env(safe-area-inset-top,0px)) 32px'), '构建产物 CSS 带顶部让位 padding');
 assert(!built.includes('.ie-dialog.split.full'), '构建产物 CSS 不再有 refine 整屏');
 
-/* ---------- 剪辑时间线弹窗：同一套壳、层级仍在 #pop / 重拍弹窗之下 ---------- */
+/* ---------- 剪辑时间线：全屏 / 半屏剪辑浮层（不再走 ie-dialog 弹窗壳） ---------- */
 const tleSrc = read(ui + '/TimelineEditor.tsx');
-assert(tleSrc.includes('className="ie-scrim tle-scrim"') && tleSrc.includes('className="ie-dialog tl"'), '时间线复用 ie-scrim + ie-dialog.tl 壳');
-assert(tleSrc.includes('aria-modal="true"') && tleSrc.includes('aria-label="剪辑时间线"'), '时间线弹窗是带 aria 的模态框');
-assert(tleSrc.includes('data-tl="fullmode" data-tip="关闭（Esc）"'), '弹窗顶栏最左是关闭按钮（data-tl=fullmode，title 关闭（Esc））');
-assert(tleSrc.includes('剪辑时间线</span>'), '弹窗顶栏有「剪辑时间线」标题');
-assert(tleSrc.includes('正在弹窗中剪辑'), '节点占位文案改为「正在弹窗中剪辑」');
-assert(!/\btle-full\b/.test(tleSrc), '旧的 .tle-full 全屏类不再被引用（占位 .tle-fullph 保留）');
-assert(!/\.tle-full(?![\w-])/.test(cnCss) && !/\.tle-full(?![\w-])/.test(built), '旧的 .tle-full 全屏样式已删（源码 + 构建产物；.tle-fullph 占位保留）');
-const zScrim = Number((cnCss.match(/\.cn-root \.ie-scrim\.tle-scrim\{z-index:(\d+)\}/) || [])[1]);
+assert(tleSrc.includes('className={dock ? "tle-full tle-dock" : "tle-full"}') && tleSrc.includes('aria-label={dock ? "半屏剪辑" : "全屏剪辑"}'), '时间线用 .tle-full 全屏 / 半屏浮层（不是 ie-dialog 弹窗）');
+assert(tleSrc.includes('正在全屏剪辑') && tleSrc.includes('正在半屏剪辑'), '节点占位提示区分全屏 / 半屏剪辑');
+assert(!tleSrc.includes('className="ie-dialog tl"'), '时间线不再复用旧的 ie-dialog.tl 弹窗壳');
+const zFull = Number((cnCss.match(/\.cn-root \.tle-full\{position:fixed;inset:0;z-index:(\d+)/) || [])[1]);
 const zPop = Number((cnCss.match(/\.cn-root #pop,.*?\{position:fixed;z-index:(\d+)/) || [])[1]);
 const zModal = Number((cnCss.match(/\.cn-root \.modal-bg\{position:fixed;inset:0;z-index:(\d+)/) || [])[1]);
-assert.strictEqual(zScrim, 50, 'tle-scrim z-index = 50（与旧全屏同层）');
-assert(zScrim < zPop && zPop < zModal, 'tle-scrim 低于 #pop 和重拍弹窗（modal-bg）');
-assert(cnCss.includes('.cn-root .ie-dialog.tl .tle-lanes{max-height:42cqh;overflow-y:auto;min-height:0}'), '轨道区 max-height 用 42cqh（容器高度）');
-assert(cnCss.includes('.cn-root .ie-dialog.tl .tle-mon{min-height:clamp(110px,26cqh,240px)}'), '弹窗预览最小高改成响应式 clamp(110px,26cqh,240px)，不再写死 240px');
-assert(cnCss.includes('.cn-root .ie-dialog.tl .tle-main,\n.cn-root .ie-dialog.tl .tle-stage{min-height:0;overflow:hidden}'), 'main / stage min-height:0 + overflow:hidden，防止小窗撑破重叠');
+assert.strictEqual(zFull, 50, 'tle-full z-index = 50');
+assert(zFull < zPop && zPop < zModal, 'tle-full 低于 #pop 和系统弹窗（modal-bg）');
+assert(cnCss.includes('.cn-root .tle-full .tle-lanes{max-height:42cqh;overflow-y:auto;min-height:0}'), '轨道区 max-height 用 42cqh（容器高度）');
+assert(cnCss.includes('.cn-root .tle-full .tle-mon{min-height:clamp(110px,26cqh,240px)}'), '全屏预览最小高用响应式 clamp(110px,26cqh,240px)');
+assert(cnCss.includes('.cn-root .tle-full .tle-main,\n.cn-root .tle-full .tle-stage{min-height:0;overflow:hidden}'), 'main / stage min-height:0 + overflow:hidden，防止小窗撑破重叠');
 assert(tleSrc.includes('import { closePop, modalOpen, openModal, openPop, popOpen } from "./overlay";'), 'TimelineEditor 从 overlay 引入 modalOpen');
 assert(tleSrc.includes('if (modalOpen() || tg?.closest?.("#modal, .modal-bg")) return;'), 'onWinKey：系统 modal 开着时（含 focus 在 modal 内）先让路，不抢 Esc / 空格 / Delete');
-assert(tleSrc.includes('|| modalOpen();'), 'onWinDown 把 modalOpen() 也计入 menuWasOpen，点 modal 外部不连带关时间线');
 assert(cnCss.includes('.cn-root .tle{container-type:size;'), '.tle 自带 container-type:size，42cqh 按它算');
+/* 全屏预览改应用内浮层：原生 Fullscreen 在 macOS 会切到独立全屏空间（切屏） */
+assert(!tleSrc.includes('requestFullscreen') && !tleSrc.includes('exitFullscreen'), '时间线不再调用原生 Fullscreen API');
+assert(tleSrc.includes('className="tle-fspreview"') && tleSrc.includes('setPreviewFull(true)'), '全屏预览走应用内 .tle-fspreview 浮层');
+assert(cnCss.includes('.cn-root .tle-fspreview{position:fixed;inset:0;z-index:200;'), '全屏预览浮层的全视口样式存在');
+assert(built.includes('.cn-root .tle-full{position:fixed;inset:0;z-index:50'), '构建产物含全屏剪辑浮层样式');
 
 /* ---------- 1680×963：算出来弹窗落在红绿灯 & 顶栏下面 ---------- */
 function layout(viewport, top) {
@@ -104,4 +104,4 @@ assert.deepStrictEqual(win125, { x: 128, y: 64, w: 1280, h: 772 }, '1536×864（
 assert(win125.y >= 16 + 40 + 8, '1536×864：dialog 顶边仍在 Windows 画布顶栏下方（64）');
 assert(win125.x >= 32 && win125.y + win125.h <= 864 - 28, '1536×864：左右 128 / 底 28 留白，不裁切');
 
-console.log('[PASS] 编辑器弹窗缩小 + 避开红绿灯：共用 1280×800 上限，顶部按 --cn-chrome-top 让位，refine 不再整屏，1680×963 实测几何不重叠；Windows 1280×720 / 1536×864 也全部通过');
+console.log('[PASS] 编辑器弹窗缩小 + 避开红绿灯：共用 1280×800 上限，顶部按 --cn-chrome-top 让位，refine 不再整屏，1680×963 实测几何不重叠；Windows 1280×720 / 1536×864 也全部通过；剪辑时间线走全屏浮层，全屏预览不调用原生 Fullscreen');

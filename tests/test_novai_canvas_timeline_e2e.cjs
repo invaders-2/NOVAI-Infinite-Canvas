@@ -153,6 +153,85 @@ async function shot(page, name) {
 
         check('初始时间线是空的', (await clipsOf()) === 0);
         await shot(page, '0-empty');
+        await page.evaluate(() => window.__cn.setUI({ theme: 'dark' }));
+        await page.locator('[data-tl=quick]').click();
+        await page.waitForSelector('.tle-float');
+        await sleep(600);
+        await shot(page, '0-float');
+        const prevRect = await page.locator('.tle-canvas-preview').boundingBox();
+        const trayRect = await page.locator('.tle-float').boundingBox();
+        check('轻剪条悬浮在预览下方', prevRect.y + prevRect.height <= trayRect.y && trayRect.width > prevRect.width && trayRect.height >= 150, { prevRect, trayRect });
+        await page.locator('[data-tl=quick-more]').click();
+        await page.waitForSelector('.tle-studio');
+        await page.evaluate(() => window.__cn.setUI({ theme: 'dark' }));
+        await sleep(400);
+        await shot(page, '0-studio-empty');
+        // 可选的真实后端回归，只连接隔离的本机服务。先验证未登录态，再从失败界面重试。
+        if (process.env.NOVAI_TL_TEST_PASSWORD) {
+            const port = Number(process.env.NOVAI_PORT);
+            if (!port || port === 3000) throw Error('需要独立的 NOVAI_PORT');
+            await page.route(new URL('/assets/**', started.url).href, async route => {
+                const url = new URL(route.request().url());
+                url.port = String(port);
+                await route.fulfill({ response: await page.request.get(url.href) });
+            });
+            await page.evaluate(async () => (await import('/static/novai-canvas/src/novaiBridge.ts')).installNovaiBridge());
+            await page.locator('.tle-lib-tabs').getByText('资产库').click();
+            const retry = page.getByRole('button', { name: '重试', exact: true });
+            await retry.waitFor({ timeout: 5000 });
+            check('未登录时资产库显示读取失败', (await page.locator('.tle-side').innerText()).includes('资产库读取失败'));
+            const login = await page.request.post(new URL('/api/auth/login', started.url).href, { data: {
+                username: 'timelineqa', password: process.env.NOVAI_TL_TEST_PASSWORD,
+            } });
+            if (!login.ok()) throw Error('隔离账号登录失败 ' + login.status());
+            const title = 'timeline-' + Date.now();
+            const result = await page.evaluate(async name => {
+                const cmd = window.novai.canvas.command;
+                const ensured = await cmd({ type: 'canvas/assetLibrary/ensure' });
+                if (!ensured.ok) return ensured;
+                const c = document.createElement('canvas');
+                const ctx = c.getContext('2d'); ctx.fillStyle = '#bbb'; ctx.fillRect(0, 0, c.width, c.height);
+                const made = await cmd({ type: 'canvas/assetLibrary/import', libraryId: ensured.library.id,
+                    name: name + '.png', title: name, kind: 'image', dataUrl: c.toDataURL() });
+                return { ok: made.ok, error: made.error, id: made.item?.id };
+            }, title);
+            if (!result.ok) throw Error('素材入库失败 ' + result.error);
+            await retry.click();
+            await page.getByLabel('搜索素材').fill(title);
+            const asset = page.locator('[data-tl-item]').first();
+            await asset.click({ timeout: 6000 });
+            await sleep(700);
+            check('后端素材入库、搜索、入轨并出画', await clipsOf() === 1 && await previewLit(page) > 40);
+            await page.locator('[data-tl=undo]').click();
+            check('一次撤销同时移除资产来源、连线和片段', await clipsOf() === 0 && await edgesTo() === 0 &&
+                await page.evaluate(() => window.__cn.state.doc.nodes.length === 5));
+            const removed = await page.evaluate(itemId => window.novai.canvas.command({ type: 'canvas/assetLibrary/delete', itemId }), result.id);
+            check('清理隔离测试素材', removed.ok);
+            await page.locator('.tle-lib-tabs').getByText('画布资源').click();
+        }
+        const neutralTool = () => page.locator('.tle-nav [aria-pressed=true]').evaluate((el) => {
+            const style = getComputedStyle(el);
+            return [style.backgroundColor, style.color].every((color) => {
+                const rgb = color.match(/\d+/g).slice(0, 3).map(Number);
+                return Math.max(...rgb) - Math.min(...rgb) <= 5;
+            });
+        });
+        check('深色工具栏选中态无蓝色', await neutralTool());
+        await page.locator('[data-panel=caption]').click();
+        await page.locator('.tle-side').getByText('添加字幕').click();
+        await page.locator('[data-tl=subtext]').fill('字幕测试');
+        check('字幕工具可新增并编辑文字', await page.evaluate((id) => window.__cn.node(id).clips.some(c => c.text === '字幕测试'), ids.tl));
+        await page.locator('[data-tl=undo]').click();
+        await page.locator('[data-tl=undo]').click();
+        await page.locator('[data-panel=media]').click();
+        await page.getByLabel('搜索素材').fill('静帧');
+        check('全屏画布资源按名称筛选', await page.locator('[data-tl-item]').count() === 1);
+        await page.locator('[data-tl-item]').first().click();
+        check('点击资源加入时间线', await clipsOf() === 1);
+        await page.locator('[data-tl=undo]').click();
+        await page.locator('[data-tl=fullmode]').click();
+        await page.evaluate(() => { window.__cn.setUI({ theme: 'light' }); window.__cn.setView({ x: 24, y: 16, k: 0.52 }); });
+        await sleep(250);
 
         // ① 用户报的那条路：视频节点连线 → 时间线
         await connectToTimeline(page, ids.vid, ids.tl);
@@ -225,6 +304,213 @@ async function shot(page, name) {
         const rangeShown = await page.evaluate(() => !!document.querySelector('.tle-io'));
         check('刻度尺上画出区间带', rangeShown);
         await shot(page, '4-in-out-loop');
+
+        const control = (name) => page.locator('[data-tl="' + name + '"]');
+        const timecode = () => control('timecode').textContent();
+        await control('loop').click();
+        check('关闭循环保留区间并取消高亮', await control('loop').getAttribute('aria-pressed') === 'false' && await control('io').count() === 1);
+        await control('timecode').click();
+        await page.locator('.tle-tc-input').fill('00:01:15');
+        await page.keyboard.press('Enter');
+        check('输入时间码定位到帧', await timecode() === '00:01:15', await timecode());
+        await control('zoom-in').click();
+        const zoom = await page.locator('[data-tl-zoom]').textContent();
+        await page.locator('.tle-track.k-video .tle-clip').first().click();
+        await control('fullmode').click();
+        await page.waitForSelector('.tle-full .tle');
+        await sleep(300);
+        check('全屏保留位置、缩放、选区和工具状态', await timecode() === '00:01:15' &&
+            await page.locator('[data-tl-zoom]').textContent() === zoom && await control('io').count() === 1 &&
+            await page.locator('.tle-clip.on').count() === 1 && await control('loop').getAttribute('aria-pressed') === 'false');
+        await shot(page, '5-full');
+        // 全屏预览必须走应用内浮层：调用原生 Fullscreen 在 macOS 上会切到独立全屏空间（切屏）
+        await page.evaluate(() => {
+            window.__tlNativeFsCalls = 0;
+            const orig = Element.prototype.requestFullscreen;
+            Element.prototype.requestFullscreen = function (...args) { window.__tlNativeFsCalls += 1; return orig ? orig.apply(this, args) : Promise.reject(new Error('no native fullscreen')); };
+        });
+        await control('full').click();
+        await page.waitForSelector('.tle-fspreview');
+        await sleep(150);
+        check('全屏预览走应用内浮层，不调用原生全屏', await page.evaluate(() => window.__tlNativeFsCalls === 0 && document.fullscreenElement === null && !!document.querySelector('.tle-fspreview .tle-screen')));
+        await shot(page, '5-full-preview');
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('.tle-fspreview', { state: 'detached' });
+        check('Esc 关闭全屏预览后仍留在全屏剪辑', await page.locator('.tle-full .tle').count() === 1);
+        await page.locator('[data-panel=color]').click();
+        await page.locator('.tle-preset').nth(1).click();
+        check('调色预设实时写入选中片段', await page.evaluate((id) => window.__cn.node(id).clips.some((c) => c.color?.b === 110), ids.tl));
+        check('浅色工具栏和调色预设显示当前选择', await neutralTool() && await page.locator('.tle-preset[aria-pressed=true]').innerText() === '清透');
+        await page.locator('[data-panel=color]').press('ArrowUp');
+        check('方向键切换工具并保持播放头位置', await page.locator('[data-panel=transition]').getAttribute('aria-pressed') === 'true' && await timecode() === '00:01:15');
+        await page.locator('.tle-preset').nth(1).click();
+        check('转场预设可用于画面片段', await page.evaluate((id) => window.__cn.node(id).clips.some((c) => c.trans === 'fade'), ids.tl));
+        await page.locator('[data-panel=caption]').click();
+        check('字幕工具提供添加入口', await page.locator('.tle-side').getByText('添加字幕').count() === 1);
+        await page.locator('[data-panel=sound]').click();
+        await page.locator('.tle-track.k-audio .tle-clip').first().click();
+        check('选中音频片段保留音频工具', await page.locator('[data-panel=sound]').getAttribute('aria-pressed') === 'true');
+        await control('lib-volume').fill('65');
+        await page.locator('[data-panel=inspect]').click();
+        check('音频音量和属性面板双向同步', await control('volume').inputValue() === '65');
+        await control('volume').fill('90');
+        await page.locator('[data-panel=sound]').click();
+        check('属性更改同步到音频', await control('lib-volume').inputValue() === '90');
+        await page.locator('.tle-track.k-video .tle-clip').first().click();
+        await page.locator('[data-panel=smart]').click();
+        check('智能剪辑面板有三个功能入口', await page.locator('.tle-feature').count() === 3);
+        await page.locator('[data-panel=media]').click();
+        await page.evaluate(() => window.__cn.setUI({ theme: 'dark' }));
+        await sleep(500);
+        await shot(page, '5-studio-dark');
+        check('桌面全屏时间轴工具栏无横向溢出', await page.locator('.tle-tbar').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        await page.evaluate(() => window.__cn.setUI({ theme: 'light' }));
+        await control('lock-video').click();
+        const clipData = () => page.evaluate((id) => JSON.stringify(window.__cn.node(id).clips), ids.tl);
+        const original = await clipData();
+        await page.locator('.tle').focus();
+        for (const key of ['q', 'e', 'c', 'd']) await page.keyboard.press(key);
+        check('锁定选中画面后快捷键不会改动任何轨道', original === await clipData());
+        await control('lock-video').click();
+        await control('cut-right').click();
+        const nextTime = await timecode();
+        await page.keyboard.press('ArrowUp');
+        check('前后剪辑点导航', nextTime !== '00:01:15' && await timecode() === '00:00:00', [nextTime, await timecode()]);
+        await control('fullmode').click();
+        await page.waitForSelector('.tle:not(.full)');
+        check('返回画布保留选中片段和区间', await page.locator('.tle-clip.on').count() === 1 && await control('io').count() === 1);
+
+        await control('end').click();
+        await sleep(600);
+        check('片尾保留最后一帧', (await previewLit(page)) > 40);
+        await control('dock').click();
+        await page.waitForSelector('.tle-dock');
+        await sleep(350);
+        const beforeDock = await clipsOf();
+        const pos = () => page.evaluate((id) => { const { x, y } = window.__cn.node(id); return [x, y]; }, ids.img);
+        const initialPos = await pos();
+        const sourceBox = await page.locator('[data-id="' + ids.img + '"] .nbody').first().boundingBox();
+        const laneBox = await control('lanes').boundingBox();
+        await page.mouse.move(sourceBox.x + sourceBox.width / 2, sourceBox.y + sourceBox.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(laneBox.x + 180, laneBox.y + 50, { steps: 12 });
+        await page.mouse.up();
+        await sleep(300);
+        check('半屏直接拖入画布图片，来源节点留在原位', await clipsOf() === beforeDock + 1 &&
+            JSON.stringify(await pos()) === JSON.stringify(initialPos), [beforeDock, await clipsOf(), initialPos, await pos()]);
+        check('半屏选择画布素材不弹出生成面板', await page.locator('#gp').count() === 0);
+        await shot(page, '6-dock');
+        await page.evaluate((id) => window.__cn.setUI({ sel: new Set([id]) }), ids.img);
+        await control('add-picked').click();
+        check('半屏可一键加入画布选中素材', await clipsOf() === beforeDock + 2);
+        const dockTime = await timecode();
+        await control('undock').click();
+        check('半屏展开到全屏不重置播放头', await timecode() === dockTime && await page.locator('.tle-dock').count() === 0);
+        await control('fullmode').click();
+        await page.evaluate((id) => window.__cn.updateNode(id, (n) => ({
+            ...n, clips: [...n.clips, { id: 'long-sub', type: 'subtitle', text: '片尾', mediaKind: 'video',
+                url: '', sourceNodeId: '', inPoint: 0, outPoint: 2, start: 3598, end: 3600, order: 0 }],
+        })), ids.tl);
+        await page.waitForSelector('[data-clip="long-sub"]');
+        check('一小时项目仅渲染可见范围附近的刻度', await page.locator('.tle-tick').count() < 30);
+        await control('zoom-fit').click();
+        await sleep(150);
+        const fits = await control('lanes').evaluate((el) => {
+            const last = el.querySelector('[data-clip="long-sub"]').getBoundingClientRect();
+            const view = el.getBoundingClientRect();
+            return last.right <= view.right && last.left > view.left + view.width * 0.8;
+        });
+        check('一小时项目一键适配后能看见片尾', fits);
+
+        await control('dock').click();
+        // 明确选中图片片段，再验证「定位源节点」后图片落在半屏面板上方
+        const imgClipId = await page.evaluate(({ id, imgId }) => ((window.__cn.node(id).clips || []).find((c) => c.sourceNodeId === imgId) || {}).id, { id: ids.tl, imgId: ids.img });
+        for (let i = 0; i < 14; i += 1) await control('zoom-in').click();
+        await sleep(150);
+        await page.locator('[data-clip="' + imgClipId + '"]').click();
+        await control('source').click();
+        await sleep(500);
+        const selected = await page.evaluate(() => Array.from(window.__cn.state.ui.sel));
+        const visibleSrc = await page.locator('[data-id="' + ids.img + '"] .nbody').first().boundingBox();
+        const panel = await page.locator('.tle-dock').boundingBox();
+        check('定位来源后图片完整显示在半屏面板上方', selected.includes(ids.img) && visibleSrc.y >= 0 &&
+            visibleSrc.y + visibleSrc.height <= panel.y, { selected, visibleSrc, panel });
+        await control('undock').click();
+        await page.waitForSelector('.tle-full .tle');
+        const setClips = (items) => page.evaluate(({ id, items }) => window.__cn.updateNode(id, (n) => ({
+            ...n, clips: items, data: { ...n.data, tlMarks: [{ t: 1.9 }] },
+        })), { id: ids.tl, items });
+        const openAI = async (kind) => {
+            await control('ai').click();
+            await page.locator('[data-ai="' + kind + '"]').click({ timeout: 4000 });
+        };
+        const audioClip = JSON.parse(await clipData()).find((c) => c.mediaKind === 'audio');
+        const videoClip = JSON.parse(await clipData()).find((c) => c.mediaKind === 'video' && !c.type);
+        const wav = Buffer.from(audioClip.url.split(',')[1], 'base64');
+        wav.fill(0, 44 + 8000, 44 + 24000);
+        const voice = { ...audioClip, sourceNodeId: '', url: 'data:audio/wav;base64,' + wav.toString('base64') };
+        await setClips([voice]);
+        await page.locator('.tle').focus();
+        await page.keyboard.press('Control+a');
+        await openAI('rough');
+        await page.locator('[data-smart-run]').click();
+        await page.locator('[data-smart-apply]:enabled').waitFor({ timeout: 6000 });
+        const beforeRough = await clipData();
+        await shot(page, '7-rough');
+        await page.locator('[data-smart-apply]').click();
+        check('粗剪检测真实 WAV 停顿并切出两段', (await clipsOf()) === 2);
+        await control('undo').click();
+        check('粗剪一次撤销恢复原素材', await clipData() === beforeRough);
+        await page.route('**/api/asr/subtitles', (route) => route.fulfill({ json: { ok: true, segments: [
+            { start: 0, end: 0.3, text: '大家好' }, { start: 0.3, end: 0.5, text: '嗯' }, { start: 1.5, end: 2, text: '大家好。' },
+        ] } }));
+        await openAI('speech');
+        await page.locator('[data-smart-run]').click();
+        await page.locator('[data-smart-apply]:enabled').waitFor({ timeout: 6000 });
+        const suggestions = await page.locator('.tle-smart-list').innerText();
+        check('口播按时间识别重复句、语气词和停顿', ['重复句', '语气词', '停顿'].every((s) => suggestions.includes(s)), suggestions);
+        await page.locator('.tle-smart-list .tle-tc').first().click();
+        await page.locator('.tle-smart-preview').waitFor({ timeout: 3000 });
+        check('可试听口播建议', await page.locator('.tle-smart-preview button').innerText() === '暂停');
+        await shot(page, '8-speech');
+        await page.locator('[data-smart-apply]').click();
+        const edited = JSON.parse(await clipData());
+        check('口播应用后只保留第一句字幕', edited.filter((c) => c.type === 'subtitle').length === 1 && edited.some((c) => c.text === '大家好'));
+        await setClips([videoClip]);
+        await page.locator('.tle-clip').first().click();
+        await openAI('retake');
+        const strip = page.locator('[data-rt=strip]');
+        await strip.waitFor({ timeout: 4000 });
+        const rect = await strip.boundingBox();
+        for (const frac of [0.1, 0.92]) await strip.click({ position: { x: rect.width * frac, y: 10 } });
+        const notes = page.locator('.tle-take-notes input');
+        await notes.nth(0).fill('换成清晨');
+        await notes.nth(1).fill('镜头向上');
+        const prompt = await page.evaluate((id) => {
+            const st = window.__cn;
+            const p = st.node(id).data.tlPending[0];
+            return st.node(p.nodeId).data.gen.prompt;
+        }, ids.tl);
+        check('两处重拍要求分别写入同一提示词', prompt.includes('换成清晨') && prompt.includes('镜头向上'), prompt);
+        await shot(page, '9-retake');
+        await page.locator('.tle-rt [aria-label=关闭]').first().click();
+        check('取消重拍不改剪辑', await clipsOf() === 1);
+
+        // 模拟异步出片，不提交真实生成任务。结果没有 dur，需读取文件元数据。
+        await page.evaluate(({ id, take, original }) => {
+            const st = window.__cn;
+            st.updateNode(id, (n) => ({ ...n, data: { ...n.data, tlPending: [{
+                clipId: original.id, nodeId: take, base: 0, seg: true, source: original.url,
+                ranges: [{ a: 0.5, b: 1 }, { a: 2, b: 3 }],
+            }] } }));
+        }, { id: ids.tl, take: ids.vid, original: videoClip });
+        await page.waitForFunction((id) => window.__cn.node(id).clips.length === 5, ids.tl, { timeout: 6000 });
+        const parts = JSON.parse(await clipData());
+        check('异步回填只替换选中的两个区间', parts.map((c) => c.sourceNodeId).join() ===
+            [ids.vid2, ids.vid, ids.vid2, ids.vid, ids.vid2].join(), parts.map((c) => c.sourceNodeId));
+        await control('undo').click();
+        await sleep(300);
+        check('撤销重拍后不会再次回填', await clipsOf() === 1);
 
         check('页面没有 JS 报错', errors.length === 0, errors.slice(0, 3));
 

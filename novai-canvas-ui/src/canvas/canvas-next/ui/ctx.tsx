@@ -51,9 +51,18 @@ export class Ctl {
     this.store.setView({ k, x: px - ((px - v.x) * k) / v.k, y: py - ((py - v.y) * k) / v.k });
   }
   fitTo(nodes: CanvasNode[], pad = 80, maxK = 1, anim = true) {
-    const bb = bounds(nodes); if (!bb) return; const r = this.rect();
-    const k = clamp(Math.min((r.width - pad * 2) / bb.w, (r.height - pad * 2) / bb.h), .15, maxK);
-    const target = { k, x: r.width / 2 - (bb.x + bb.w / 2) * k, y: r.height / 2 - (bb.y + bb.h / 2) * k };
+    const bb = bounds(nodes); if (!bb) return;
+    const r = this.rect(); let width = r.width, height = r.height;
+    // DOMRect 的 height 只读：半屏 / 轻剪时可用高度要减掉面板，不能用赋值改 rect（严格模式下会抛 TypeError，适配就不生效）
+    if ((this.store.state.ui.timelinePanel?.mode === "dock" || this.store.state.ui.timelinePanel?.mode === "quick")) {
+      const dock = this.vp?.closest(".cn-root")?.querySelector("[data-timeline-dock]");
+      if (dock) {
+        height = Math.max(1, dock.getBoundingClientRect().top - r.top);
+        pad = Math.min(pad, height * 0.16);
+      }
+    }
+    const k = clamp(Math.min((width - pad * 2) / bb.w, (height - pad * 2) / bb.h), .15, maxK);
+    const target = { k, x: width / 2 - (bb.x + bb.w / 2) * k, y: height / 2 - (bb.y + bb.h / 2) * k };
     if (!anim || matchMedia("(prefers-reduced-motion: reduce)").matches) { this.store.setView(target); return; }
     const from = { ...this.store.state.view }; const t0 = performance.now();
     const step = (t: number) => { const p = Math.min(1, (t - t0) / 300); const e = 1 - Math.pow(1 - p, 3); this.store.setView({ k: from.k + (target.k - from.k) * e, x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e }); if (p < 1) requestAnimationFrame(step); };

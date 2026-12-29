@@ -30444,11 +30444,11 @@ async def api_asr_transcribe(audio: UploadFile = File(...), lang: str = Form("zh
     return await transcribe_audio(raw, audio.filename or "", lang)
 
 @app.post("/api/asr/subtitles")
-async def api_asr_subtitles(audio: UploadFile = File(...), lang: str = Form("zh"), total: float = Form(0.0)):
+async def api_asr_subtitles(audio: UploadFile = File(...), lang: str = Form("zh"), total: float = Form(0.0), speech: bool = Form(False)):
     """剪辑时间线「自动字幕」：收整条时间线的混音，返回带时间的逐句字幕；业务失败 200 + ok=false。"""
     from server.integrations.asr import MAX_AUDIO_BYTES, transcribe_segments
     raw = await audio.read(MAX_AUDIO_BYTES + 1)
-    return await transcribe_segments(raw, audio.filename or "", lang, total)
+    return await transcribe_segments(raw, audio.filename or "", lang, total, speech=speech)
 
 # ── 存储用量与上限（设置页用）──
 

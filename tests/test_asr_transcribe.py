@@ -264,6 +264,20 @@ class TranscribeSuccessTests(_AsrTestCase):
         super().setUp()
         self.write_settings({"asr": {"provider": "test-provider", "model": "test-model"}})
 
+    def test_speech_segments_keep_fillers_and_clamp_duration(self):
+        self.write_settings({"asr": {"provider": "apimart", "model": "test-model"}})
+        with _mock_upstream(payload=_completion("[0-0.3] 嗯\n[0.3-1.5] 大家好")) as upstream:
+            with self.resolver(_fake_resolver(upstream.base_url)):
+                result = _run(asr.transcribe_segments(WAV_BYTES, "voice.wav", total=1, speech=True))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["segments"][1]["end"], 1)
+        self.assertEqual(result["segments"][0]["text"], "嗯")
+        self.assertIn("语气词", upstream.calls[0]["body"]["messages"][0]["content"][0]["text"])
+
+    def test_speech_rejects_other_providers(self):
+        result = _run(asr.transcribe_segments(WAV_BYTES, speech=True))
+        self.assertEqual(result["code"], "ASR_NOT_CONFIGURED")
+
     def test_request_payload_and_success_mapping(self):
         with _mock_upstream(payload=_completion("你好，夏日风格")) as upstream:
             resolver = _fake_resolver(upstream.base_url)

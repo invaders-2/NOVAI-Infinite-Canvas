@@ -6,7 +6,7 @@
  *   · 声音走 WebAudio：每段一个增益（音量 0–2 + 转场淡入淡出），预览接扬声器，导出接录制流
  *   · 时间以墙上时钟为准；元素落后/超前超过 0.25s 就校正
  */
-import { activeAt, colorFilter, duckGain, duckOf, fadeOf, lenOf, OVERLAP_TRANS, place, speedOf, srcTime, tfAt, totalOf, transOf, voiceSpans, volOf, type Clip, type MediaSize, type Placed, type Track, type TransKind } from "./timelineModel";
+import { activeAt, colorFilter, duckGain, duckOf, fadeOf, frameSec, lenOf, OVERLAP_TRANS, place, speedOf, srcTime, tfAt, totalOf, transOf, voiceSpans, volOf, type Clip, type MediaSize, type Placed, type Track, type TransKind } from "./timelineModel";
 
 /** 图片片段用 <img>，其余用 <video>/<audio>；isMedia 区分两类 */
 type Slot = { clip: Clip; url: string; el: HTMLMediaElement; img: HTMLImageElement | null; gain: GainNode | null; ready: Promise<boolean> };
@@ -38,6 +38,8 @@ export class TimelinePlayer {
   private o: PlayerOptions; private ctx2d: CanvasRenderingContext2D; private slots = new Map<string, Slot>();
   private clips: Clip[] = []; private ac: AudioContext | null = null; private out: AudioNode | null = null;
   private raf = 0; private wall = 0; t = 0; playing = false; private dead = false;
+  private playVersion = 0;
+  private duration = 0;
   private seekWant: number | null = null; private seeking = false;
 
   constructor(o: PlayerOptions) {
@@ -61,13 +63,15 @@ export class TimelinePlayer {
   /** 换一组片段：同 id 同地址的元素沿用，其余新建 / 释放 */
   async setClips(clips: Clip[]) {
     this.clips = clips.filter((c) => c.type === "subtitle" || c.url);
+    const current = this.clips;
+    this.duration = totalOf(current);
     const keep = new Set<string>();
     await Promise.all(this.clips.filter((c) => c.type !== "subtitle").map(async (c) => {
       keep.add(c.id);
       const old = this.slots.get(c.id);
       if (old && old.clip.url === c.url && old.clip.mediaKind === c.mediaKind) { old.clip = c; return; }
       if (old) this.drop(old);
-      const url = await this.o.resolve(c.url); if (this.dead) return;
+      const url = await this.o.resolve(c.url); if (this.dead || current !== this.clips) return;
       if (c.mediaKind === "image") {
         const img = new Image(); img.crossOrigin = "anonymous"; img.decoding = "async";
         const ready = new Promise<boolean>((res) => { img.onload = () => res(true); img.onerror = () => res(false); setTimeout(() => res(img.complete && img.naturalWidth > 0), 15000); });
@@ -81,6 +85,7 @@ export class TimelinePlayer {
       const slot: Slot = { clip: c, url, el, img: null, gain: null, ready: waitFor(el, "loadeddata", 15000) };
       this.slots.set(c.id, slot); this.wire(slot);
     }));
+    if (current !== this.clips) return;
     for (const [id, s] of this.slots) if (!keep.has(id)) this.drop(s);
   }
   private drop(s: Slot) { try { if (s.img) s.img.src = ""; else { s.el.pause(); s.el.removeAttribute("src"); s.el.load(); } } catch { /* ignore */ } this.slots.delete(s.clip.id); }
@@ -90,7 +95,7 @@ export class TimelinePlayer {
   setFit(fit: "contain" | "cover") { this.o.fit = fit; if (!this.playing) this.draw(this.t); }
   setRange(range: { start: number; end: number } | null, loop: boolean) { this.o.range = range; this.o.loop = loop; }
 
-  get total() { return totalOf(this.clips); }
+  get total() { return this.duration; }
   /** 已加载素材的真实时长（秒），按片段 id */
   durations(): Record<string, number> {
     const out: Record<string, number> = {};
@@ -115,29 +120,41 @@ export class TimelinePlayer {
   }
   private async drainSeek() {
     this.seeking = true;
-    while (this.seekWant != null) { const t = this.seekWant; this.seekWant = null; await this.seek(t); }
-    this.seeking = false;
+    try {
+      while (!this.dead && this.seekWant != null) {
+        const t = this.seekWant;
+        this.seekWant = null;
+        await this.seek(t);
+      }
+    } finally { this.seeking = false; }
   }
   /** 停在 t，画出这一帧 */
   async seek(t: number) {
-    this.t = Math.max(0, Math.min(this.total, t));
+    const target = this.t = Math.max(0, Math.min(this.total, t));
     if (this.playing) { this.wall = performance.now() - this.t * 1000; this.sync(true); return; }
-    const vis = [...activeAt(this.clips, "video", this.t), ...activeAt(this.clips, "overlay", this.t)];
+    const frame = this.frameTime(target);
+    const vis = [...activeAt(this.clips, "video", frame), ...activeAt(this.clips, "overlay", frame)];
     await Promise.all(vis.map(async (p) => {
       const s = this.slots.get(p.clip.id); if (!s) return;
-      await s.ready; if (s.img) return; const want = srcTime(p, this.t);
+      await s.ready;
+      if (s.img || this.dead || this.playing || target !== this.t || this.slots.get(p.clip.id) !== s) return;
+      const want = srcTime(p, frame);
       if (Math.abs(s.el.currentTime - want) > 0.01) { const sk = waitFor(s.el, "seeked", 3000); s.el.currentTime = want; await sk; }
     }));
-    this.draw(this.t); this.o.onTime?.(this.t);
+    if (this.dead || this.playing || target !== this.t || this.seekWant != null) return;
+    this.draw(target); this.o.onTime?.(target);
   }
 
   async play(from = this.t) {
-    if (this.playing) return;
+    if (this.playing || this.dead) return;
+    const version = ++this.playVersion;
+    this.seekWant = null;
     const rg = this.o.range;
     if (rg && (from < rg.start || from >= rg.end)) from = rg.start;
     else if (from >= this.total - 0.05) from = 0;
     this.ensureAudio(); try { await this.ac?.resume(); } catch { /* ignore */ }
     await Promise.all([...this.slots.values()].map((s) => s.ready));
+    if (version !== this.playVersion || this.dead) return;
     this.t = from; this.playing = true; this.wall = performance.now() - from * 1000;
     this.sync(true);
     const tick = () => {
@@ -157,6 +174,7 @@ export class TimelinePlayer {
   }
 
   pause() {
+    this.playVersion++;
     this.playing = false; cancelAnimationFrame(this.raf);
     for (const s of this.slots.values()) try { if (!s.img) s.el.pause(); } catch { /* ignore */ }
   }
@@ -195,8 +213,13 @@ export class TimelinePlayer {
     }
   }
 
+  // 片段区间右端是开区间。停在片尾时显示最后一帧，时间码仍表示项目总长。
+  private frameTime(t: number) {
+    return t === this.total ? Math.max(0, t - frameSec) : t;
+  }
+
   private draw(t: number) {
-    composeFrame(this.ctx2d, this.o.width, this.o.height, t, this.clips, (c) => { const s = this.slots.get(c.id); return (s?.img || s?.el) as CanvasImageSource | undefined; }, this.o.fit || "contain", this.o.subStyle);
+    composeFrame(this.ctx2d, this.o.width, this.o.height, this.frameTime(t), this.clips, (c) => { const s = this.slots.get(c.id); return (s?.img || s?.el) as CanvasImageSource | undefined; }, this.o.fit || "contain", this.o.subStyle);
   }
 
   destroy() {

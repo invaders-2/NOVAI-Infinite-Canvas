@@ -411,7 +411,7 @@ export function renderPlan(clips: Clip[]): { clips: RenderClip[]; durationMs: nu
 /** 刻度间隔：保证相邻刻度至少 60px */
 export function tickStep(pxPerSec: number): number {
   for (const s of [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300]) if (s * pxPerSec >= 60) return s;
-  return 600;
+  return 600 * Math.max(1, Math.ceil(60 / (600 * pxPerSec)));
 }
 export const fmt = (s: number) => { const v = Math.max(0, s); const m = Math.floor(v / 60); const sec = v - m * 60; return `${m}:${sec < 10 ? "0" : ""}${sec.toFixed(1)}`; };
 
@@ -421,7 +421,17 @@ export function fmtTC(s: number): string {
   const v = Math.max(0, Number.isFinite(s) ? s : 0);
   const total = Math.round(v * FPS);
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(Math.floor(total / (60 * FPS)) % 60)}:${p(Math.floor(total / FPS) % 60)}:${p(total % FPS)}`;
+  return `${p(Math.floor(total / (60 * FPS)))}:${p(Math.floor(total / FPS) % 60)}:${p(total % FPS)}`;
 }
+/** 定位输入支持秒数、分:秒、分:秒:帧。长项目的分钟数不回绕。 */
+export function parseTimecode(value: string): number | null {
+  const raw = value.trim().replace(/：/g, ":");
+  if (/^\d+(?:\.\d+)?$/.test(raw)) return Number.isFinite(+raw) ? +raw : null;
+  const match = /^(\d{1,6}):([0-5]?\d)(?::(\d{1,2}))?$/.exec(raw);
+  if (!match) return null;
+  const frames = Number(match[3] || 0);
+  return frames < FPS ? Number(match[1]) * 60 + Number(match[2]) + frames / FPS : null;
+}
+
 /** 逐帧步进（秒） */
 export const frameSec = 1 / FPS;

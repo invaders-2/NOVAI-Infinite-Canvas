@@ -309,7 +309,7 @@ def parse_subtitle_lines(text: str, total: float = 0.0):
     return out
 
 
-async def transcribe_segments(raw_bytes: bytes, filename: str = "", lang: str = "zh", total: float = 0.0) -> Dict[str, Any]:
+async def transcribe_segments(raw_bytes: bytes, filename: str = "", lang: str = "zh", total: float = 0.0, *, speech: bool = False) -> Dict[str, Any]:
     """整条时间线的混音 → 带时间的字幕段。本地命令只给纯文本，没法对时间，所以只走模型通道。"""
     if not raw_bytes:
         return _failure("ASR_AUDIO_INVALID", "时间线里没有声音，生成不了字幕。")
@@ -317,12 +317,20 @@ async def transcribe_segments(raw_bytes: bytes, filename: str = "", lang: str = 
         return _failure("ASR_AUDIO_INVALID", "时间线声音太长（超过 20MB，约 10 分钟）：请分段生成字幕。")
     suffix = _audio_suffix(filename) or ".wav"
     settings = resolve_asr_settings()
+    if speech and (settings["provider"] != "apimart" or not settings["model"]):
+        return _failure("ASR_NOT_CONFIGURED", "口播转写暂不可用，请联系管理员配置 APIMart 音频转写模型。已有字幕可直接分析。", settings)
     if not (settings["provider"] and settings["model"]):
         return _failure("ASR_NOT_CONFIGURED", _not_configured_message(), settings)
     prompt = _SUBTITLE_PROMPT if not str(lang or "").lower().startswith("en") else (
         "Transcribe the speech line by line as subtitles with start/end times in seconds from the start of the audio. "
         "One line per subtitle, format: [start-end] text, e.g. [0.0-2.4] Hello everyone. Keep one decimal. "
         "Do not translate. Output only 'none' if there is no speech.")
+    if speech:
+        prompt += (
+            "\n用于口播剪辑。请完整保留每次重复、口误、语气词和重新开始的句子，不要替说话人润色。"
+            "把能准确定位的嗯、呃等填充词单独列一行，每次重复的语句也分别列一行，标出实际起止时间。"
+            "不要把静音和相邻语句的声音算进这些区间。听不清边界时保持整句。"
+        )
     try:
         with tempfile.TemporaryDirectory(prefix="novai-sub-") as workdir:
             audio_path = os.path.join(workdir, "audio" + suffix)

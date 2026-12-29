@@ -9,7 +9,7 @@ import { ALL_FORMATS, CanvasSink, Input, UrlSource } from "mediabunny";
 import { fadeOf, lenOf, place, speedOf, volOf, type Clip } from "./timelineModel";
 
 /** 在 [a, b) 源时间里找镜头切换点（源秒数，升序）。step 是采样间隔，越小越准越慢 */
-export async function detectScenes(url: string, a: number, b: number, opts: { step?: number; threshold?: number; minGap?: number } = {}): Promise<number[]> {
+export async function detectScenes(url: string, a: number, b: number, opts: { step?: number; threshold?: number; minGap?: number; signal?: AbortSignal } = {}): Promise<number[]> {
   const step = opts.step ?? 1 / 8; const thr = opts.threshold ?? 0.42; const minGap = opts.minGap ?? 0.6;
   const input = new Input({ source: new UrlSource(url), formats: ALL_FORMATS });
   try {
@@ -19,6 +19,7 @@ export async function detectScenes(url: string, a: number, b: number, opts: { st
     const hists: Float32Array[] = []; const at: number[] = [];
     let i = 0;
     for await (const w of sink.canvasesAtTimestamps(times)) {
+      opts.signal?.throwIfAborted();
       const t = times[i++];
       if (!w) continue;
       const cv = w.canvas as HTMLCanvasElement | OffscreenCanvas;
@@ -101,9 +102,10 @@ function wav(samples: Float32Array, rate: number): Blob {
 
 export type SubSeg = { start: number; end: number; text: string };
 /** 后端转写成带时间的字幕段 */
-export async function transcribeSegments(audio: Blob, lang = "zh"): Promise<{ ok: boolean; segments: SubSeg[]; error?: string }> {
+export async function transcribeSegments(audio: Blob, lang = "zh", opts?: { duration: number; speech: boolean; signal: AbortSignal }): Promise<{ ok: boolean; segments: SubSeg[]; error?: string }> {
   const fd = new FormData(); fd.append("audio", new File([audio], "timeline.wav", { type: "audio/wav" })); fd.append("lang", lang);
-  const r = await fetch("/api/asr/subtitles", { method: "POST", body: fd });
+  if (opts) { fd.append("total", String(opts.duration)); fd.append("speech", String(opts.speech)); }
+  const r = await fetch("/api/asr/subtitles", { method: "POST", body: fd, signal: opts?.signal });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) return { ok: false, segments: [], error: String(d.detail || d.error || "HTTP " + r.status) };
   return { ok: !!d.ok, segments: Array.isArray(d.segments) ? d.segments : [], error: d.error || d.message };

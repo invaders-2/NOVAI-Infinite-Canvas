@@ -56,12 +56,12 @@ export function syncTimelineEdges(store: CanvasStore, tlId: string) {
 }
 
 /** 追加到时间线末尾；返回加了几段。顺带补齐来源连线，一次历史 */
-export function addToTimeline(store: CanvasStore, tlId: string, ids: string[]): number {
+export function addToTimeline(store: CanvasStore, tlId: string, ids: string[], opts: { snapshot?: boolean } = {}): number {
   const tl = store.node(tlId); if (!tl || tl.kind !== "timeline") return 0;
   const src = readingOrder(ids.map((id) => store.node(id)).filter(clipable));
   const add = src.map(clipFromNode);
   if (!add.length) { store.toast("只有生成好的视频 / 音频 / 图片能放进剪辑"); return 0; }
-  store.snapshot();
+  if (opts.snapshot !== false) store.snapshot();
   store.mutate((d) => {
     const linked = new Set(d.edges.filter((e) => e.to === tlId).map((e) => e.from));
     const fresh = src.filter((n) => !linked.has(n.id)).map((n) => ({ id: uid("e"), from: n.id, to: tlId }));

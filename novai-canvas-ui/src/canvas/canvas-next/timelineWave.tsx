@@ -67,7 +67,8 @@ export function WaveStrip({ peaks, from, to, width, height, color = "rgba(255,25
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const c = ref.current; if (!c) return;
-    const w = Math.max(1, Math.round(width)); const h = Math.max(1, Math.round(height));
+    // 超长片段限制位图尺寸，实际显示宽度仍随时间轴缩放。
+    const w = Math.max(1, Math.min(8192, Math.round(width))); const h = Math.max(1, Math.round(height));
     c.width = w; c.height = h;
     const g = c.getContext("2d"); if (!g) return;
     g.clearRect(0, 0, w, h);

@@ -632,8 +632,9 @@ export function Viewport() {
       if (!d.moved && Math.abs(dx) + Math.abs(dy) < 3 / st.view.k) return;
       if (!d.moved) { store.snapshot(); d.moved = true; store.setUI({ dragging: true }); window.dispatchEvent(new Event("cn:drag-start")); }
       document.documentElement.dataset.cnDragging = "1";
-      // 画布内拖动保持干净的拖影；只有指针进助手面板才出缩略图（同时冻结节点回原位）
-      const overPanel = overAgentPanel(e.clientX, e.clientY);
+      // 进入剪辑或助手面板时显示缩略图，源节点留在原位。
+      const overDock = !d.copy && (st.ui.timelinePanel?.mode === "dock" || st.ui.timelinePanel?.mode === "quick") && !!document.elementFromPoint(e.clientX, e.clientY)?.closest("[data-timeline-dock]");
+      const overPanel = overDock || overAgentPanel(e.clientX, e.clientY);
       if (overPanel !== !!d.frozen) {
         d.frozen = overPanel;
         if (overPanel) { if (d.pos) clearNodeDrag(st.doc, d.pos); setGuides([]); }
@@ -642,7 +643,7 @@ export function Viewport() {
         const picked = [...st.ui.sel].filter((id) => !!store.node(id));
         showNodeGhost(picked.length ? picked : d.orig.map((o) => o.id), e.clientX, e.clientY);
       } else clearNodeGhost();
-      markComposerDrop(overPanel ? document.getElementById("aiBox") : null);
+      markComposerDrop(overPanel && !overDock ? document.getElementById("aiBox") : null);
       if (d.frozen) return;
       // 对齐参考线：整批节点的外框去对其它节点的边 / 中线；对上的方向不再做网格吸附
       let gx = 0, gy = 0, lines: Guide[] = [];
@@ -736,6 +737,16 @@ export function Viewport() {
       clearAssetDrop();
       window.dispatchEvent(new CustomEvent("cn:nas-node-drop", { detail: { ids: d.orig.map((o) => o.id) } }));
       return;
+    }
+    // 半屏面板覆盖画布下方，先判定面板，避免误投到背后的分组或素材格。
+    if (d.kind === "node" && d.moved && !d.copy && (st.ui.timelinePanel?.mode === "dock" || st.ui.timelinePanel?.mode === "quick")) {
+      const dock = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-timeline-dock]");
+      if (dock?.dataset.timelineDock === st.ui.timelinePanel.id) {
+        if (d.pos) clearNodeDrag(st.doc, d.pos);
+        clearAssetDrop(); setGuides([]); store.setUI({ dragging: false }); dropRef.current = null; setDropStack(null); markCell(null);
+        if (e.type !== "pointercancel") addToTimeline(store, st.ui.timelinePanel.id, d.orig.map((o) => o.id), { snapshot: false });
+        return;
+      }
     }
     if (d.kind === "node" && d.moved && assetOverRef.current) {
       const id = d.orig[0].id; const folder = assetFolderRef.current; const folderId = assetFolderIdRef.current;

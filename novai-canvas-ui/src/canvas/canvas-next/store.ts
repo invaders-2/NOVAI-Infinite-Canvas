@@ -84,6 +84,7 @@ export type UIState = {
    * 松手后才跟单选那套一起进场；点空白（没有拖动）同样会先置 true、松手即复位。
    */
   marquee: boolean;
+  timelinePanel?: { id: string; mode: "dock" | "full" | "quick" } | null;
   theme: "dark" | "light";
   themePref: "dark" | "light" | "system";
   /** 左键拖动空白：select = 框选（TapNow 默认，中键 / 空格拖动平移）；pan = 平移（旧习惯，Shift 拖动框选） */

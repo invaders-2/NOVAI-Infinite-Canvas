@@ -100,8 +100,11 @@ export function SelectionUI() {
   const sel = useS((s) => s.ui.sel); const dragging = useS((s) => s.ui.dragging); const marquee = useS((s) => s.ui.marquee);
   const doc = useS((s) => s.doc);
   const editing = useEditorState();
+  // 半屏模式下选择节点是为了加入时间线，避免生成浮层遮住剩余画布。
+  const panel = useS((s) => s.ui.timelinePanel);
+  const pickingClips = (panel?.mode === "dock" || panel?.mode === "quick") && doc.nodes.some((n) => n.id === panel?.id);
   // 选中态（选中描边 / 工具条 / 生成面板 / 加号 / 多选条）同一时刻出现：拖节点、框选拖动期间都不出
-  const chromeOn = !dragging && !editing && !marquee;
+  const chromeOn = !dragging && !editing && !marquee && !pickingClips;
   const id = chromeOn && sel.size === 1 ? [...sel][0] : null;
   const node = id ? doc.nodes.find((n) => n.id === id) : undefined;
   const run = useS((s) => (id ? s.runtime[id] : undefined));

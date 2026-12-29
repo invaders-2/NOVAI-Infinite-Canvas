@@ -187,7 +187,7 @@ export function allLibrariesView(asset: Row): Row {
   return { ...asset, library: { ...library, categories } };
 }
 
-let globalExtrasCache: { at: number; asset: Row; prompt: Row } | null = null;
+let globalExtrasCache: { at: number; asset: Row | null; prompt: Row } | null = null;
 const globalPageCache = new Map<string, { at: number; data: Row }>();
 /**
  * 往资产库写东西之后调用：分页缓存直接作废；extras 缓存把新条目并进对应分类，
@@ -210,24 +210,26 @@ async function globalAssets(limit = 60, refresh = false): Promise<Row> {
   if (refresh) globalPageCache.clear();
   if (!globalExtrasCache || refresh) {
     const [asset, prompt] = await Promise.all([
-      request("/api/asset-library").catch(() => ({ library: { categories: [] } })),
+      request("/api/asset-library").catch(() => null),
       request("/api/prompt-libraries").catch(() => ({ library: { libraries: [] } })),
     ]);
-    globalExtrasCache = { at: Date.now(), asset: allLibrariesView(asset), prompt };
+    globalExtrasCache = { at: Date.now(), asset: asset?.library ? allLibrariesView(asset) : null, prompt };
   }
+  const extras = globalExtrasCache;
   const [canvasData, localData] = await Promise.all([
     request("/api/canvas-assets?limit=" + limit).catch(() => ({ categories: [], items: [] })),
     request("/api/local-assets?limit=" + limit).catch(() => ({ items: [] })),
   ]);
-  const merged = mergeAssetSources(canvasData, localData, globalExtrasCache.asset, globalExtrasCache.prompt);
+  const merged = mergeAssetSources(canvasData, localData, extras.asset || {}, extras.prompt);
   const parentOf = new Map<string, string>();
-  for (const cat of globalExtrasCache.asset?.library?.categories || []) {
+  for (const cat of extras.asset?.library?.categories || []) {
     const raw = String(cat.parent_id || "").trim();
     if (raw) parentOf.set("asset:" + String(cat.id), raw.startsWith("asset:") ? raw : "asset:" + raw);
   }
   if (parentOf.size) merged.categories = merged.categories.map((c) => parentOf.has(c.id) ? { ...c, parent_id: parentOf.get(c.id) } : c) as typeof merged.categories;
-  const hasMore = (canvasData.items || []).length >= limit;
-  const data = { ok: true, ...merged, hasMore };
+  const hasMore = limit < 1000 && [canvasData, localData].some((source) =>
+    source.total != null ? Number(source.total) > limit : (source.items || []).length >= limit);
+  const data = { ok: true, ...merged, hasMore, libraryUnavailable: !extras.asset };
   globalPageCache.set(key, { at: Date.now(), data });
   return data;
 }

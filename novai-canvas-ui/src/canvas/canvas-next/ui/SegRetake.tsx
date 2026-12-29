@@ -18,7 +18,7 @@ import { useCtl, useS, type Ctl } from "./ctx";
 import { Icon } from "./Icon";
 import { useAssetUrl } from "./useAsset";
 
-export type SegRange = { a: number; b: number };
+export type SegRange = { a: number; b: number; note?: string };
 /** 节点数据里的片段重拍状态：src = 来源视频节点，orig = 来源原提示词（留空重跑用），pre = 当前写进提示词的「把 … 中 …：」前缀 */
 export type SegRetakeData = { src: string; orig?: string; ranges?: SegRange[]; pre?: string };
 
@@ -147,14 +147,14 @@ export function SegPicker({ url, clip, ranges, onChange, locked, preview = true,
   }, [preview, src, dur]);
   const cells = useFilmstrip(url, 0, Math.max(0.1, dur), 1100);
   const MAX = 5, MIN = 0.5, DEF = 3;
-  const r2 = (v: number) => Math.round(v * 100) / 100;
+  const r2 = (v: number) => Math.round(v * 1000) / 1000;
   const sorted = [...ranges].sort((p, q) => p.a - q.a);
   const pct = (v: number) => (dur ? (v / dur) * 100 : 0) + "%";
   const toSec = (x: number) => { const r = bar.current!.getBoundingClientRect(); return Math.min(1, Math.max(0, (x - r.left) / r.width)) * dur; };
   const seek = (t: number) => { const v = vref.current; if (v && Number.isFinite(t)) { try { v.currentTime = t; } catch { /* 还没加载 */ } } setNow(t); onSeek?.(t); };
   /** 第 i 段左右能挪到哪（不压到别的段）；i 省略时按时间点 t 找它所在的空档 */
   const room = (t: number, skip = -1) => {
-    let lo = 0, hi = dur;
+    let lo = clip.inPoint, hi = clip.outPoint > lo ? Math.min(clip.outPoint, dur) : dur;
     sorted.forEach((r, j) => { if (j === skip) return; if (r.b <= t + 1e-6) lo = Math.max(lo, r.b); else if (r.a >= t - 1e-6) hi = Math.min(hi, r.a); });
     return { lo, hi };
   };
@@ -179,7 +179,7 @@ export function SegPicker({ url, clip, ranges, onChange, locked, preview = true,
       else if (mode === "b") b = Math.min(hi, Math.max(t, r0.a + MIN));
       else { const d = Math.max(lo - r0.a, Math.min(hi - r0.b, t - t0)); a = r0.a + d; b = r0.b + d; }
       seek(mode === "b" ? b : a);
-      onChange(sorted.map((r, j) => (j === i ? { a: r2(a), b: r2(b) } : r)));
+      onChange(sorted.map((r, j) => (j === i ? { ...r, a: r2(a), b: r2(b) } : r)));
     };
     const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); };
     addEventListener("pointermove", move); addEventListener("pointerup", up);

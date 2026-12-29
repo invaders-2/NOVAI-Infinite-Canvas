@@ -21,6 +21,11 @@ assert.strictEqual(M.fmtTC(0), '00:00:00');
 assert.strictEqual(M.fmtTC(1.5), '00:01:15');
 assert.strictEqual(M.fmtTC(61.2), '01:01:06');
 assert.strictEqual(M.fmtTC(-3), '00:00:00', '负数夹到 0');
+assert.strictEqual(M.fmtTC(3601), '60:01:00');
+assert.strictEqual(M.parseTimecode('60：01：15'), 3601.5);
+assert.strictEqual(M.parseTimecode('1:02'), 62);
+assert.strictEqual(M.parseTimecode(' 3.5 '), 3.5);
+for (const invalid of ['', '1:60:00', '00:02:30', '-1', '1.2.3']) assert.strictEqual(M.parseTimecode(invalid), null);
 assert.strictEqual(M.frameSec, 1 / 30);
 
 // 变速：时间线长度 = 使用区间 / 速度
@@ -129,4 +134,39 @@ assert.strictEqual(M.duckGain(spans, 3, 0.25), 0.25); assert.strictEqual(M.duckG
 assert.ok(Math.abs(M.duckGain(spans, 4.15, 0.25) - 0.625) < 1e-9, '离有声段 0.15 秒时压低到一半');
 assert.ok(M.needsCompositor([clip('bgm', { mediaKind: 'audio', duck: 0.25 })]));
 
-console.log('PASS  时间码 / 变速 / 整块挪位 / 修剪 / 切开 / 转场 / 渲染计划 / 画中画 / 关键帧 / 滚动滑移滑动 / 调色压低（' + 60 + ' 条断言）');
+console.log('PASS  时间码 / 变速 / 整块挪位 / 修剪 / 切开 / 转场 / 渲染计划 / 画中画 / 关键帧 / 滚动滑移滑动 / 调色压低');
+
+const smart = load('novai-canvas-ui/src/canvas/canvas-next/timelineSmart.ts');
+const lines = [
+    { start: 0, end: 1, text: '大家好。' },
+    { start: 1, end: 1.4, text: '嗯' },
+    { start: 1.5, end: 2.5, text: '大家好！' },
+    { start: 3, end: 4, text: '嗯，这里保留' },
+    { start: 10, end: 11, text: '嗯，这里保留' },
+];
+assert.deepStrictEqual(smart.speechHints(lines).map((h) => h.kind), ['语气词', '重复句']);
+const gaps = [{ a: 1, b: 2, kind: '停顿' }, { a: 1.5, b: 2.5, kind: '语气词' }];
+assert.deepStrictEqual(smart.mergedCuts(gaps), [{ a: 1, b: 2.5 }]);
+assert.strictEqual(smart.mappedTime(2, smart.mergedCuts(gaps)), 1);
+let serial = 0;
+const newId = () => 'new-' + (++serial);
+const master = clip('master', { inPoint: 1, outPoint: 11, speed: 2, kf: [{ t: 0, s: 1 }, { t: 5, s: 2 }] });
+const edited = smart.smartEdit([master, clip('sound', { mediaKind: 'audio', outPoint: 5 }),
+    clip('pip', { layer: 'overlay', start: 0.5, outPoint: 4 }),
+    clip('line', { type: 'subtitle', start: 0.5, end: 4 }),
+    clip('dropped', { type: 'subtitle', start: 1.1, end: 2 }),
+], [...gaps, { a: 4, b: 4, kind: '分镜', clipId: 'master' }], newId);
+assert.strictEqual(M.totalOf(edited), 3.5);
+assert.deepStrictEqual(M.place(edited, 'video').map((p) => [p.clip.inPoint, p.clip.outPoint]), [[1, 3], [6, 9], [9, 11]]);
+assert.strictEqual(M.place(edited, 'audio').at(-1).end, 3.5);
+assert.strictEqual(M.place(edited, 'overlay').at(-1).end, 3);
+assert.deepStrictEqual(M.place(edited, 'subtitle').map((p) => [p.start, p.end]), [[0.5, 2.5]]);
+const take = { nodeId: 'fresh', url: '/take.mp4', dur: 11 };
+const takeSpans = [{ a: 2, b: 4 }, { a: 7, b: 9 }];
+const replaced = smart.spliceTake([master], master.id, takeSpans, take, newId);
+assert.deepStrictEqual(replaced.map((c) => c.sourceNodeId), ['src', 'fresh', 'src', 'fresh', 'src']);
+assert.strictEqual(M.totalOf(replaced), 5);
+assert.strictEqual(replaced[1].kf[0].t, 0);
+assert.strictEqual(smart.spliceTake([master], master.id, takeSpans, { ...take, dur: 8 }, newId), null);
+assert.strictEqual(master.outPoint, 11);
+console.log('PASS  口播筛选 / 区间合并 / 音画同步 / 字幕对齐 / 分段回填 / 短结果保护');
