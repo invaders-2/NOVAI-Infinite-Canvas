@@ -33,7 +33,7 @@ const coffeeRows = [
   ['手持场景', '窗边手持', '四分之三侧面', '自然光', '4:5', '窗边手持咖啡杯，暖色自然光'],
   ['釉面细节', '釉面微距', '特写', '侧光', '1:1', '微距拍摄咖啡杯釉面细节'],
 ];
-const coffeeTable = (extra = {}) => ({ kind: 'table', version: 1, title: '咖啡杯系列', columns: COFFEE, rows: coffeeRows.map((r) => r.slice()), sourceId: 'txt', ...extra });
+const coffeeTable = (extra = {}) => ({ kind: 'table', version: 1, title: '咖啡杯系列', columns: COFFEE, rows: coffeeRows.map((r) => r.slice()), rowIds: ['row-r1', 'row-r2', 'row-r3'], sourceId: 'txt', ...extra });
 const modelSpec = { id: 'm-img', name: '测试图片模型', vendor: '', tags: [], kind: 'image', secs: 10, i2i: true, maxRefs: 14, batch: [1, 2, 4], ratios: ['1:1', '4:5'] };
 const plain = (title, columns, rows, extra = {}) => ({ kind: 'table', version: 1, title, columns, rows, ...extra });
 
@@ -131,7 +131,7 @@ function coffeeWorld(opts = {}) {
     doc.nodes.find((n) => n.id === 'tb').data.table.roles = ['label', 'skip', 'prompt', 'prompt', 'ratio', 'prompt'];
     doc.nodes.find((n) => n.id === 'tb').data.table.rows[1][1] = '/assets/out/fill-only.jpg';
     const gen = doc.nodes.find((n) => n.id === 'gimg');
-    const resultNode = (id, row, urls, extra = {}) => ({ id, kind: 'image', x: 900, y: row * 100, w: 240, h: 240, text: '', data: { batchOf: 'gimg', tableRow: row, rowText: extra.rowText ?? table.batchRows(doc, 'gimg')[row - 1].text, ...extra.data, gen: { title: '结果 ' + row, prompt: '', params: {}, hist: urls.map((u) => ({ url: u })), hi: 0, order: [] } } });
+    const resultNode = (id, row, urls, extra = {}) => { const rowNow = table.batchRows(doc, 'gimg')[row - 1]; return { id, kind: 'image', x: 900, y: row * 100, w: 240, h: 240, text: '', data: { batchOf: 'gimg', tableRow: row, tableId: 'tb', tableRowId: 'row-r' + row, rowSig: wf.rowRequestKey(doc, 'gimg', rowNow), rowText: extra.rowText ?? rowNow.text, ...extra.data, gen: { title: '结果 ' + row, prompt: '', params: {}, hist: urls.map((u) => ({ url: u })), hi: 0, order: [] } } }; };
     const n1 = resultNode('r1node', 1, ['/assets/out/black-1.jpg', '/assets/out/black-2.jpg']);
     const n2 = resultNode('r2node', 2, ['/assets/out/black-row2.jpg']);
     doc.nodes.push(n1, n2);
@@ -172,7 +172,8 @@ function coffeeWorld(opts = {}) {
     const t2 = JSON.parse(JSON.stringify(t));
     t2.roles = ['', '', '', '', '', ''];
     t2.types = ['', 'image', '', '', '', '']; // 显式图片字段才可作为参考封面来源
-    const rn = { id: 'res2', kind: 'image', x: 900, y: 100, w: 240, h: 240, text: '', data: { batchOf: 'gimg', tableRow: 2, rowText: table.batchRows(doc, 'gimg')[1].text, gen: { title: '结果 2', prompt: '', params: {}, hist: [{ url: '/assets/out/black.jpg' }], hi: 0, order: [] } } };
+    const rowNow2 = table.batchRows(doc, 'gimg')[1];
+    const rn = { id: 'res2', kind: 'image', x: 900, y: 100, w: 240, h: 240, text: '', data: { batchOf: 'gimg', tableRow: 2, tableId: 'tb', tableRowId: 'row-r2', rowSig: wf.rowRequestKey(doc, 'gimg', rowNow2), rowText: rowNow2.text, gen: { title: '结果 2', prompt: '', params: {}, hist: [{ url: '/assets/out/black.jpg' }], hi: 0, order: [] } } };
     doc.nodes.push(rn); doc.edges.push(edge('o2', 'gimg', 'res2'));
     gen.data.batch = { settings: { fill: null }, journal: { runId: 'runB', rows: [{ row: 2, status: 'completed', nodeId: 'res2' }] } };
     const sources = wf.resultSourcesOf(doc, 'tb');

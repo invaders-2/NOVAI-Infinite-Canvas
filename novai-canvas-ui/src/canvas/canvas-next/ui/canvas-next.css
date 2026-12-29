@@ -3740,6 +3740,8 @@ html.tle-scrubbing,html.tle-scrubbing *{cursor:ew-resize!important;user-select:n
 
 /* 全屏表格（z-index 80）打开时，弹层要盖在它上面 */
 body:has([data-tabledoc]) #pop{z-index:90}
+/* 只在全屏表格作用域内提高 modal 层（CSV 导入 / 审查 / 二次确认 / 智能列）；不影响其它页面，图片预览 .chview 仍为 100 */
+body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 
 /* 分镜解析：点阵保持原比例，底部渐隐到主题底色，文字和操作不压在高对比点阵上。 */
 .cn-root .tparse{position:relative;flex:1;min-height:0;overflow:hidden;border-radius:inherit;container:parse / inline-size}

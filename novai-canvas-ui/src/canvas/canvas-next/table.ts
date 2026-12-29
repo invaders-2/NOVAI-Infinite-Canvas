@@ -59,7 +59,25 @@ export type TableData = {
   activeView?: string;
   /** 字段类型（和 columns 等长）；"" 或缺省 = 按列名 / 列用途推断，见 colTypeOf */
   types?: string[];
+  /** 每行的稳定身份（与 rows 等长）：单元格修改 / 视图排序筛选 / 增删列保留；增删行、CSV 替换、重出表换新 */
+  rowIds?: string[];
 };
+/** 新行身份：只由本端生成，用于证明结果节点对应的仍是同一行记录（不靠标题或内容） */
+export function newRowIds(count: number): string[] {
+  return Array.from({ length: Math.max(0, Math.floor(count)) }, () => uid("row"));
+}
+/** 有效的行身份数组；缺失、长度不符或重复都视为不可用，不能拿行号冒充 */
+export function rowIdsOf(t: TableData | null | undefined): string[] | null {
+  if (!t || !Array.isArray(t.rowIds) || t.rowIds.length !== t.rows.length) return null;
+  const ids = t.rowIds.map((x) => String(x ?? ""));
+  if (ids.some((x) => !x) || new Set(ids).size !== ids.length) return null;
+  return ids;
+}
+/** 老文档 / 手工数据首次写入时补行身份；fresh=true 时整表换新身份（导入、重出表等） */
+export function ensureRowIds(t: TableData, fresh = false): TableData {
+  if (!fresh && rowIdsOf(t)) return t;
+  return { ...t, rowIds: newRowIds(t.rows.length) };
+}
 export type ColType = "text" | "single" | "multi" | "number" | "image";
 export const COL_TYPES: ColType[] = ["text", "single", "multi", "number"];
 export const COL_TYPE_LABEL: Record<ColType, string> = { text: "文本", single: "单选", multi: "多选", number: "数字", image: "图片" };
@@ -254,7 +272,7 @@ export function parseRatio(v: string): string | null {
 }
 
 export function emptyTable(): TableData {
-  return { kind: "table", version: 1, title: "多维表格", columns: ["字段 1", "字段 2", "字段 3"], rows: [["", "", ""], ["", "", ""], ["", "", ""]] };
+  return { kind: "table", version: 1, title: "多维表格", columns: ["字段 1", "字段 2", "字段 3"], rows: [["", "", ""], ["", "", ""], ["", "", ""]], rowIds: newRowIds(3) };
 }
 export function tableOf(node: CanvasNode): TableData {
   const raw = node.data && typeof node.data === "object" ? (node.data as { table?: unknown }).table : undefined;
@@ -265,7 +283,9 @@ export function tableOf(node: CanvasNode): TableData {
   return legacy || emptyTable();
 }
 export function withTable(node: CanvasNode, t: TableData): CanvasNode {
-  return { ...node, text: t.title, data: { ...(node.data && typeof node.data === "object" ? node.data : {}), table: t } };
+  // 没有有效 rowIds 的写入（旧格式 / 导入 / 重出表）一律换新身份，避免同尺寸换表沿用旧勾选与旧结果
+  const next = rowIdsOf(t) ? t : { ...t, rowIds: newRowIds(t.rows.length) };
+  return { ...node, text: next.title, data: { ...(node.data && typeof node.data === "object" ? node.data : {}), table: next } };
 }
 
 /** 系统写入过模式的通道 id（脏值丢弃）；用来区分「用户手点」和「出表自动写」 */
@@ -318,7 +338,9 @@ export function normalizeTable(raw: unknown, llm: boolean): TableData | null {
   const selection = clampSelection(r.selection, rows.length, columns.length);
   const aiModel = typeof r.aiModel === "string" ? r.aiModel.trim().slice(0, 200) : "";
   const aiSystem = typeof r.aiSystem === "string" ? r.aiSystem.slice(0, 8000) : "";
-  return { kind: "table", version: 1, title: typeof r.title === "string" && r.title ? r.title : "多维表格", columns, rows, ...(typeof r.sourceId === "string" ? { sourceId: r.sourceId } : {}), ...(r.inputMode === "shared" || r.inputMode === "sequence" || r.inputMode === "pair" ? { inputMode: r.inputMode } : {}), ...(Object.keys(channelModesOf(r.inputModes)).length ? { inputModes: channelModesOf(r.inputModes) } : {}), ...(!llm && Array.isArray(r.inputModesAuto) ? { inputModesAuto: autoModeIdsOf(r.inputModesAuto) } : {}), ...(Array.isArray(r.roles) && !llm && r.roles.some((x) => isRole(x)) ? { roles: columns.map((_, i) => (isRole(r.roles && (r.roles as unknown[])[i]) ? String((r.roles as unknown[])[i]) : "")) } : {}), ...(!llm && aiColumns.some(Boolean) ? { aiColumns } : {}), ...(!llm && aiModel ? { aiModel } : {}), ...(!llm && aiSystem ? { aiSystem } : {}), ...(!llm && selection ? { selection } : {}), ...(!llm && r.view === "card" ? { view: "card" as const } : {}), ...(!llm && normalizeViews(r.views).length ? { views: normalizeViews(r.views) } : {}), ...(!llm && typeof r.activeView === "string" && r.activeView ? { activeView: r.activeView.slice(0, 40) } : {}), ...(!llm && Array.isArray(r.types) && r.types.some(isColType) ? { types: columns.map((_, i) => (isColType((r.types as unknown[])[i]) ? String((r.types as unknown[])[i]) : "")) } : {}) };
+  const rowIdsRaw = !llm && Array.isArray(r.rowIds) && r.rowIds.length === rows.length ? r.rowIds.map((x) => String(x ?? "")) : null;
+  const rowIds = rowIdsRaw && rowIdsRaw.every(Boolean) && new Set(rowIdsRaw).size === rowIdsRaw.length ? rowIdsRaw : null;
+  return { kind: "table", version: 1, title: typeof r.title === "string" && r.title ? r.title : "多维表格", columns, rows, ...(rowIds ? { rowIds } : {}), ...(typeof r.sourceId === "string" ? { sourceId: r.sourceId } : {}), ...(r.inputMode === "shared" || r.inputMode === "sequence" || r.inputMode === "pair" ? { inputMode: r.inputMode } : {}), ...(Object.keys(channelModesOf(r.inputModes)).length ? { inputModes: channelModesOf(r.inputModes) } : {}), ...(!llm && Array.isArray(r.inputModesAuto) ? { inputModesAuto: autoModeIdsOf(r.inputModesAuto) } : {}), ...(Array.isArray(r.roles) && !llm && r.roles.some((x) => isRole(x)) ? { roles: columns.map((_, i) => (isRole(r.roles && (r.roles as unknown[])[i]) ? String((r.roles as unknown[])[i]) : "")) } : {}), ...(!llm && aiColumns.some(Boolean) ? { aiColumns } : {}), ...(!llm && aiModel ? { aiModel } : {}), ...(!llm && aiSystem ? { aiSystem } : {}), ...(!llm && selection ? { selection } : {}), ...(!llm && r.view === "card" ? { view: "card" as const } : {}), ...(!llm && normalizeViews(r.views).length ? { views: normalizeViews(r.views) } : {}), ...(!llm && typeof r.activeView === "string" && r.activeView ? { activeView: r.activeView.slice(0, 40) } : {}), ...(!llm && Array.isArray(r.types) && r.types.some(isColType) ? { types: columns.map((_, i) => (isColType((r.types as unknown[])[i]) ? String((r.types as unknown[])[i]) : "")) } : {}) };
 }
 function normalizeLegacy(raw: unknown): TableData | null {
   const any = raw as any;
@@ -698,13 +720,16 @@ export function batchInputWarnings(doc: CanvasDoc, genId: string): string[] {
 export function trimTableRows(t: TableData, need: number): TableData {
   if (need <= 0) return t;
   const target = Math.max(1, Math.floor(need));
-  return t.rows.length > target ? { ...t, rows: t.rows.slice(0, target) } : t;
+  if (t.rows.length <= target) return t;
+  const ids = rowIdsOf(t);
+  return { ...t, rows: t.rows.slice(0, target), ...(ids ? { rowIds: ids.slice(0, target) } : {}) };
 }
 /** 行数不够时补空行（不改已有行内容） */
 export function padTableRows(t: TableData, need: number): TableData {
   if (t.rows.length >= need) return t;
   const add = Array.from({ length: need - t.rows.length }, () => t.columns.map(() => ""));
-  return { ...t, rows: [...t.rows, ...add] };
+  const ids = rowIdsOf(t);
+  return { ...t, rows: [...t.rows, ...add], ...(ids ? { rowIds: [...ids, ...newRowIds(add.length)] } : {}) };
 }
 /** 行数不足的一次修复请求：把现有表发给模型，让它补到 need 行 */
 export function growRowsPrompt(t: TableData, need: number): string {
@@ -715,6 +740,8 @@ export function growRowsPrompt(t: TableData, need: number): string {
 /* ---------- 下游：生成节点读表 ---------- */
 export type BatchRow = {
   row: number;
+  /** 通用表格这一行的稳定身份（单表时由 rowIds 给出）：结果节点用它证明仍对应当前记录 */
+  rowId?: string;
   /** 只含「提示词」用途的列（图片列里写的文字也算） */
   text: string;
   /** 输入列素材 + 图片列里的图 */
@@ -735,9 +762,10 @@ export function batchRows(doc: CanvasDoc, genId: string, skip?: FillTarget | nul
   const tables = inputsOf(doc, genId).filter((x) => x.node.kind === "table").map((x) => x.node);
   if (!tables.length) return [];
   const n = Math.max(...tables.map((t) => tableOf(t).rows.length));
+  const primaryIds = tables.length === 1 ? rowIdsOf(tableOf(tables[0])) : null;
   const out: BatchRow[] = [];
   for (let r = 0; r < n; r++) {
-    const media: TableMedia[] = []; const lines: string[] = []; const row: BatchRow = { row: r + 1, text: "", media, tableId: tables[0].id };
+    const media: TableMedia[] = []; const lines: string[] = []; const row: BatchRow = { row: r + 1, ...(primaryIds?.[r] ? { rowId: primaryIds[r] } : {}), text: "", media, tableId: tables[0].id };
     // 旧版 Df 去重：同一 nodeId / url 只发一次；数据列里手动放的图带角色（首帧 / 尾帧 / 参考图），以它为准
     const pushMedia = (x: TableMedia) => {
       const url = x.url || x.src;
@@ -911,6 +939,9 @@ export const rowHasFirst = (r: BatchRow) => r.media.some((x) => x.kind === "imag
 
 export type BatchSettings = {
   concurrency: number; startRow: number; manual: boolean; selected: number[]; failure: "stop" | "continue";
+  /** 从通用表格勾选写入时的原行身份；结构变化后对不上就必须重新核对，不能静默按新行号跑 */
+  selectedRowIds?: string[];
+  selectedTableId?: string;
   /** 图片批量：结果填回表格的哪一列。undefined = 自动（第一次运行时定下来并记住），null = 不回填 */
   fill?: FillTarget | null;
   /** 视频批量：镜头串联（上一行视频的最后一帧作为下一行的首帧；按顺序逐行生成） */
@@ -1068,6 +1099,7 @@ export function tableFromCsv(text: string, prev?: TableData | null): CsvImport |
       title: prev?.title || "多维表格",
       columns,
       rows: kept.map((r) => columns.map((_, i) => cell(r[i] ?? ""))),
+      rowIds: newRowIds(kept.length),
       ...(prev?.sourceId ? { sourceId: prev.sourceId } : {}),
       // 旧文档只有 inputMode（只映射第一通道），留着免得导入后通道模式跳回默认
       ...(prev?.inputMode ? { inputMode: prev.inputMode } : {}),

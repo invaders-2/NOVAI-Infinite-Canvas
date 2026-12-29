@@ -1363,14 +1363,20 @@ function BatchPanel({ node }: { node: CanvasNode }) {
       <span className="gp-plan-row" data-plan-tasks>任务 {plan.taskCount} 行{plan.skippedEmpty ? `（已剔除 ${plan.skippedEmpty} 个空行）` : ""}</span>
       <span className="gp-plan-row" data-plan-candidates>每行 {plan.kind === "image" ? (!plan.candidatesKnown ? "张数待定" : plan.candidatesUniform ? `${plan.perRowCandidates} 张` : "按行不同") : "1 条"}</span>
       {plan.kind === "image" ? <span className="gp-plan-row" data-plan-total>{plan.plannedImages != null ? `计划 ${plan.plannedImages} 张` : "计划张数待定（模型能力未知）"}</span> : null}
-      <span className="gp-plan-row" data-run-scope>本次执行 {plan.runCount} 行{plan.runRows.length ? `（原行号 ${plan.runRows.join("、")}）` : ""}</span>
+      <span className="gp-plan-row" data-run-scope data-plan-configured>配置范围 {plan.runCount} 行{plan.runRows.length ? `（原行号 ${plan.runRows.join("、")}）` : ""}</span>
+      <span className="gp-plan-row" data-plan-visible>当前可见 {plan.visibleTaskCount} 行{plan.visibleEmpty ? "（筛选零命中）" : ""}</span>
+      <span className="gp-plan-row" data-plan-pending>待续跑 {plan.pendingResumeRows.length} 行{plan.pendingResumeRows.length ? `（原行号 ${plan.pendingResumeRows.join("、")}）` : ""}</span>
+      {plan.pendingReconcileRows.length ? <span className="gp-plan-row" data-plan-reconcile>待对账 {plan.pendingReconcileRows.length} 行（原行号 {plan.pendingReconcileRows.join("、")}；先对账，不承诺新发请求或扣费）</span> : null}
+      <span className="gp-plan-row" data-plan-completed>已完成 {plan.completedRows.length} 行</span>
+      {plan.unfinishedOutsideRows.length ? <span className="gp-plan-row" data-plan-outside>上次未完成 {plan.unfinishedOutsideRows.length} 行（原行号 {plan.unfinishedOutsideRows.join("、")}）不在当前配置范围</span> : null}
+      {plan.willConfirmFullRerun ? <span className="gp-plan-row" data-plan-confirm>上次已完成；再次生成前会确认，确认后会重新消耗对应积分</span> : null}
       {journal ? <span className="gp-plan-row" data-journal-count>上次记录完成 {journal.rows.filter((r) => r.status === "completed").length}/{journal.rows.length} 行</span> : null}
     </div> : null}
     {inputWarns.map((w) => <div className="gp-warn" data-warn="table-input" key={w}><Icon name="alert" size="s" /><span>{w}</span></div>)}
     {refWarns.map((w) => <div className="gp-warn" data-warn="ref-limit" key={w}><Icon name="alert" size="s" /><span>{w}</span></div>)}
     <div className="blist">
       {rows.map((r) => { const j = stOf(r.row); const sel = s.manual ? s.selected.includes(r.row) : first.includes(r.row); return (
-        <button key={r.row} data-original-row={r.row} data-run-row={todo.has(r.row) ? "1" : "0"} title={r.text ? r.text.slice(0, 600) : "这一行没有提示内容"} className={"brow" + (sel ? " sel" : "") + (todo.has(r.row) ? "" : " skip") + (s.manual ? "" : " dim")} onClick={() => { if (!s.manual) return; setS({ selected: s.selected.includes(r.row) ? s.selected.filter((x) => x !== r.row) : [...s.selected, r.row].sort((a, b) => a - b) }); }}>
+        <button key={r.row} data-original-row={r.row} data-run-row={todo.has(r.row) ? "1" : "0"} title={r.text ? r.text.slice(0, 600) : "这一行没有提示内容"} className={"brow" + (sel ? " sel" : "") + (todo.has(r.row) ? "" : " skip") + (s.manual ? "" : " dim")} onClick={() => { if (!s.manual) return; const selected = s.selected.includes(r.row) ? s.selected.filter((x) => x !== r.row) : [...s.selected, r.row].sort((a, b) => a - b); setS({ selected, selectedRowIds: undefined, selectedTableId: undefined }); }}>
           <span className="n tnum">{r.row}</span>
           <span className="md">{r.media.slice(0, 3).map((md) => <RowThumb key={md.nodeId} src={md.src} kind={md.kind} />)}</span>
           <p>{(() => { const pl = planRow(node.kind as GenKind, g.params, m, r, reservedRefs); const pp = pl.params as { mode?: string; dur?: number; ratio?: string }; const tags = [r.label, node.kind === "video" && pp.mode !== (g.params as { mode?: string }).mode ? pp.mode : null, r.dur != null && node.kind === "video" ? pp.dur + "s" : null, r.ratio ? pp.ratio : null].filter(Boolean); return <>{tags.length ? <b className="btag">{tags.join(" · ")}</b> : null}{tags.length && r.text ? " · " : null}{r.text || (r.media.length ? "仅媒体输入" : "")}{pl.warnings.length ? <i className="bwarn" title={pl.warnings.join("\n")}> · {pl.warnings[0]}</i> : j?.warn ? <i className="bwarn" title={j.warn}> · {j.warn}</i> : null}</>; })()}</p>

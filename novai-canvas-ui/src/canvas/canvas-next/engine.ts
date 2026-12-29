@@ -23,7 +23,8 @@ import type { CanvasStore } from "./store";
 import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, splitPlaceholderOf, takeLayerWriteback } from "./layerGroup";
 import { restoredNodeFromSnapshot, stopGate } from "./restore";
 import { fixedSeedOf, randomSeedInt, reusedSeedOf, seedEligible, videoGenKey, videoParamKey, withVideoSeedMeta } from "./videoSeed";
-import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
+import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, ensureRowIds, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, rowIdsOf, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
+import { downstreamGens, rowRequestKey } from "./tableWorkflow";
 
 /* ---------- 请求组装 ---------- */
 /**
@@ -923,6 +924,11 @@ export async function runChain(store: CanvasStore, id: string, dir: "up" | "down
 export async function runTextToTable(store: CanvasStore, id: string): Promise<boolean> {
   const node = store.node(id)!; const g = genOf(node); const m = store.modelOf(node)!;
   const mode = (g.params as TextParams).output === "storyboard" ? "storyboard" : "table";
+  const existingBefore = store.state.doc.nodes.find((n) => n.kind === "table" && tableOf(n).sourceId === id);
+  if (existingBefore) {
+    const busyDown = downstreamGens(store.state.doc, existingBefore.id).some((dg) => !!store.state.runtime[dg.id] || batchOf(dg).journal?.rows.some((row) => row.status === "running"));
+    if (busyDown) { store.toast("下游批量任务正在运行；为避免迟到结果回填错行，请先等运行结束或停止任务，再重新出表", 5600); return false; }
+  }
   const ins = inputsOf(store.state.doc, id);
   // 每个素材来源（分组 / 堆叠 / 单个素材节点）＝ 一条输入通道；通道数与素材数决定表格宽度和提示词
   const sources = tableChannels(store.state.doc, id);
@@ -1082,6 +1088,16 @@ export async function runTextToTable(store: CanvasStore, id: string): Promise<bo
     const base: TableData = keepMediaCells({ ...t, title: existingTable ? existingTable.title : title, sourceId: id, ...modesData }, existingTable);
     let tableId: string; let table: TableData;
     if (existing) {
+      // 重出表会换掉全部行身份：下游独立行选择要求重新核对（不清 journal，不改任务 / 扣费 / 续跑协议）
+      let clearedManual = 0;
+      for (const dg of downstreamGens(store.state.doc, existing.id)) {
+        const { settings: ds } = batchOf(dg);
+        if (ds.manual && ds.selected.length) {
+          clearedManual += 1;
+          store.updateNode(dg.id, (n) => withBatch(n, { settings: { manual: true, selected: [], selectedRowIds: [], selectedTableId: undefined } }));
+        }
+      }
+      if (clearedManual) store.toast(`表格已重新出表，已清空 ${clearedManual} 个下游的独立行选择；请重新核对范围（运行记录保留）`, 5000);
       table = base;
       // 高度按「写完模式后」每行真正取到的素材数算：全部模式的整组会占更多行高
       const size = tableAutoSize(table, finalChannels);
@@ -1152,10 +1168,22 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
   // 图片批量回填（分镜「首帧图」）：自动选中的列第一次运行时记下来，重跑仍填同一列
   const fill = fillTargetOf(store.state.doc, id, settings);
   if (fill && settings.fill === undefined) store.updateNode(id, (n) => withBatch(n, { settings: { fill } }));
+  // 通用表格首次运行前确保每行都有稳定身份并落盘
+  for (const up of inputsOf(store.state.doc, id)) {
+    if (up.node.kind !== "table") continue;
+    if (!rowIdsOf(tableOf(up.node))) store.updateNode(up.node.id, (n) => withTable(n, ensureRowIds(tableOf(n))));
+  }
   const rows = batchRows(store.state.doc, id, fill);
   const todo = rowsToRun(rows, settings);
   if (!todo.length) { store.toast(emptyRunHint(rows, settings)); return false; }
   const chain = gen.kind === "video" && !!settings.chain;
+  // 通用表格 manual/selected 若记录了原行身份，结构变化后对不上就要求重新核对，绝不静默按新行号跑
+  if (settings.manual && settings.selected.length && Array.isArray(settings.selectedRowIds) && settings.selectedTableId) {
+    const tnode = store.node(settings.selectedTableId);
+    const ids = tnode && tnode.kind === "table" ? rowIdsOf(tableOf(tnode)) : null;
+    const mismatch = !ids || settings.selectedRowIds.length !== settings.selected.length || settings.selected.some((row, i) => ids[row - 1] !== settings.selectedRowIds![i]);
+    if (mismatch) { store.toast("表格结构已变化，之前勾选的行已无法对应，请重新核对运行范围（运行记录保留）", 5600); return false; }
+  }
   // 续跑：上次 journal 里没完成的行（且仍在本次范围内）
   const resumable = journal && journal.rows.some((r) => r.status !== "completed") ? journal : null;
   // 上次整表已经全部跑完、这次又点了生成（resumable == null 且有旧 journal 全 completed）：
@@ -1193,16 +1221,22 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
   // 按（这一行的）比例预估出图后的尺寸来排行间距（出图后节点会按比例长高，按原高度排会互相压住）
   const boxOf = (ratio: unknown) => (gen.kind === "image" || gen.kind === "video") ? fitMediaBox(gen.w, ratioOf(ratio) ?? 0, 1) : null;
   for (const r of pending) {
-    // 已有结果节点就复用：先看 journal 的 nodeId，再按 batchOf + tableRow 兜底（全量重跑时 journal 会重建，nodeId 会丢）
-    const reused = (r.nodeId && store.node(r.nodeId)) || doc.nodes.find((n) => {
-      const d = (n.data || {}) as { batchOf?: unknown; tableRow?: unknown };
-      return d.batchOf === id && Number(d.tableRow) === r.row;
-    });
+    const row = todo.find((t) => t.row === r.row)!;
+    // 已有结果节点就复用：通用表必须 tableRowId 与当前行身份一致，旧结果缺身份不覆盖也不顶替
+    const matchesRow = (n: CanvasNode) => {
+      const d = (n.data || {}) as { batchOf?: unknown; tableRow?: unknown; tableId?: unknown; tableRowId?: unknown };
+      if (d.batchOf !== id) return false;
+      return Number(d.tableRow) === r.row && !!row.rowId && d.tableRowId === row.rowId && d.tableId === row.tableId;
+    };
+    let reused = r.nodeId ? store.node(r.nodeId) : undefined;
+    if (reused && !matchesRow(reused)) reused = undefined;
+    if (!reused) reused = doc.nodes.find(matchesRow);
     if (reused) { r.nodeId = reused.id; continue; }
-    const row = todo.find((t) => t.row === r.row)!; const params = plans.get(r.row)?.params || g.params; const box = boxOf((params as { ratio?: string }).ratio);
+    const params = plans.get(row.row)?.params || g.params; const box = boxOf((params as { ratio?: string }).ratio);
     const rowW = box ? box.w : gen.w; const rowH = box ? box.h : gen.h;
-    const rowPlanWarn = plans.get(r.row)?.warnings;
-    const c = withGen({ id: uid("n"), kind: gen.kind, x: colX, y, w: rowW, h: rowH, text: "", data: { batchOf: id, tableRow: r.row, ...(row.text ? { rowText: row.text } : {}), ...(rowPlanWarn && rowPlanWarn.length ? { rowWarn: rowPlanWarn.join("；") } : {}) } }, { title: `${g.title} · ${row.label || "行" + r.row}`, prompt: g.prompt, params: JSON.parse(JSON.stringify(params)), hist: [], hi: 0, order: [] });
+    const rowPlanWarn = plans.get(row.row)?.warnings;
+    const rowSig = rowRequestKey(store.state.doc, id, row);
+    const c = withGen({ id: uid("n"), kind: gen.kind, x: colX, y, w: rowW, h: rowH, text: "", data: { batchOf: id, tableRow: r.row, tableId: row.tableId, ...(row.rowId ? { tableRowId: row.rowId } : {}), ...(rowSig ? { rowSig } : {}), ...(row.text ? { rowText: row.text } : {}), ...(rowPlanWarn && rowPlanWarn.length ? { rowWarn: rowPlanWarn.join("；") } : {}) } }, { title: `${g.title} · ${row.label || "行" + r.row}`, prompt: g.prompt, params: JSON.parse(JSON.stringify(params)), hist: [], hi: 0, order: [] });
     y += rowH + 24 + 40; r.nodeId = c.id; created.push(c); edges.push({ id: uid("e"), from: id, to: c.id });
   }
   if (created.length) store.addNodes(created, edges);
@@ -1268,8 +1302,15 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     await pace();
     setRow(jrow.row, { status: "running" });
     // 续跑：这一行上次已经建过后端任务 → 先接任务，绝不重新生成
+    const genericRowValid = () => {
+      const tn = store.node(found.tableId);
+      const ids = tn ? rowIdsOf(tableOf(tn)) : null;
+      return !!found.rowId && !!ids && ids[found.row - 1] === found.rowId;
+    };
     const next = adopt.get(jrow.row);
     if (next) return adoptRow(target, next);
+    // 通用表：发新请求前核对当前表同一位置仍是原行身份，结构变了就不发这次请求
+    if (!genericRowValid()) return "表格结构已变化，原行无法确认，本次未生成";
     // 镜头串联：这一行没有首帧时，接上一行（已完成）视频的最后一帧
     if (chain && !rowHasFirst(row)) { const tail = await chainFrame(store, jr, todo, row.row); if (tail) row = { ...row, media: [...row.media, tail] }; }
     // 原图比例但这一行没有可量尺寸的图：在 journal 里留一句提醒（不静默按 1:1 生成）
@@ -1280,7 +1321,8 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     }
     const req = buildRequest(store, gen, row, { excludeSelfRefs: opts.excludeSelfRefs }); if (!req) return "无法组装请求";
     const rowReq = { ...req, nodeId: target.id };
-    store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), frozen: rowReq } }));
+    const rowSig = rowRequestKey(store.state.doc, id, row);
+    store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), frozen: rowReq, tableId: found.tableId, ...(found.rowId ? { tableRowId: found.rowId } : {}), ...(rowSig ? { rowSig } : {}) } }));
     const onParentAbort = () => store.stopRun(target.id); abort.signal.addEventListener("abort", onParentAbort);
     try {
       const runOne = () => execute(store, store.node(target.id)!, rowReq, `${g.title} · ${row.label || "行" + jrow.row}`,
@@ -1296,6 +1338,11 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
         ok = await runOne();
       }
       if (ok) {
+        // 通用表：迟到结果写回前再核一次行身份；结构已变只保留在画布结果节点，不污染当前表格
+        if (!genericRowValid()) {
+          setRow(jrow.row, { warn: "表格结构已变化，结果只保留在画布结果节点，未回填当前表格" });
+          return undefined;
+        }
         // 重跑复用同一结果节点时刷新运行时行文本：原行改过再成功后不再被标成「上次结果」
         store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), rowText: row.text } }));
         return undefined;
@@ -1316,7 +1363,13 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
       done += 1; store.patchRun(id, { progress: done / pending.length, batch: { done, total: pending.length } });
       if (!rowError) {
         setRow(jrow.row, { status: "completed", error: undefined });
-        if (fill && jrow.nodeId) fillBack(store, fill, jrow.row, jrow.nodeId);
+        if (fill && jrow.nodeId) {
+          const tr = todo.find((t) => t.row === jrow.row);
+          const filled = fillBack(store, fill, jrow.row, jrow.nodeId, tr?.rowId);
+          const tnNow = store.node(fill.table);
+          const idsNow = tnNow ? rowIdsOf(tableOf(tnNow)) : null;
+          if (!filled && tr?.rowId && idsNow?.[jrow.row - 1] !== tr.rowId) setRow(jrow.row, { warn: "表格结构已变化，结果只保留在画布结果节点，未回填当前表格" });
+        }
       } else {
         failed.push(jrow.row);
         setRow(jrow.row, { status: "failed", error: rowError });
@@ -1336,11 +1389,20 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
   return !failed.length;
 }
 
-/** 图片批量：把这一行的结果写进表格的回填列（首帧列） */
-function fillBack(store: CanvasStore, fill: FillTarget, row: number, resultId: string) {
+/** 图片批量：把这一行的结果写进表格的回填列（首帧列）；rowId 对不上时不写，绝不把迟到结果回填错行 */
+function fillBack(store: CanvasStore, fill: FillTarget, row: number, resultId: string, rowId?: string): boolean {
   const url = outOf(store.node(resultId)!)?.url; const tn = store.node(fill.table);
-  if (!url || !tn) return;
-  store.updateNode(fill.table, (n) => { const t = tableOf(n); if (fill.col >= t.columns.length) return n; const rows = t.rows.map((r) => [...r]); while (rows.length < row) rows.push(t.columns.map(() => "")); rows[row - 1][fill.col] = url; return withTable(n, { ...t, rows }); });
+  if (!url || !tn) return false;
+  let wrote = false;
+  store.updateNode(fill.table, (n) => {
+    const t = tableOf(n); if (fill.col >= t.columns.length) return n;
+    const ids = rowIdsOf(t);
+    if (rowId && ids?.[row - 1] !== rowId) return n;
+    const rows = t.rows.map((r) => [...r]); while (rows.length < row) rows.push(t.columns.map(() => "")); rows[row - 1][fill.col] = url;
+    wrote = true;
+    return withTable(n, { ...t, rows });
+  });
+  return wrote;
 }
 
 /** 镜头串联：上一行（本次范围内、已完成）视频的最后一帧，存进资源库后作为这一行的首帧 */

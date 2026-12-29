@@ -290,7 +290,7 @@ const calls = { llm: [], image: [] };
     check('配置范围后仍未发送生成请求（用户显式生成前不出图）', calls.image.length === 0, calls.image.length);
     await page.locator('.gp-batch').waitFor({ state: 'visible', timeout: 8000 });
     const planUi2 = await page.locator('.gp-batch [data-batch-plan]').innerText();
-    check('范围预览：本次执行 1 行（原行号 3），计划 2 张', /本次执行 1 行/.test(planUi2) && /原行号 3/.test(planUi2) && /计划 2 张/.test(planUi2), planUi2);
+    check('范围预览：配置范围 1 行（原行号 3），计划 2 张', /配置范围 1 行/.test(planUi2) && /原行号 3/.test(planUi2) && /计划 2 张/.test(planUi2), planUi2);
     await page.screenshot({ path: path.join(SHOT_DIR, 'e2e-plan-preview-1440.png') });
 
     // 筛选掉已选行：范围不被静默改回全表

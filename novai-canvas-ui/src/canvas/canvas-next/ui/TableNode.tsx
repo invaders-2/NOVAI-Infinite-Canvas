@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
-import { CHANNEL_MODES, CHANNEL_MODE_LABEL, channelItemsForRow, clampSelection, csvFromTable, inputCellHeight, isMediaRef, mediaRefsIn, normalizeAiColumns, ROLE_META, ROLE_ORDER, rolesOf, rowHeight, tableChannels, tableFromCsv, tableInputWarnings, tableOf, TABLE_CELL_PREVIEW_W, TABLE_INPUT_COL_W, TABLE_INPUT_MAX_SHOWN, TABLE_INPUT_PREVIEW_W, TABLE_LIMITS, withRole, withTable, guessRole, activeViewOf, viewsOf, withViews, visibleCols, viewRows, FILTER_OPS, TABLE_VIEW_LIMIT, colTypeOf, COL_TYPE_LABEL, type ChannelMode, type ColRole, type TableData, type TableSelection, type TableView, type TableViewDef, type FilterOp } from "../table";
+import { batchOf, CHANNEL_MODES, CHANNEL_MODE_LABEL, channelItemsForRow, clampSelection, csvFromTable, inputCellHeight, isMediaRef, mediaRefsIn, newRowIds, normalizeAiColumns, ROLE_META, ROLE_ORDER, rolesOf, rowHeight, rowIdsOf, tableChannels, tableFromCsv, tableInputWarnings, tableOf, TABLE_CELL_PREVIEW_W, TABLE_INPUT_COL_W, TABLE_INPUT_MAX_SHOWN, TABLE_INPUT_PREVIEW_W, TABLE_LIMITS, withBatch, withRole, withTable, guessRole, activeViewOf, viewsOf, withViews, visibleCols, viewRows, FILTER_OPS, TABLE_VIEW_LIMIT, colTypeOf, COL_TYPE_LABEL, type ChannelMode, type ColRole, type TableData, type TableSelection, type TableView, type TableViewDef, type FilterOp } from "../table";
 import { openAiColumnPanel, TABLE_AI_BUSY_TITLE, TableAiToolbar, installTableAiGlobals, useAiColumnRun, useTableBatchBusy } from "./TableAi";
 import { tableLlmConfig } from "../tableLlm";
 import { storyboardPipeline } from "../tableFlow";
@@ -27,7 +27,7 @@ import type { ParseTemplate } from "../storyboardTable";
 import { CardWall, DetailDrawer, makeViewCtl, sourceVideoOf, ViewMenuButton, ViewTabs, ViewTools } from "./TableViews";
 import { computeColumnWidths, downstreamGens, isStoryboardTable, sourceSummaryOf, taskPlanOf } from "../tableWorkflow";
 import { ImageViewer, type ViewItem } from "./ImageViewer";
-import { applyRowsToGen, createDownstreamGen, openTaskPanel } from "./tableActions";
+import { applyRowsToGen, createDownstreamGen, openTaskPanel, tableBatchBusy } from "./tableActions";
 import { setTableReturn } from "./tableReturn";
 
 /** 起点来自表格 data.parseJob.startedAt：切视图 / 重渲 / 重开页面都不会把计时清零 */
@@ -87,7 +87,7 @@ function ParseProgress({ startedAt, nodeId }: { startedAt: number; nodeId: strin
   </div>;
 }
 
-export function TableNodeBody({ node, sel, full = false, focusRow = null, restoreScroll = null }: { node: CanvasNode; sel: boolean; full?: boolean; focusRow?: number | null; restoreScroll?: { scrollTop: number; scrollLeft: number } | null }) {
+export function TableNodeBody({ node, sel, full = false, focusRow = null, focusRowId = null, restoreScroll = null }: { node: CanvasNode; sel: boolean; full?: boolean; focusRow?: number | null; focusRowId?: string | null; restoreScroll?: { scrollTop: number; scrollLeft: number } | null }) {
   const ctl = useCtl(); const store = ctl.store;
   const doc = useS((s) => s.doc); const editCell = useS((s) => s.ui.editCell);
   // 表格数据 / 通道每次渲染重算会拖慢长表（每个通道要展开分组、查节点），按文档和节点缓存
@@ -117,9 +117,6 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
   useEffect(() => { installTableAiGlobals(store); }, [store]);
   // 删列 / 增删行之后把选区夹回表内；夹不出来就清掉
   useEffect(() => { setCellSel((cur) => (cur ? clampSelection(cur, t.rows.length, t.columns.length) : null)); }, [t.rows.length, t.columns.length]);
-  // 行被增删后原行号含义会变：清空临时勾选，避免拿旧行号配置任务
-  const prevRowsLen = useRef(t.rows.length);
-  useEffect(() => { if (prevRowsLen.current !== t.rows.length) { prevRowsLen.current = t.rows.length; setChecked(new Set()); } }, [t.rows.length]);
   // 切换节点时重置本节点专属界面态
   const prevNodeId = useRef(node.id);
   useEffect(() => { if (prevNodeId.current !== node.id) { prevNodeId.current = node.id; setCellSel(null); setChecked(new Set()); setTaskGenId(null); setDetail(null); } }, [node.id]);
@@ -175,9 +172,16 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
   const key = (r: number | "h", c: number) => `${node.id}:${r}:${c}`;
   const startEdit = (k: string) => { store.snapshot(); store.setUI({ editCell: k, sel: new Set([node.id]) }); };
   const stopEdit = () => store.setUI({ editCell: null });
-  const addRow = (at = t.rows.length) => { if (t.rows.length >= TABLE_LIMITS.rows) return store.toast("表格最多允许 5000 行。"); save((x) => ({ ...x, rows: [...x.rows.slice(0, at), x.columns.map(() => ""), ...x.rows.slice(at)] }), true); };
-  const addCol = () => { if (t.columns.length >= TABLE_LIMITS.cols) return store.toast("表格最多允许 200 列。"); save((x) => ({ ...x, columns: [...x.columns, "字段 " + (x.columns.length + 1)], rows: x.rows.map((r) => [...r, ""]), ...(x.roles ? { roles: [...x.roles, ""] } : {}), ...(x.types ? { types: [...x.types, ""] } : {}) }), true); };
+  const guardStructure = (what: string) => {
+    const busy = tableBatchBusy(store, node.id);
+    if (!busy) return false;
+    store.toast(`下游「${genOf(busy).title}」批量任务正在运行；为避免迟到结果回填到错行，请等运行结束或先停止，再${what}`, 5600);
+    return true;
+  };
+  const addRow = (at = t.rows.length) => { if (guardStructure("增删行")) return; if (t.rows.length >= TABLE_LIMITS.rows) return store.toast("表格最多允许 5000 行。"); save((x) => { const ids = rowIdsOf(x) || newRowIds(x.rows.length); return { ...x, rows: [...x.rows.slice(0, at), x.columns.map(() => ""), ...x.rows.slice(at)], rowIds: [...ids.slice(0, at), newRowIds(1)[0], ...ids.slice(at)] }; }, true); };
+  const addCol = () => { if (guardStructure("增删列")) return; if (t.columns.length >= TABLE_LIMITS.cols) return store.toast("表格最多允许 200 列。"); save((x) => ({ ...x, columns: [...x.columns, "字段 " + (x.columns.length + 1)], rows: x.rows.map((r) => [...r, ""]), ...(x.roles ? { roles: [...x.roles, ""] } : {}), ...(x.types ? { types: [...x.types, ""] } : {}) }), true); };
   const delCol = (i: number) => {
+    if (guardStructure("增删列")) return;
     if (t.columns.length <= 1) return store.toast("至少保留一列");
     save((x) => {
       const nextColumns = x.columns.filter((_, j) => j !== i);
@@ -185,10 +189,10 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
       return { ...x, columns: nextColumns, rows: x.rows.map((r) => r.filter((_, j) => j !== i)), ...(x.roles ? { roles: x.roles.filter((_, j) => j !== i) } : {}), ...(x.types ? { types: x.types.filter((_, j) => j !== i) } : {}), ...(aiNext.some(Boolean) ? { aiColumns: normalizeAiColumns(aiNext, nextColumns.length) } : { aiColumns: undefined }) };
     }, true);
   };
-  const delRow = (i: number) => save((x) => ({ ...x, rows: x.rows.filter((_, j) => j !== i) }), true);
+  const delRow = (i: number) => { if (guardStructure("增删行")) return; save((x) => { const ids = rowIdsOf(x) || newRowIds(x.rows.length); return { ...x, rows: x.rows.filter((_, j) => j !== i), rowIds: ids.filter((_, j) => j !== i) }; }, true); };
   // 复制为 CSV：只导数据列，「输入 N」通道列由画布连线推导，不属于表格数据
   const copyCsv = () => { void navigator.clipboard?.writeText(csvFromTable(tableOf(store.node(node.id) || node)))?.then(() => store.toast("已复制 CSV"), () => store.toast("剪贴板不可用，请用「全屏编辑」后手动复制")); };
-  const importCsv = () => openModal((close) => <CsvImportDialog store={store} nodeId={node.id} close={close} />);
+  const importCsv = () => { if (guardStructure("导入 CSV")) return; openModal((close) => <CsvImportDialog store={store} nodeId={node.id} close={close} />); };
   // 表格审查：纯函数检查（不发请求）。下游模型只用来检查每行素材会不会超 maxRefs。
   const openReview = () => {
     const d = store.state.doc;
@@ -259,13 +263,40 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
     if (detailRef.current.hist !== srcHistLen || detailRef.current.cols !== t.columns.length) { setDetail(null); store.toast("整表已更新，原行无法确认，已关闭详情"); return; }
     detailRef.current = { row: detail, hist: srcHistLen, cols: t.columns.length, rows: t.rows.length };
   }, [detail, srcHistLen, t.columns.length, t.rows.length, store]);
+  // 行身份或列结构真正变化（导入 / 重出表 / 删除 / 增删列）时清空旧选区、勾选、详情与未提交编辑目标；
+  // 普通单元格修改、排序、筛选只改内容或视图顺序，rowIds / columns 不变，因此保留原行上的正确选中。
+  const rowIdsNow = rowIdsOf(t);
+  const rowsKey = rowIdsNow ? rowIdsNow.join("\u0001") : `rows:${t.rows.length}`;
+  const colsKey = t.columns.join("\u0001");
+  const structRef = useRef({ rowsKey, colsKey });
+  useEffect(() => {
+    const prev = structRef.current;
+    if (prev.rowsKey === rowsKey && prev.colsKey === colsKey) return;
+    structRef.current = { rowsKey, colsKey };
+    setChecked(new Set()); setCellSel(null); setDetail(null);
+    const editing = store.state.ui.editCell;
+    if (editing && editing.startsWith(node.id + ":")) store.setUI({ editCell: null });
+    let cleared = 0;
+    for (const g of downstreamGens(store.state.doc, node.id)) {
+      const { settings } = batchOf(g);
+      if (settings.manual && settings.selected.length) {
+        cleared += 1;
+        store.updateNode(g.id, (n) => withBatch(n, { settings: { manual: true, selected: [], selectedRowIds: [], selectedTableId: undefined } }));
+      }
+    }
+    if (full) {
+      if (cleared) store.toast(`表格结构已变化，已清空 ${cleared} 个下游的独立行选择；请重新核对范围（运行记录保留）`, 5200);
+      else store.toast("表格结构已变化，已清除旧选区与勾选", 3200);
+    }
+  }, [rowsKey, colsKey]);
   // 从画布双击卡片进入全屏：定位原始行并高亮
   const lastFocus = useRef<number | null>(null);
   useEffect(() => {
     if (!full) return;
     const grid = gridRef.current; if (!grid) return;
     if (restoreScroll) {
-      if (focusRow != null && focusRow >= 0 && focusRow < t.rows.length) {
+      const rowOk = focusRow != null && focusRow >= 0 && focusRow < t.rows.length && (!focusRowId || rowIdsOf(t)?.[focusRow] === focusRowId);
+      if (rowOk && focusRow != null) {
         const firstCol = cols[0];
         if (firstCol != null) setCellSel(clampSelection({ r0: focusRow, c0: firstCol, r1: focusRow, c1: firstCol }, t.rows.length, t.columns.length));
       }
@@ -273,6 +304,7 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
       return;
     }
     if (focusRow == null || !Number.isInteger(focusRow) || focusRow < 0 || focusRow >= t.rows.length) return;
+    if (focusRowId && rowIdsOf(t)?.[focusRow] !== focusRowId) return;
     if (lastFocus.current === focusRow) return;
     lastFocus.current = focusRow;
     const td = grid.querySelector(`td[data-r="${focusRow}"]`) as HTMLElement | null;
@@ -311,9 +343,8 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
     {!gens.some((g) => g.kind === "video") ? <button className="mi" data-connect-gen="video" onClick={() => { close(); if (closeTable) window.dispatchEvent(new CustomEvent("cn:tabledoc-close")); createDownstreamGen(ctl, node.id, "video"); }}><Icon name="video" size="s" /><span>连接视频节点<span className="d">新建视频节点并连到这张表，可撤销</span></span></button> : null}
     {gens.length ? <><div className="msep" /><div className="mh" style={{ whiteSpace: "normal", lineHeight: 1.5 }}>图片与视频下游可同时存在，各自配置互不影响。</div></> : null}
   </>, "down", "right");
-  const configureSelected = (anchor: Element) => {
-    if (!checked.size) { store.toast("先在行首勾选要运行的行"); return; }
-    const rows = [...checked].sort((a, b) => a - b);
+  const applyConfiguredRows = (anchor: Element, rows: number[]) => {
+    if (!rows.length) { store.toast("当前没有可配置的可见已选行"); return; }
     if (!gens.length) {
       openPop(anchor, (close) => <>
         <div className="mh">连接生成节点后再配置这 {rows.length} 行</div>
@@ -326,6 +357,22 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
       <div className="mh">把所选 {rows.length} 行配置给哪个节点</div>
       {gens.map((g) => <button key={g.id} className="mi" data-config-target={g.id} onClick={() => { close(); setTaskGenId(g.id); applyRowsToGen(ctl, node.id, g.id, rows, full); }}><Icon name={g.kind === "image" ? "image" : "video"} size="s" /><span>{genOf(g).title}<span className="d">{g.kind === "image" ? "图片节点" : "视频节点"}</span></span></button>)}
     </>, "down", "right");
+  };
+  const configureSelected = (anchor: Element) => {
+    if (!checked.size) { store.toast("先在行首勾选要运行的行"); return; }
+    const rows = [...checked].sort((a, b) => a - b);
+    // 隐藏已选不能静默带进下游：先列出原行号与隐藏数量，允许取消或移除后再继续
+    if (hiddenChecked.length) {
+      const hiddenNums = [...hiddenChecked].sort((a, b) => a - b).map((r) => r + 1);
+      const visibleRows = rows.filter((r) => visibleSet.has(r));
+      openPop(anchor, (close) => <div data-hidden-scope-dialog style={{ width: 320, padding: "4px 2px" }}>
+        <div className="mh" style={{ padding: "4px 6px 6px" }}>隐藏已选 {hiddenNums.length} 行</div>
+        <p style={{ margin: "0 6px 10px", fontSize: 12, lineHeight: 1.6, color: "var(--fg2)" }}>原行号 {hiddenNums.join("、")} 当前被筛选隐藏（隐藏 {hiddenNums.length} 行）。写入下游前请取消，或移除隐藏项，只配置当前可见的 {visibleRows.length} 行。</p>
+        <div className="vai-foot"><button className="btn thin" data-hidden-cancel onClick={close}>取消</button><button className="btn solid" data-hidden-remove onClick={() => { close(); setChecked(new Set(visibleRows)); if (!visibleRows.length) { store.toast("已移除隐藏项；当前没有可见的已选行"); return; } applyConfiguredRows(anchor, visibleRows); }}>移除隐藏项并继续</button></div>
+      </div>, "down", "right");
+      return;
+    }
+    applyConfiguredRows(anchor, rows);
   };
   const moreMenu = (anchor: Element) => openPop(anchor, (close) => <>
     <div className="mh">表格更多</div>
@@ -344,7 +391,8 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
   const locateResult = (resultNodeId: string, row: number) => {
     const g = gridRef.current;
     const v = store.state.view;
-    setTableReturn({ tableId: node.id, row, viewId: view.id, scrollTop: g?.scrollTop || 0, scrollLeft: g?.scrollLeft || 0, view: { x: v.x, y: v.y, k: v.k } });
+    const rowId = rowIdsOf(t)?.[row];
+    setTableReturn({ tableId: node.id, row, rowId, viewId: view.id, scrollTop: g?.scrollTop || 0, scrollLeft: g?.scrollLeft || 0, view: { x: v.x, y: v.y, k: v.k } });
     setDetail(null);
     window.dispatchEvent(new CustomEvent("cn:tabledoc-close"));
     window.setTimeout(() => { if (store.node(resultNodeId)) ctl.focusNode(resultNodeId); }, 170);
@@ -417,8 +465,10 @@ export function TableNodeBody({ node, sel, full = false, focusRow = null, restor
               <span className="tnum" data-selected-count>已选 {checked.size}</span>
               {hiddenChecked.length ? <span className="tnum tv-hidden" data-hidden-selected>隐藏已选 {hiddenChecked.length}<button className="linkbtn" data-act="remove-hidden-selected" onClick={() => setChecked((prev) => { const next = new Set(prev); hiddenChecked.forEach((r) => next.delete(r)); return next; })}>移除隐藏项</button></span> : null}
               {checked.size > 0 ? <button className="btn thin solid" data-act="configure-rows" onClick={(e) => configureSelected(e.currentTarget)}><Icon name="fit" size="xs" />用所选行配置任务</button> : null}
-              {plan ? <span className="tnum tplan" data-plan>{plan.scopeText}</span> : null}
-              {plan && shown < t.rows.length && plan.visibleTaskCount !== plan.runCount ? <span className="tnum tplan-warn" data-plan-visible>当前可见 {plan.visibleTaskCount} 行 · 下游配置 {plan.runCount} 行</span> : null}
+              {plan ? <span className="tnum tplan" data-plan>配置范围：{plan.scopeText}</span> : null}
+              {plan && plan.hasJournal ? <span className="tnum tplan" data-plan-pending>待续跑 {plan.pendingResumeRows.length} 行{plan.pendingReconcileRows.length ? ` · 待对账 ${plan.pendingReconcileRows.length} 行` : ""}</span> : null}
+              {plan && plan.hasJournal ? <span className="tnum tplan" data-plan-completed>已完成 {plan.completedRows.length} 行</span> : null}
+              {plan && plan.visibleProvided && (shown < t.rows.length || plan.visibleEmpty || plan.hiddenConfiguredRows.length > 0 || plan.visibleTaskCount !== plan.runCount) ? <span className="tnum tplan-warn" data-plan-visible>当前可见 {plan.visibleTaskCount} 行{plan.visibleEmpty ? "（筛选零命中）" : ""} · 配置 {plan.runCount} 行{plan.hiddenConfiguredRows.length ? `（原行号 ${plan.hiddenConfiguredRows.join("、")} 不在当前视图）` : ""}</span> : null}
             </div>
           </div> : null}
           {previewJob ? <ParseProgress startedAt={previewJob.startedAt} nodeId={node.id} /> : null}
@@ -543,6 +593,7 @@ export function TableDocLayer() {
   const doc = useS((s) => s.doc);
   const [id, setId] = useState<string | null>(null); const [closing, setClosing] = useState(false);
   const [focusRow, setFocusRow] = useState<number | null>(null);
+  const [focusRowId, setFocusRowId] = useState<string | null>(null);
   const [restoreScroll, setRestoreScroll] = useState<{ scrollTop: number; scrollLeft: number } | null>(null);
   const prevFocus = useRef<HTMLElement | null>(null);
   const backRef = useRef<HTMLButtonElement | null>(null);
@@ -550,19 +601,20 @@ export function TableDocLayer() {
     const on = (e: Event) => {
       const d = (e as CustomEvent).detail;
       setClosing(false);
-      if (typeof d === "string") { setId(d || null); setFocusRow(null); setRestoreScroll(null); }
+      if (typeof d === "string") { setId(d || null); setFocusRow(null); setFocusRowId(null); setRestoreScroll(null); }
       else if (d && typeof d === "object") {
-        const x = d as { id?: string; row?: number | null; scrollTop?: number; scrollLeft?: number };
+        const x = d as { id?: string; row?: number | null; rowId?: string | null; scrollTop?: number; scrollLeft?: number };
         if (x.id && !id) prevFocus.current = document.activeElement as HTMLElement | null;
         setId(x.id || null);
         setFocusRow(Number.isInteger(x.row) ? x.row as number : null);
+        setFocusRowId(typeof x.rowId === "string" && x.rowId ? x.rowId : null);
         setRestoreScroll(typeof x.scrollTop === "number" ? { scrollTop: x.scrollTop, scrollLeft: x.scrollLeft || 0 } : null);
       }
     };
     addEventListener("cn:tabledoc", on); return () => removeEventListener("cn:tabledoc", on);
   }, []);
-  useEffect(() => { const on = () => { setId(null); setFocusRow(null); setRestoreScroll(null); store.setUI({ editCell: null }); const pf = prevFocus.current; prevFocus.current = null; if (pf && pf.isConnected) requestAnimationFrame(() => pf.focus({ preventScroll: true })); }; addEventListener("cn:tabledoc-close", on); return () => removeEventListener("cn:tabledoc-close", on); }, [store]);
-  const close = () => { if (closing) return; setClosing(true); setTimeout(() => { setId(null); setFocusRow(null); setRestoreScroll(null); setClosing(false); store.setUI({ editCell: null }); const pf = prevFocus.current; prevFocus.current = null; if (pf && pf.isConnected) requestAnimationFrame(() => pf.focus({ preventScroll: true })); }, 140); };
+  useEffect(() => { const on = () => { setId(null); setFocusRow(null); setFocusRowId(null); setRestoreScroll(null); store.setUI({ editCell: null }); const pf = prevFocus.current; prevFocus.current = null; if (pf && pf.isConnected) requestAnimationFrame(() => pf.focus({ preventScroll: true })); }; addEventListener("cn:tabledoc-close", on); return () => removeEventListener("cn:tabledoc-close", on); }, [store]);
+  const close = () => { if (closing) return; setClosing(true); setTimeout(() => { setId(null); setFocusRow(null); setFocusRowId(null); setRestoreScroll(null); setClosing(false); store.setUI({ editCell: null }); const pf = prevFocus.current; prevFocus.current = null; if (pf && pf.isConnected) requestAnimationFrame(() => pf.focus({ preventScroll: true })); }, 140); };
   useEffect(() => { if (id) requestAnimationFrame(() => { const b = backRef.current; if (b && !document.activeElement?.closest?.("#modal, #pop, [data-cell-editor]")) b.focus({ preventScroll: true }); }); }, [id]);
   useEffect(() => {
     if (!id) return;
@@ -589,7 +641,7 @@ export function TableDocLayer() {
     <div className="td-panel" role="dialog" aria-label={sb ? title + " · 全屏编辑" : title + " · 全屏编辑表格"} onPointerDown={(e) => e.stopPropagation()}>
       <div className="td-top"><button className="td-back" ref={backRef} aria-label="返回" data-tip="返回画布" onClick={close}><Icon name="left" /></button><span className="td-title"><b>{title}</b><span className="tnum">{meta}</span>{parseState === "idle" ? null : <ParseActions nodeId={n.id} job={parseJob} state={parseState} />}</span><span className="sp" />
         {sb ? <button className="btn" data-act="storyboard-flow-top" onClick={() => { close(); storyboardPipeline(store, n.id); }}><Icon name="video" size="xs" />分镜出片</button> : null}</div>
-      <TableNodeBody node={n} sel full focusRow={focusRow} restoreScroll={restoreScroll} />
+      <TableNodeBody node={n} sel full focusRow={focusRow} focusRowId={focusRowId} restoreScroll={restoreScroll} />
     </div>
   </div>;
 }
@@ -602,6 +654,8 @@ function CsvImportDialog({ store, nodeId, close }: { store: CanvasStore; nodeId:
   const [text, setText] = useState(""); const [err, setErr] = useState("");
   const run = () => {
     const n = store.node(nodeId); if (!n) { close(); return; }
+    const busy = tableBatchBusy(store, nodeId);
+    if (busy) { setErr(`下游「${genOf(busy).title}」批量任务正在运行；为避免迟到结果回填到错行，请等运行结束或先停止，再导入 CSV。`); return; }
     const res = tableFromCsv(text, tableOf(n));
     if (!res) { setErr("没有解析出任何列：请确认第一行是列名，逗号或制表符分隔"); return; }
     store.updateNode(nodeId, (x) => withTable(x, res.table), { history: true });

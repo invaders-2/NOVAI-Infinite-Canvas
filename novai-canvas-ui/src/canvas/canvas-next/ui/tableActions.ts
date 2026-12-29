@@ -3,9 +3,18 @@ import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { afterInputsChanged } from "../actions";
 import { genOf, uid } from "../model";
 import type { CanvasStore } from "../store";
-import { batchOf, tableOf, withBatch } from "../table";
+import { batchOf, rowIdsOf, tableOf, withBatch } from "../table";
 import { canConfigureFromTable, downstreamGens } from "../tableWorkflow";
 import type { Ctl } from "./ctx";
+
+/** 这张表的某个下游正在批量运行：增删行 / 列、导入整套替换会改变行身份或列位置，先挡住并解释 */
+export function tableBatchBusy(store: CanvasStore, tableId: string): CanvasNode | null {
+  for (const gen of downstreamGens(store.state.doc, tableId)) {
+    const { journal } = batchOf(gen);
+    if (store.state.runtime[gen.id] || journal?.rows.some((row) => row.status === "running")) return gen;
+  }
+  return null;
+}
 
 /** 打开某个下游节点的原有批量面板：只切选中 / 定位，不改节点、参数、边或历史 */
 export function openTaskPanel(ctl: Ctl, targetId: string, closeTableDoc = false): boolean {
@@ -30,7 +39,11 @@ export function applyRowsToGen(ctl: Ctl, tableId: string, targetId: string, rows
     return gate;
   }
   const selected = [...new Set(rows.map((r) => Math.floor(r) + 1))].filter((r) => r >= 1).sort((a, b) => a - b);
-  store.updateNode(targetId, (n) => withBatch(n, { settings: { manual: true, selected } }));
+  const tn = store.node(tableId);
+  const ids = tn && tn.kind === "table" ? rowIdsOf(tableOf(tn)) : null;
+  const selectedRowIds = ids ? selected.map((row) => ids[row - 1] || "") : [];
+  const bindIdentity = selectedRowIds.length === selected.length && selectedRowIds.every(Boolean);
+  store.updateNode(targetId, (n) => withBatch(n, { settings: { manual: true, selected, selectedRowIds: bindIdentity ? selectedRowIds : undefined, selectedTableId: bindIdentity ? tableId : undefined } }));
   store.toast(`已把 ${selected.length} 行（原行号 ${selected.join("、")}）写入「${genOf(gen).title}」的独立运行范围`, 4600);
   openTaskPanel(ctl, targetId, closeTableDoc);
   return { ok: true };

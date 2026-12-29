@@ -7,7 +7,7 @@ import type { CanvasDoc, CanvasNode } from "../react-canvas/reactCanvasStore";
 import { genOf, outOf, type GenKind, type ImageParams, type ModelSpec, type TextParams } from "./model";
 import {
   batchOf, batchRows, channelItemsForRow, fillTargetOf, mediaRefsIn, planRow, rolesOf, ROLE_META,
-  rowsToRun, tableChannels, tableOf, type BatchJournal, type BatchRow, type BatchSettings,
+  rowIdsOf, rowsToRun, tableChannels, tableOf, type BatchJournal, type BatchRow, type BatchSettings,
   type ColRole, type TableChannel, type TableData, type TableMedia, type TableViewDef, visibleCols,
 } from "./table";
 
@@ -64,7 +64,35 @@ export type ResultSource = {
   genId: string; genTitle: string; kind: GenKind;
   runId: string | null;
   rows: Map<number, RowResult>;
+  /** 有运行记录，但结果节点的原行身份与当前表对不上：停止逐行展示 / 定位，保留下游任务入口 */
+  unreliable?: boolean;
+  unreliableRows?: number[];
 };
+/** 单行请求指纹：只用来判断同一原行身份下参数 / 素材 / 通道 / 有效提示有没有变，不用于证明身份 */
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return "[" + v.map(stableJson).join(",") + "]";
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    return "{" + Object.keys(o).sort().map((k) => JSON.stringify(k) + ":" + stableJson(o[k])).join(",") + "}";
+  }
+  try { return JSON.stringify(v) ?? "null"; } catch { return "null"; }
+}
+/** 行身份之外的当前请求快照：比例 / 素材 / 通道 / 有效提示任一变化都会变（身份本身只看 rowId） */
+export function rowRequestKey(doc: CanvasDoc, genId: string, row: BatchRow | undefined): string {
+  if (!row) return "";
+  const gen = doc.nodes.find((n) => n.id === genId);
+  const g = gen ? genOf(gen) : null;
+  const media = (row.media || []).map((m) => ({
+    nodeId: m.nodeId, kind: m.kind, url: m.url || m.src || "", as: m.as || "",
+    channelId: m.channelId || "", channelPos: m.channelPos || 0, channelTotal: m.channelTotal || 0,
+  }));
+  const touched = new Set(media.map((m) => m.channelId).filter(Boolean));
+  const channelModes = row.tableId ? tableChannels(doc, row.tableId).filter((ch) => touched.has(ch.id)).map((ch) => ({ id: ch.id, mode: ch.mode, title: ch.title })) : [];
+  return stableJson({
+    kind: gen ? gen.kind : "", prompt: g?.prompt || "", params: g?.params || {}, refMode: g?.refMode || "",
+    text: row.text, ratio: row.ratio || "", dur: row.dur ?? null, media, channelModes,
+  });
+}
 /**
  * 读取当前下游 batchOf().journal 的 runId / 原行号 / nodeId / status / 真实结果。
  * 只有「journal.nodeId → 存在的结果节点 → data.batchOf 与 data.tableRow 一致」才算可信；
@@ -72,29 +100,41 @@ export type ResultSource = {
  */
 export function resultSourcesOf(doc: CanvasDoc, tableId: string): ResultSource[] {
   const out: ResultSource[] = [];
+  const tableNode = doc.nodes.find((n) => n.id === tableId && n.kind === "table");
+  // 通用表：当前有效 rowIds 才可能证明身份；缺失 / 长度不符时一律不逐行映射
+  const currentIds = tableNode ? rowIdsOf(tableOf(tableNode)) : null;
   for (const gen of downstreamGens(doc, tableId)) {
     const { settings, journal } = batchOf(gen);
     if (!journal || !journal.rows || !journal.rows.length) continue;
     const fill = gen.kind === "image" ? fillTargetOf(doc, gen.id, settings) : null;
     const currentRows = batchRows(doc, gen.id, fill);
     const rows = new Map<number, RowResult>();
+    let unreliable = false;
+    const unreliableRows: number[] = [];
     for (const jr of journal.rows) {
       const node = jr.nodeId ? doc.nodes.find((n) => n.id === jr.nodeId) : undefined;
-      const reliable = !!node && (node.data as { batchOf?: unknown; tableRow?: unknown } | undefined)?.batchOf === gen.id
-        && Number((node.data as { tableRow?: unknown } | undefined)?.tableRow) === jr.row;
+      const nd = (node?.data || {}) as { batchOf?: unknown; tableRow?: unknown; tableId?: unknown; tableRowId?: unknown; rowText?: unknown; rowSig?: unknown };
+      const reliable = !!node && nd.batchOf === gen.id && Number(nd.tableRow) === jr.row;
       if (!reliable) continue; // 缺可信关联 / 结果节点已删除：不映射
+      // 原行号 + 旧 journal 相符不能证明当前表仍是同一条记录：必须 tableId + rowId 都对上
+      const currentRowId = currentIds?.[jr.row - 1];
+      const sameRecord = !!currentRowId && nd.tableId === tableId && typeof nd.tableRowId === "string" && nd.tableRowId === currentRowId;
+      if (!sameRecord) { unreliable = true; unreliableRows.push(jr.row); continue; }
       const outs = genOf(node!).hist || [];
       const urls = outs.map((o) => (gen.kind === "video" ? (o.frame || o.url || "") : (o.url || ""))).filter(Boolean);
-      const runText = String((node!.data as { rowText?: unknown } | undefined)?.rowText ?? "");
-      const curText = currentRows.find((r) => r.row === jr.row)?.text;
-      const stale = !!curText && runText !== "" && curText !== runText;
+      const runText = String(nd.rowText ?? "");
+      const currentRow = currentRows.find((r) => r.row === jr.row);
+      const curText = currentRow?.text;
+      // 身份相同但比例 / 素材 / 通道 / 有效提示变了，或没有快照可对账：只能算上次结果
+      const curSig = currentRow ? rowRequestKey(doc, gen.id, currentRow) : "";
+      const stale = !currentRow || !nd.rowSig || String(nd.rowSig) !== curSig || (!!curText && runText !== "" && curText !== runText);
       rows.set(jr.row, {
         genId: gen.id, genTitle: genOf(gen).title, kind: gen.kind as GenKind,
         row: jr.row, status: jr.status, nodeId: node!.id, urls,
         stale, ...(jr.error ? { error: jr.error } : {}), ...(jr.warn ? { warn: jr.warn } : {}), ...(jr.taskId ? { taskId: jr.taskId } : {}),
       });
     }
-    out.push({ genId: gen.id, genTitle: genOf(gen).title, kind: gen.kind as GenKind, runId: journal.runId || null, rows });
+    out.push({ genId: gen.id, genTitle: genOf(gen).title, kind: gen.kind as GenKind, runId: journal.runId || null, rows, ...(unreliable ? { unreliable: true, unreliableRows: [...new Set(unreliableRows)] } : {}) });
   }
   return out;
 }
@@ -121,10 +161,24 @@ export type TaskPlan = {
   candidatesUniform: boolean;
   candidatesKnown: boolean;
   plannedImages: number | null; // 计划张数 = 可执行行 × 每行候选
-  runRows: number[]; // 本次真正会提交的原行号
+  runRows: number[]; // 配置范围（按执行范围规则得到的原行号），不等于待续跑
   runCount: number;
-  visibleRows: number[]; // 当前筛选可见的原行号（1 起）
+  configuredRows: number[]; // runRows 的别名：配置范围
+  configuredCount: number;
+  visibleRows: number[]; // 当前可见原行号；未传 visibleRows 时按全部行，显式 [] 时为空
+  visibleProvided: boolean; // false = 调用方没有筛选上下文；true = 有可见范围（含筛选零命中）
   visibleTaskCount: number;
+  visibleTaskRows: number[]; // 可见且有内容的原行号
+  visibleEmpty: boolean; // 有可见上下文但一条可执行行都看不到（筛选零命中 / 全空）
+  visibleConfiguredRows: number[]; // 配置范围 ∩ 当前可见
+  hiddenConfiguredRows: number[]; // 配置范围中当前不可见的原行号（用于发现同数不同集合）
+  pendingRows: number[]; // journal 中未完成且仍在配置范围内的原行号（含待对账）
+  pendingResumeRows: number[]; // 待续跑：未完成、无 taskId、在配置范围内
+  pendingReconcileRows: number[]; // 待对账：未完成、带 taskId、在配置范围内（不承诺新请求或扣费）
+  completedRows: number[]; // journal 中已完成且仍在配置范围内的原行号
+  unfinishedOutsideRows: number[]; // journal 未完成但不在当前配置范围的原行号
+  hasUnreconciled: boolean;
+  willConfirmFullRerun: boolean; // 上次全部完成，再次生成前会先确认并重新消耗对应积分
   rows: TaskRowInfo[];
   settings: BatchSettings;
   journal: BatchJournal | null;
@@ -176,12 +230,26 @@ export function taskPlanOf(doc: CanvasDoc, genId: string, opts: { visibleRows?: 
   const perRowCandidates = counts.length === 1 ? counts[0] : (runInfos[0]?.candidates ?? 1);
   const candidatesUniform = counts.length <= 1;
   const plannedImages = gen.kind === "image" && candidatesKnown ? runInfos.reduce((n, x) => n + x.candidates, 0) : null;
-  const visibleRows = opts.visibleRows || [];
+  const visibleProvided = opts.visibleRows !== undefined;
+  const visibleRows = visibleProvided ? [...new Set((opts.visibleRows || []).filter((n) => Number.isFinite(n)))] : infos.map((x) => x.originalRow);
   const visibleSet = new Set(visibleRows);
-  const visibleTaskCount = visibleRows.length ? infos.filter((x) => visibleSet.has(x.originalRow) && x.hasContent).length : taskCount;
+  const visibleTaskRows = infos.filter((x) => visibleSet.has(x.originalRow) && x.hasContent).map((x) => x.originalRow);
+  const visibleTaskCount = visibleTaskRows.length;
+  const visibleEmpty = visibleProvided && visibleTaskCount === 0;
+  const visibleConfiguredRows = runRows.filter((row) => visibleSet.has(row));
+  const hiddenConfiguredRows = runRows.filter((row) => !visibleSet.has(row));
   const running = !!opts.running || !!journal?.rows.some((r) => r.status === "running");
   const hasResumable = !!journal && journal.rows.some((r) => r.status !== "completed");
   const hasFullCompleted = !!journal && journal.rows.length > 0 && journal.rows.every((r) => r.status === "completed");
+  const willConfirmFullRerun = !!journal && !hasResumable && hasFullCompleted && runRows.length > 0;
+  const scopeSet = new Set(runRows);
+  const jrRows = journal?.rows || [];
+  const unfinishedInScope = jrRows.filter((row) => scopeSet.has(row.row) && row.status !== "completed");
+  const pendingRows = [...new Set(unfinishedInScope.map((x) => x.row))].sort((a, b) => a - b);
+  const pendingReconcileRows = [...new Set(unfinishedInScope.filter((x) => !!x.taskId).map((x) => x.row))].sort((a, b) => a - b);
+  const pendingResumeRows = [...new Set(unfinishedInScope.filter((x) => !x.taskId).map((x) => x.row))].sort((a, b) => a - b);
+  const completedRows = [...new Set(jrRows.filter((row) => scopeSet.has(row.row) && row.status === "completed").map((x) => x.row))].sort((a, b) => a - b);
+  const unfinishedOutsideRows = [...new Set(jrRows.filter((row) => !scopeSet.has(row.row) && row.status !== "completed").map((x) => x.row))].sort((a, b) => a - b);
   let scopeText = "";
   if (!runRows.length) scopeText = "当前范围没有可执行的行";
   else if (gen.kind === "image" && candidatesKnown) {
@@ -195,7 +263,11 @@ export function taskPlanOf(doc: CanvasDoc, genId: string, opts: { visibleRows?: 
     tables: upstreamTablesOf(doc, genId).map((n) => n.id),
     rowCount: rows.length, taskCount, skippedEmpty: rows.length - taskCount,
     perRowCandidates, candidatesUniform, candidatesKnown, plannedImages,
-    runRows, runCount: runRows.length, visibleRows, visibleTaskCount,
+    runRows, runCount: runRows.length, configuredRows: runRows, configuredCount: runRows.length,
+    visibleRows, visibleProvided, visibleTaskCount, visibleTaskRows, visibleEmpty,
+    visibleConfiguredRows, hiddenConfiguredRows,
+    pendingRows, pendingResumeRows, pendingReconcileRows, completedRows, unfinishedOutsideRows,
+    hasUnreconciled: pendingReconcileRows.length > 0, willConfirmFullRerun,
     rows: infos, settings, journal, hasJournal: !!journal && journal.rows.length > 0, running,
     hasResumable, hasFullCompleted, scopeText,
     ...(runRows.length ? {} : { emptyHint: rows.length ? "当前范围里没有可执行的提示或素材" : "上游表格还没有行" }),

@@ -44,7 +44,7 @@ function tableNode(extra = {}) {
     return {
         id: 't1', kind: 'table', x: 0, y: 0, w: 500, h: 320, text: '咖啡杯系列',
         data: {
-            table: { kind: 'table', version: 1, title: '咖啡杯系列', columns, roles, rows, sourceId: 'src' },
+            table: { kind: 'table', version: 1, title: '咖啡杯系列', columns, roles, rows, rowIds: rows.map((_, i) => 'row-e' + (i + 1)), sourceId: 'src' },
             gen: { title: '咖啡杯系列', prompt: '', params: {}, hist: [], hi: 0, order: ['e1'] },
         },
     };
@@ -148,9 +148,9 @@ function rowOutput(req) {
         const doc = batchDoc();
         const base = clone(doc);
         base.nodes.push(
-            { id: 'n-row-1', kind: 'image', x: 300, y: 0, w: 240, h: 240, text: '', data: { batchOf: 'g1', tableRow: 1, rowText: '图片名称：白底主图\n提示词：' + PROMPTS[0], gen: { title: '图片 · 白底主图', prompt: '', params: { model: SPEC.id }, hist: [], hi: 0, order: [] } } },
-            { id: 'n-row-2', kind: 'image', x: 300, y: 280, w: 240, h: 240, text: '', data: { batchOf: 'g1', tableRow: 2, rowText: '图片名称：手持场景\n提示词：' + PROMPTS[1], gen: { title: '图片 · 手持场景', prompt: '', params: { model: SPEC.id }, hist: [], hi: 0, order: [] } } },
-            { id: 'n-row-3', kind: 'image', x: 300, y: 560, w: 240, h: 240, text: '', data: { batchOf: 'g1', tableRow: 3, rowText: '图片名称：釉面细节\n提示词：' + PROMPTS[2], gen: { title: '图片 · 釉面细节', prompt: '', params: { model: SPEC.id }, hist: [], hi: 0, order: [] } } },
+            { id: 'n-row-1', kind: 'image', x: 300, y: 0, w: 240, h: 240, text: '', data: { batchOf: 'g1', tableRow: 1, tableId: 't1', tableRowId: 'row-e1', rowText: '图片名称：白底主图\n提示词：' + PROMPTS[0], gen: { title: '图片 · 白底主图', prompt: '', params: { model: SPEC.id }, hist: [], hi: 0, order: [] } } },
+            { id: 'n-row-2', kind: 'image', x: 300, y: 280, w: 240, h: 240, text: '', data: { batchOf: 'g1', tableRow: 2, tableId: 't1', tableRowId: 'row-e2', rowText: '图片名称：手持场景\n提示词：' + PROMPTS[1], gen: { title: '图片 · 手持场景', prompt: '', params: { model: SPEC.id }, hist: [], hi: 0, order: [] } } },
+            { id: 'n-row-3', kind: 'image', x: 300, y: 560, w: 240, h: 240, text: '', data: { batchOf: 'g1', tableRow: 3, tableId: 't1', tableRowId: 'row-e3', rowText: '图片名称：釉面细节\n提示词：' + PROMPTS[2], gen: { title: '图片 · 釉面细节', prompt: '', params: { model: SPEC.id }, hist: [], hi: 0, order: [] } } },
         );
         base.nodes.find((n) => n.id === 'g1').data.batch = {
             settings: { concurrency: 3, startRow: 1, manual: false, selected: [], failure: 'continue' },

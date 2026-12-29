@@ -474,7 +474,10 @@ export function DetailDrawer({ ctl, nodeId, row, order, onMove, onClose, storybo
           <div className="tdd-pane-title">本次结果</div>
           {sources.map((src) => {
             const rr = src.rows.get(row + 1);
-            if (!rr) return <div className="tdd-group" key={src.genId}><label>{src.genTitle}</label><div className="tdd-none">这一行还没有结果</div></div>;
+            if (!rr) {
+              if (src.unreliable) return <div className="tdd-group" key={src.genId} data-result-gen={src.genId} data-result-unreliable><label>{src.genTitle}</label><div className="tdd-none">表格行已变化，无法确认结果对应当前哪一行；旧结果节点仍保留在画布，请查看下游任务核对。</div></div>;
+              return <div className="tdd-group" key={src.genId}><label>{src.genTitle}</label><div className="tdd-none">这一行还没有结果</div></div>;
+            }
             return <div className="tdd-group" key={src.genId} data-result-gen={src.genId}>
               <label>{src.genTitle} · {rr.status === "completed" ? (rr.stale ? "上次结果" : "已完成") : rr.status === "failed" ? "生成失败" : rr.status === "running" ? "生成中" : "待生成"}</label>
               {rr.urls.length ? <div className="tdd-thumbs">{rr.urls.map((u, i) => <span key={u + i} className="tdd-thumb" title={`结果 ${i + 1}`}><PreviewImg src={u} width={TABLE_CELL_PREVIEW_W * 1.5} title={`结果 ${i + 1}`} /></span>)}</div> : null}
