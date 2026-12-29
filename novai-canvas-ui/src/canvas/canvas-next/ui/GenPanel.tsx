@@ -15,6 +15,9 @@ import { stopGate } from "../restore";
 import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
 import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, expandGroupInputs, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
+import { downstreamGens, isStoryboardTable, taskPlanOf } from "../tableWorkflow";
+import { createDownstreamGen, openTaskPanel } from "./tableActions";
+import { storyboardPipeline } from "../tableFlow";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
 import { connSnapTarget } from "../connTarget";
@@ -505,18 +508,40 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   else if (node.kind === "audio" && out) items = [tagBtn(), <span key="s" className="vsep" />, B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store))];
   // 多维表格：文件类操作（复制 / 导入 / 全屏）放顶部浮条，表内编辑（加行加列 / 分镜出片）留在节点底部 .tfoot。
   // 复制与导入走自定义事件交回 TableNodeBody，那里才有 CsvImportDialog 和 csvFromTable。
-  else if (node.kind === "table") items = [
-    B("table-full", "expand", "全屏编辑表格", "全屏", () => window.dispatchEvent(new CustomEvent("cn:tabledoc", { detail: node.id }))),
-    B("csv-copy", "copy", "把整张表（不含输入通道列）复制成 CSV，第一行是列名", "复制 CSV", () => window.dispatchEvent(new CustomEvent("cn:tablecsv", { detail: { id: node.id, action: "copy" } }))),
-    B("csv-import", "upload", "粘贴 CSV / TSV 替换整张表（保留标题、输入通道模式和列用途）", "导入 CSV", () => window.dispatchEvent(new CustomEvent("cn:tablecsv", { detail: { id: node.id, action: "import" } }))),
-    // 解析出来的分镜表（连着原视频）：再多两颗「重新解析」「定位原视频」
-    ...(() => {
-      const src = sourceVideoOf(store, node.id);
-      return src ? [<span key="s2" className="vsep" />,
-        B("reparse", "redo", "重新解析：按当前解析设置再解析一次原视频，生成一张新表", "重新解析", () => void parseMedia(ctl, src)),
-        B("locate-src", "link", "定位原视频", "定位原视频", () => ctl.focusNode(src.id))] : [];
-    })(),
-  ];
+  else if (node.kind === "table") {
+    const gens = downstreamGens(store.state.doc, node.id);
+    const imgs = gens.filter((g) => g.kind === "image");
+    const vids = gens.filter((g) => g.kind === "video");
+    const taskLabel = imgs.length ? (imgs.length === 1 ? "查看图片任务" : "查看任务") : vids.length ? "查看视频任务" : "连接生成节点";
+    const srcNode = tableOf(node).sourceId ? store.state.doc.nodes.find((n) => n.id === tableOf(node).sourceId) : undefined;
+    const sb = isStoryboardTable(store.state.doc, node);
+    const taskMenu = (anchor: Element) => openPop(anchor, (close) => <>
+      <div className="mh">{gens.length ? "生成节点" : "连接生成节点"}</div>
+      {gens.map((g) => <button key={g.id} className="mi" data-open-task={g.id} onClick={() => { close(); openTaskPanel(ctl, g.id); }}><Icon name={g.kind === "image" ? "image" : "video"} size="s" /><span>{g.kind === "image" ? "查看图片任务" : "查看视频任务"}<span className="d">{genOf(g).title}</span></span></button>)}
+      {!imgs.length ? <button className="mi" data-connect-gen="image" onClick={() => { close(); createDownstreamGen(ctl, node.id, "image"); }}><Icon name="image" size="s" /><span>连接图片节点<span className="d">新建图片节点并连到这张表，可撤销</span></span></button> : null}
+      {!vids.length ? <button className="mi" data-connect-gen="video" onClick={() => { close(); createDownstreamGen(ctl, node.id, "video"); }}><Icon name="video" size="s" /><span>连接视频节点<span className="d">新建视频节点并连到这张表，可撤销</span></span></button> : null}
+    </>, "down", "left");
+    const moreMenu = (anchor: Element) => openPop(anchor, (close) => <>
+      <div className="mh">表格更多</div>
+      <button className="mi" data-act="table-csv-copy" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:tablecsv", { detail: { id: node.id, action: "copy" } })); }}><Icon name="copy" size="s" /><span>复制 CSV<span className="d">不含输入通道列，第一行是列名</span></span></button>
+      <button className="mi" data-act="table-csv-import" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:tablecsv", { detail: { id: node.id, action: "import" } })); }}><Icon name="upload" size="s" /><span>导入 CSV / TSV<span className="d">替换整张表，保留标题、通道模式和列用途</span></span></button>
+      {!sb ? <button className="mi" data-act="storyboard-flow" onClick={() => { close(); storyboardPipeline(store, node.id); }}><Icon name="video" size="s" /><span>分镜出片<span className="d">会补首帧 / 尾帧列并接出首帧图、分镜视频节点</span></span></button> : null}
+      {srcNode ? <button className="mi" data-act="table-locate-source" onClick={() => { close(); ctl.focusNode(srcNode.id); }}><Icon name="pin" size="s" /><span>定位来源<span className="d">{genOf(srcNode).title}</span></span></button> : null}
+    </>, "down", "left");
+    items = [
+      <FloatMenuButton key="table-task" icon={imgs.length ? "image" : vids.length ? "video" : "link"} label={taskLabel} title={`${taskLabel}：已有下游直达原有批量设置；没有下游时再选择新建并连线`} data={{ "data-tb": "table-task", "data-tip": taskLabel }} onClick={(e) => taskMenu(e.currentTarget)} />,
+      <FloatMenuButton key="table-review" icon="fit" label="审查" title="审查这张表：通道 / 模式 / 行数 / 输入编号 / 空行 / 下游模型参考图上限 / 批量失败行（只读检查，不发请求）" data={{ "data-tb": "table-review", "data-tip": "审查这张表" }} onClick={() => window.dispatchEvent(new CustomEvent("cn:tablereview", { detail: node.id }))} />,
+      ...(sb ? [<FloatMenuButton key="storyboard-flow" icon="video" label="分镜出片" title="接出「首帧图」和「分镜视频」两个节点：先逐行出首帧并填回表格，再逐行出视频" data={{ "data-tb": "storyboard-flow", "data-tip": "分镜出片" }} onClick={() => storyboardPipeline(store, node.id)} />] : []),
+      <FloatMenuButton key="table-more" icon="more" label="更多" title="更多：CSV 复制 / 导入、分镜出片、定位来源" data={{ "data-tb": "table-more", "data-tip": "更多" }} onClick={(e) => moreMenu(e.currentTarget)} />,
+      // 解析出来的分镜表（连着原视频）：再多两颗「重新解析」「定位原视频」
+      ...(() => {
+        const src = sourceVideoOf(store, node.id);
+        return src ? [<span key="s2" className="vsep" />,
+          B("reparse", "redo", "重新解析：按当前解析设置再解析一次原视频，生成一张新表", "重新解析", () => void parseMedia(ctl, src)),
+          B("locate-src", "link", "定位原视频", "定位原视频", () => ctl.focusNode(src.id))] : [];
+      })(),
+    ];
+  }
   if (!items.length) return null;
   // 位置仍由 SelectionUI 用屏幕坐标算（pos.tb），这里只换外观/动效；
   // #ntb 在 .cn-root 层、不在画布 world 缩放下，所以显式 scale:1（别被 --zinv 放大）
@@ -1331,13 +1356,21 @@ function BatchPanel({ node }: { node: CanvasNode }) {
   // 生成节点自身连的图会占参考图名额：预览 / 行提醒都要用和真实请求同一个 reserved
   const reservedRefs = ownRefCount(doc, node.id, node.kind as GenKind);
   const refWarns = [...new Set(rows.filter((r) => todo.has(r.row)).flatMap((r) => planRow(node.kind as GenKind, g.params, m, r, reservedRefs).warnings).filter((w) => w.includes("参考图超过") || w.includes("不支持参考图") || w.includes("参考图名额已被")))];
+  const plan = taskPlanOf(doc, node.id, { running: !!store.state.runtime[node.id], model: m || undefined });
   return <div className="gp-batch">
     <div className="bh"><Icon name="grid" size="s" /><b>生成输入</b><span className="tnum">{s.manual ? `独立运行 · 已选 ${s.selected.filter((x) => rows.some((r) => r.row === x)).length}/${rows.length}` : `批量 ${todo.size} 行 · 首批 ${Math.min(s.concurrency, todo.size)}`}</span><span className="sp" />{journal ? <button className="linkbtn" onClick={() => store.updateNode(node.id, (n) => withBatch(n, { journal: null }))} title="清除上次运行记录，下次从头生成">重置记录</button> : null}</div>
+    {plan ? <div className="gp-plan" data-batch-plan>
+      <span className="gp-plan-row" data-plan-tasks>任务 {plan.taskCount} 行{plan.skippedEmpty ? `（已剔除 ${plan.skippedEmpty} 个空行）` : ""}</span>
+      <span className="gp-plan-row" data-plan-candidates>每行 {plan.kind === "image" ? (!plan.candidatesKnown ? "张数待定" : plan.candidatesUniform ? `${plan.perRowCandidates} 张` : "按行不同") : "1 条"}</span>
+      {plan.kind === "image" ? <span className="gp-plan-row" data-plan-total>{plan.plannedImages != null ? `计划 ${plan.plannedImages} 张` : "计划张数待定（模型能力未知）"}</span> : null}
+      <span className="gp-plan-row" data-run-scope>本次执行 {plan.runCount} 行{plan.runRows.length ? `（原行号 ${plan.runRows.join("、")}）` : ""}</span>
+      {journal ? <span className="gp-plan-row" data-journal-count>上次记录完成 {journal.rows.filter((r) => r.status === "completed").length}/{journal.rows.length} 行</span> : null}
+    </div> : null}
     {inputWarns.map((w) => <div className="gp-warn" data-warn="table-input" key={w}><Icon name="alert" size="s" /><span>{w}</span></div>)}
     {refWarns.map((w) => <div className="gp-warn" data-warn="ref-limit" key={w}><Icon name="alert" size="s" /><span>{w}</span></div>)}
     <div className="blist">
       {rows.map((r) => { const j = stOf(r.row); const sel = s.manual ? s.selected.includes(r.row) : first.includes(r.row); return (
-        <button key={r.row} className={"brow" + (sel ? " sel" : "") + (todo.has(r.row) ? "" : " skip") + (s.manual ? "" : " dim")} onClick={() => { if (!s.manual) return; setS({ selected: s.selected.includes(r.row) ? s.selected.filter((x) => x !== r.row) : [...s.selected, r.row].sort((a, b) => a - b) }); }}>
+        <button key={r.row} data-original-row={r.row} data-run-row={todo.has(r.row) ? "1" : "0"} title={r.text ? r.text.slice(0, 600) : "这一行没有提示内容"} className={"brow" + (sel ? " sel" : "") + (todo.has(r.row) ? "" : " skip") + (s.manual ? "" : " dim")} onClick={() => { if (!s.manual) return; setS({ selected: s.selected.includes(r.row) ? s.selected.filter((x) => x !== r.row) : [...s.selected, r.row].sort((a, b) => a - b) }); }}>
           <span className="n tnum">{r.row}</span>
           <span className="md">{r.media.slice(0, 3).map((md) => <RowThumb key={md.nodeId} src={md.src} kind={md.kind} />)}</span>
           <p>{(() => { const pl = planRow(node.kind as GenKind, g.params, m, r, reservedRefs); const pp = pl.params as { mode?: string; dur?: number; ratio?: string }; const tags = [r.label, node.kind === "video" && pp.mode !== (g.params as { mode?: string }).mode ? pp.mode : null, r.dur != null && node.kind === "video" ? pp.dur + "s" : null, r.ratio ? pp.ratio : null].filter(Boolean); return <>{tags.length ? <b className="btag">{tags.join(" · ")}</b> : null}{tags.length && r.text ? " · " : null}{r.text || (r.media.length ? "仅媒体输入" : "")}{pl.warnings.length ? <i className="bwarn" title={pl.warnings.join("\n")}> · {pl.warnings[0]}</i> : j?.warn ? <i className="bwarn" title={j.warn}> · {j.warn}</i> : null}</>; })()}</p>
@@ -1351,6 +1384,7 @@ function BatchPanel({ node }: { node: CanvasNode }) {
       <button className={"tg" + (s.manual ? " on" : "")} onClick={() => setS({ manual: !s.manual })}>独立运行</button>
       <button className="tg" title="某一行失败后的处理" onClick={() => setS({ failure: s.failure === "stop" ? "continue" : "stop" })}>{s.failure === "stop" ? "遇错停止" : "遇错继续"}</button>
       {node.kind === "video" ? <button className={"tg" + (s.chain ? " on" : "")} data-act="chain" title="镜头串联：上一行视频的最后一帧作为下一行的首帧（这一行自己有首帧时不替换），按顺序逐行生成" onClick={() => setS({ chain: !s.chain })}>镜头串联</button> : null}
+      {node.kind === "image" && !cands.length ? <span className="tg muted" data-fill-none title="表内没有图片列，结果只保留在画布的结果节点">结果在画布查看</span> : null}
       {node.kind === "image" && cands.length ? <button className={"tg" + (fill ? " on" : "")} data-act="fill" title="出图后把每行的结果填回表格的图片列，下游视频节点就能按行读到首帧" onClick={(e) => openPop(e.currentTarget, (close) => <>
         <div className="mh">结果填回表格</div>
         <button className={"mi" + (s.fill === undefined ? " on" : "")} onClick={() => { close(); setS({ fill: undefined }); }}><span>自动<span className="d">有空着的「首帧」列就填回去</span></span></button>

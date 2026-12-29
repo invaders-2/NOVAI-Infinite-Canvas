@@ -3919,3 +3919,95 @@ body:has([data-tabledoc]) #pop{z-index:90}
   .cn-root .lightbox .lb-pct[data-tip]:hover:after{transition:none}
   .cn-root #tl button.logo{transition:none}
 }
+
+
+/* ==== 通用多维表格第一期：冻结 / 勾选 / 就近编辑 / 画册封面 / 来源摘要 / 定位返回 ==== */
+.cn-root .tgrid th.trownum,.cn-root .tgrid td.trownum{position:sticky;left:0;z-index:2;width:48px;min-width:48px;max-width:48px;background:var(--card);text-align:center;vertical-align:middle;font-size:11px;color:var(--fg3)}
+.cn-root .tgrid thead th.trownum{z-index:4;background:var(--card-hi)}
+.cn-root .tgrid th.trownum .h{display:flex;align-items:center;justify-content:center;gap:2px;height:46px;padding:0 2px;flex-direction:row}
+.cn-root .tgrid td.trownum input[type=checkbox],.cn-root .tgrid th.trownum input[type=checkbox]{accent-color:var(--solid);margin:0 1px 0 0;width:13px;height:13px;vertical-align:middle}
+.cn-root .tgrid td.trownum .tnum{font-size:11px;color:var(--fg3)}
+.cn-root .tgrid th.freeze-label,.cn-root .tgrid td.freeze-label{position:sticky;left:48px;z-index:2;background:var(--card)}
+.cn-root .tgrid thead th.freeze-label{z-index:4;background:var(--card-hi)}
+.cn-root .tgrid tbody tr:hover td.freeze-label{background:color-mix(in srgb,var(--card) 94%,var(--ink))}
+.cn-root .tgrid tbody td.freeze-label.is-sel{background:color-mix(in srgb,var(--card) 84%,var(--hi))}
+.cn-root .tgrid tbody tr.is-checked td{background:color-mix(in srgb,var(--hi) 7%,var(--card))}
+.cn-root .tgrid tbody tr.is-checked td.trownum,.cn-root .tgrid tbody tr.is-checked td.freeze-label{background:color-mix(in srgb,var(--hi) 9%,var(--card))}
+@media (max-width:720px){.cn-root .tgrid th.freeze-label,.cn-root .tgrid td.freeze-label{position:static;left:auto}}
+.cn-root .tgrid td .tcelltext{position:relative;min-height:40px;max-height:480px;overflow:auto;padding:9px 10px;font-size:12px;line-height:1.5;color:var(--fg1);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;cursor:default}
+.cn-root .tgrid td .tcelltext .tcell-expand{position:sticky;bottom:0;float:right;width:20px;height:20px;border-radius:6px;display:grid;place-items:center;background:var(--sunken);color:var(--fg2);opacity:0;transition:opacity var(--d-feedback) var(--e-std)}
+.cn-root .tgrid td:hover .tcelltext .tcell-expand{opacity:1}
+.cn-root .tcell-editor{position:fixed;z-index:96;display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:14px;background:var(--card-hi);-webkit-backdrop-filter:blur(44px) saturate(170%);backdrop-filter:blur(44px) saturate(170%);box-shadow:0 18px 48px rgba(0,0,0,.24),0 2px 8px rgba(0,0,0,.12);color:var(--fg);max-width:calc(100vw - 16px)}
+.cn-root .tcell-editor .tce-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;color:var(--fg)}
+.cn-root .tcell-editor .tce-head span{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cn-root .tcell-editor .tce-head small{font-size:10.5px;color:var(--fg3);white-space:nowrap}
+.cn-root .tcell-editor .tce-ratios{display:flex;flex-wrap:wrap;gap:4px}
+.cn-root .tcell-editor .tce-ratios button{height:24px;padding:0 8px;border-radius:7px;background:var(--sunken);color:var(--fg2);font-size:11px}
+.cn-root .tcell-editor .tce-ratios button.on{background:var(--solid);color:var(--on-solid)}
+.cn-root .tcell-editor textarea{width:100%;min-height:120px;max-height:300px;resize:vertical;padding:9px 10px;border:0;border-radius:9px;background:var(--sunken);color:var(--fg);font:12px/1.55 var(--font);outline:none}
+.cn-root .tcell-editor .tce-foot{display:flex;justify-content:flex-end;gap:6px}
+.cn-root .tfoot.bare{visibility:hidden;pointer-events:none}
+.cn-root .tnode .nhead .texpand{flex:none;width:22px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--fg2);background:transparent}
+.cn-root .tnode .nhead .texpand:hover{background:var(--hover);color:var(--fg)}
+.cn-root .tsource{margin:0;padding:4px 12px 6px;font-size:11.5px;color:var(--fg2);background:var(--card);flex:0 0 auto}
+.cn-root .tsource summary{display:flex;align-items:baseline;gap:8px;cursor:pointer;list-style:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .tsource summary::-webkit-details-marker{display:none}
+.cn-root .tsource summary span{color:var(--fg);flex:none}
+.cn-root .tsource summary em{font-style:normal;color:var(--fg3);overflow:hidden;text-overflow:ellipsis;min-width:0}
+.cn-root .tsource-body{padding:6px 0 2px;display:flex;flex-direction:column;gap:6px}
+.cn-root .tsource-body p,.cn-root .tsource-prompt{margin:0;font-size:12px;line-height:1.55;color:var(--fg2);white-space:pre-wrap;overflow-wrap:anywhere}
+.cn-root .tsource-pop{width:360px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:8px;padding:4px}
+.cn-root .tsource-pop .btn{align-self:flex-start;display:inline-flex;align-items:center;gap:4px}
+.cn-root .tsource-thumbs{display:flex;flex-wrap:wrap;gap:4px}
+.cn-root .tsource-thumbs img,.cn-root .tsource-thumbs .mi-ph{width:36px;height:36px;border-radius:7px;object-fit:cover;background:var(--sunken);display:grid;place-items:center;color:var(--fg3)}
+.cn-root .tv-bar-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.cn-root .tv-bar-row .sp{flex:1}
+.cn-root .tv-selection{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--fg3);min-height:24px}
+.cn-root .tv-selection .btn{height:24px;padding:0 8px;border-radius:7px;font-size:11px}
+.cn-root .tv-selection .linkbtn{color:var(--hi);font-size:11px;margin-left:4px}
+.cn-root .tv-selection .tplan{color:var(--fg2)}
+.cn-root .tv-selection .tplan-warn{color:var(--fg2);background:var(--sunken);padding:1px 6px;border-radius:6px}
+.cn-root .gp-batch .gp-plan{display:flex;flex-wrap:wrap;gap:4px 10px;padding:6px 10px;border-radius:9px;background:var(--sunken);font-size:11px;color:var(--fg2);line-height:1.5}
+.cn-root .gp-batch .gp-plan-row{white-space:nowrap}
+
+/* 通用画册卡片：封面来源角标、多图翻页、标题 + 最多两个短属性 */
+.cn-root .tc-cover.fit-contain img{object-fit:contain}
+.cn-root .tc-cover.fit-cover img{object-fit:cover}
+.cn-root .tcard.generic .tc-cover{background:var(--sunken)}
+.cn-root .tcard.textonly{background:var(--card-hi)}
+.cn-root .tcard.textonly .tc-body{padding-top:12px}
+.cn-root .tc-title-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.cn-root .tc-title{font-size:12.5px;font-weight:600;color:var(--fg);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cn-root .tcards.full .tc-title{font-size:13px}
+.cn-root .tc-title-row .tc-orig,.cn-root .tc-cover .tc-orig{position:absolute;left:8px;bottom:8px;height:18px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;font-size:10.5px;background:#0000008c;color:#fff;letter-spacing:.02em}
+.cn-root .tc-title-row .tc-orig{position:static;background:var(--sunken);color:var(--fg3);flex:none}
+.cn-root .tc-badge{position:absolute;left:8px;top:8px;height:18px;padding:0 6px;border-radius:6px;display:inline-flex;align-items:center;font-size:10.5px;background:#0000008c;color:#fff}
+.cn-root .tc-pager{position:absolute;right:8px;bottom:8px;display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:999px;background:#0000008c;color:#fff}
+.cn-root .tc-pager button{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;color:#fff}
+.cn-root .tc-pager button:hover{background:#ffffff22}
+.cn-root .tc-pager em{font-style:normal;font-size:10.5px;padding:0 4px}
+.cn-root .tc-noresult{position:absolute;inset:0;display:grid;place-items:center;font-size:11.5px;color:var(--fg3);background:var(--sunken)}
+.cn-root .tc-attrs{display:flex;flex-wrap:wrap;gap:4px}
+.cn-root .tc-attr{padding:1px 6px;border-radius:6px;font-size:11px;color:var(--fg2);background:var(--sunken);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* 详情抽屉：宽屏并排看参考与结果，窄屏上下排列 */
+.cn-root .td-drawer:has(.tdd-compare){width:min(560px,calc(100% - 24px))}
+.cn-root .tdd-compare{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;margin:0 0 12px}
+@media (max-width:900px){.cn-root .tdd-compare{grid-template-columns:1fr}}
+.cn-root .tdd-pane{min-width:0;border-radius:12px;background:var(--sunken);padding:10px;display:flex;flex-direction:column;gap:8px}
+.cn-root .tdd-pane-title{font-size:12px;font-weight:600;color:var(--fg)}
+.cn-root .tdd-group{display:flex;flex-direction:column;gap:4px;min-width:0}
+.cn-root .tdd-group>label{font-size:11px;color:var(--fg3);line-height:1.4}
+.cn-root .tdd-thumbs{display:flex;flex-wrap:wrap;gap:6px}
+.cn-root .tdd-thumb{width:72px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.cn-root .tdd-thumb img,.cn-root .tdd-thumb .mi-ph{width:72px;height:72px;object-fit:cover;border-radius:8px;background:var(--card);display:grid;place-items:center;color:var(--fg3)}
+.cn-root .tdd-thumb em{font-style:normal;font-size:10px;color:var(--fg3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .tdd-none{font-size:11.5px;color:var(--fg3);line-height:1.5}
+.cn-root .tdd-err{font-size:11.5px;color:var(--bad);line-height:1.5;overflow-wrap:anywhere}
+.cn-root .tdd-warn{font-size:11px;color:var(--fg2);line-height:1.5}
+.cn-root .tdd-pane .btn{height:24px;padding:0 8px;font-size:11px;align-self:flex-start;display:inline-flex;align-items:center;gap:4px}
+
+/* 定位结果后的「返回表格」浮条 */
+.table-return-chip{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:95;display:flex;align-items:center;gap:6px;padding:5px;border-radius:999px;background:var(--card-hi,#1f1f1f);box-shadow:0 10px 28px rgba(0,0,0,.24),0 2px 6px rgba(0,0,0,.12);-webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px)}
+.table-return-chip button{height:30px;padding:0 12px;border-radius:999px;display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--fg,#fff);background:var(--sunken,rgba(255,255,255,.1))}
+.table-return-chip button:hover{background:var(--hover,rgba(255,255,255,.16))}

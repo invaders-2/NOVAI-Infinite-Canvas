@@ -1073,7 +1073,7 @@ export async function runTextToTable(store: CanvasStore, id: string): Promise<bo
       }
     }
     if (mode === "storyboard") t = withStoryboardMedia({ ...t, columns: t.columns.length ? t.columns : STORYBOARD_COLUMNS });
-    const title = mode === "storyboard" ? "分镜表" : "多维表格";
+    const title = mode === "storyboard" ? "分镜表" : (genOf(node).title && genOf(node).title !== "文本" ? genOf(node).title : "多维表格");
     // 重新出表：手动放进首帧 / 尾帧等图片列的图按行保留（列名相同才算）；组里的图不进数据列，只走输入通道
     const channelIds = new Set(baseChannels.map((ch) => ch.id));
     const autoList = [...autoModes].filter((x) => channelIds.has(x) && inputModes[x]);
@@ -1295,7 +1295,11 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
         await new Promise((r) => setTimeout(r, waitMs()));
         ok = await runOne();
       }
-      if (ok) return undefined;
+      if (ok) {
+        // 重跑复用同一结果节点时刷新运行时行文本：原行改过再成功后不再被标成「上次结果」
+        store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), rowText: row.text } }));
+        return undefined;
+      }
       const after = store.node(target.id);
       return (after ? genOf(after).err : "") || "生成失败";
     } finally {

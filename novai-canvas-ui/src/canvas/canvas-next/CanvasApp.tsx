@@ -7,6 +7,7 @@
  */
 import { TextDocLayer } from "./ui/TextDoc";
 import { TableDocLayer } from "./ui/TableNode";
+import { TableReturnChip } from "./ui/tableReturn";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { addFiles, DOC_ACCEPT, pasteAssetInbox, pasteFromSystem } from "./actions";
 import { repairAgentRefBoxes, repairSkewedMediaBoxes } from "./mediaBoxRepair";
@@ -283,6 +284,7 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
       <Lightbox />
       <TextDocLayer />
       <TableDocLayer />
+      <TableReturnChip />
       <OverlayHost />
       </Root>
     </CtlCtx.Provider>
