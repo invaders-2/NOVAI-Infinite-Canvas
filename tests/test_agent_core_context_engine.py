@@ -481,14 +481,15 @@ class ThreadHistoryTest(unittest.TestCase):
                  "text": "第%d条 " % index + "话" * size} for index in range(count)]
 
     def test_summary_covers_old_messages_and_dropped_is_reported(self):
-        build = ce.assemble("系统", "继续", None, history=self.history(),
+        # 200 条而不是 60 条：窗口空余额度会借给历史，要真正超出预算才检验「如实报 dropped」
+        build = ce.assemble("系统", "继续", None, history=self.history(200),
                             thread_summary="之前定了 3:4 竖版", summary_upto=40, context_max=32000)
         text = "\n".join(str(m.get("content") or "") for m in build.messages)
         self.assertIn("之前定了 3:4 竖版", text)
-        self.assertIn("第59条", text, "最新一条原文要带上")
+        self.assertIn("第199条", text, "最新一条原文要带上")
         self.assertNotIn("第39条", text, "被摘要覆盖的消息不再重复进原文")
         self.assertGreater(build.history_dropped, 0, "预算放不下的条数要如实报出来")
-        self.assertLess(build.history_dropped, 60 - 40 + 1, "只报摘要之后没进来的那些，不把已覆盖的算进去")
+        self.assertLess(build.history_dropped, 200 - 40 + 1, "只报摘要之后没进来的那些，不把已覆盖的算进去")
         self.assertLessEqual(build.used, ce.Budget(32000).usable)
 
     def test_all_messages_fit_is_not_reported_as_dropped(self):
@@ -506,6 +507,24 @@ class ThreadHistoryTest(unittest.TestCase):
                             thread_summary="摘要", summary_upto=99, context_max=32000)
         self.assertEqual(build.history_dropped, 0)
         self.assertTrue(any(m["role"] == "user" for m in build.messages))
+
+
+class LongConversationContextTests(unittest.TestCase):
+    def test_long_history_message_is_not_hard_cut_at_4000_chars(self):
+        text = "需求：" + "很长的要求" * 1500  # 7500+ 字，超过旧的 4000 字硬截断
+        picked = ce.select_history([{"role": "user", "text": text}], cap_tokens=12000)
+        self.assertEqual(len(picked["recent"]), 1)
+        self.assertEqual(picked["recent"][0]["text"], text)
+
+    def test_unused_budget_is_lent_to_history(self):
+        # 32k 窗口下旧的 history 固定只有 8k token；没有录音 / 画布内容时，应把空额度借给历史
+        history = [{"role": "user" if i % 2 == 0 else "assistant", "text": "第%d条 " % i + "话" * 300}
+                   for i in range(40)]
+        build = ce.assemble("系统", "继续", None, history=history, context_max=32000)
+        self.assertGreater(len(build.messages), 1)
+        self.assertIn("第0条", "\n".join(str(m.get("content") or "") for m in build.messages),
+                      "窗口有富余时，较早的对话原文应该还在，不应该只留最近几条")
+        self.assertEqual(build.history_dropped, 0)
 
 
 if __name__ == "__main__":

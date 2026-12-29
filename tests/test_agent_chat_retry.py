@@ -61,6 +61,20 @@ class ChatTransientRetryTests(unittest.TestCase):
         self.assertIn("请求上游模型接口出错", ctx.exception.message)
         self.assertEqual(len(calls), 3, "1 次原始 + 2 次重试")
 
+    def test_summary_call_gets_longer_timeout(self):
+        captured = {}
+
+        async def fake_once(*args, **kwargs):
+            captured.update(kwargs)
+            return {"choices": [{"message": {"content": "摘要"}}]}
+
+        with patch.object(main, "_agent_chat_http_once", new=fake_once):
+            asyncio.run(main._agent_run_chat(CHAT, [{"role": "user", "content": "总结"}],
+                                             timeout_seconds=300.0))
+        self.assertEqual(captured.get("timeout_seconds"), 300.0)
+        self.assertEqual(main._AGENT_SUMMARY_TIMEOUT_SECONDS, 300.0)
+        self.assertGreater(main._AGENT_SUMMARY_TIMEOUT_SECONDS, main._AGENT_CHAT_TIMEOUT_SECONDS)
+
     def test_read_timeout_is_not_retried(self):
         calls = []
 

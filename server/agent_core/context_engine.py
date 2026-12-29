@@ -123,7 +123,9 @@ def select_history(messages: List[Dict[str, Any]], cap_tokens: int, summary: str
         role = str(item.get("role") or "").strip().lower()
         text = str(item.get("text") or "").strip()
         if role in ("user", "assistant") and text:
-            clean.append({"role": role, "text": text[:HISTORY_ITEM_MAX_CHARS]})
+            # 不再按固定 4000 字硬截断：长文消息只要预算放得下就整条带上；
+            # 预算放不下时由下面「单条超预算再截短」的兜底处理。
+            clean.append({"role": role, "text": text})
         else:
             clean.append(None)       # 占位：下标要和线程里的消息对得上
     start = max(0, min(int(summary_upto or 0), len(clean)))
@@ -811,7 +813,12 @@ def assemble(system_text: str, instruction: str, transcript: Optional[Transcript
     canvas_tokens = estimate_tokens(canvas_text)
     env_tokens = estimate_tokens(env_text)
 
-    history_cap = budget.cap("history")
+    # 对话历史额度：基础是窗口的 25%；但画布 / 转录这一轮没用掉的额度可以借给历史，
+    # 否则长对话在窗口还很空的时候就被 25% 的固定额度截断、把前面的长文丢掉了。
+    transcript_now = transcript_tokens(transcript) if transcript is not None else 0
+    spare_for_history = (budget.usable - system_tokens - memory_tokens - instruction_tokens
+                         - env_tokens - min(transcript_now, budget.cap("transcript")))
+    history_cap = max(budget.cap("history"), spare_for_history)
     picked = select_history(history or [], history_cap, thread_summary, summary_upto)
     build.history_dropped = int(picked["dropped"])
 

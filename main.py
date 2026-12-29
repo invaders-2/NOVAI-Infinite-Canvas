@@ -66927,7 +66927,8 @@ async def agent_run_compact(run_id: str, request: Request):
             raise HTTPException(status_code=400, detail="这个 run 没有可用的对话模型，无法做摘要（折叠已完成）")
         try:
             summary_text = await _agent_run_chat(chat, engine.summary_request(
-                transcript, upto, str(bus.get("goal") or "")))
+                transcript, upto, str(bus.get("goal") or "")),
+                timeout_seconds=_AGENT_SUMMARY_TIMEOUT_SECONDS)
         except Exception as exc:
             raise HTTPException(status_code=502, detail="摘要调用失败：%s" % exc)
         if str(summary_text or "").strip() and transcript.add_summary(upto, summary_text):
@@ -67824,12 +67825,16 @@ def _agent_non_stream_log_slow(model, elapsed_s):
           f"elapsed_s={elapsed_s:.1f}s（上限 {int(_AGENT_CHAT_TIMEOUT_SECONDS)}s）", flush=True)
 
 
-def _agent_chat_timeout():
-    return httpx.Timeout(connect=15.0, read=float(_AGENT_CHAT_TIMEOUT_SECONDS),
+def _agent_chat_timeout(read_seconds=None):
+    return httpx.Timeout(connect=15.0,
+                         read=float(read_seconds if read_seconds else _AGENT_CHAT_TIMEOUT_SECONDS),
                          write=30.0, pool=15.0)
 
 
 _AGENT_CHAT_TOTAL_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_CHAT_TOTAL_TIMEOUT", "120"))
+# 长对话的上下文 / 线程摘要是一次独立的长输出调用：真实耗时可到几分钟，不能套决策调用的 90/120 秒；
+# 否则摘要永远超时失败，长对话旧消息只能被静默丢掉（表现出来就是助手「忘了前面」「越聊越怪」）。
+_AGENT_SUMMARY_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_SUMMARY_TIMEOUT", "300"))
 # 网络抖动 / 连接被对端断开时，非流式决策调用在总预算内重试（0.5s、1.5s 退避 + 抖动）。
 # 只重试「连接层」错误（对端断开 / 读错误 / 连不上 / 连接超时），不重试 4xx/5xx、读超时与总超时。
 _AGENT_CHAT_TRANSIENT_RETRIES = 2
@@ -67864,7 +67869,8 @@ def _agent_apply_user_text_metadata(chat, body):
     return body
 
 
-async def _agent_chat_http_once(chat, messages, think_fields, tools=None, idempotency_key=None):
+async def _agent_chat_http_once(chat, messages, think_fields, tools=None, idempotency_key=None,
+                              timeout_seconds=None):
     """一次非流式 HTTP 请求（单独抽出来，外层用总时长兜底）。
 
     idempotency_key 只在同一次逻辑调用的重试之间复用：云网关按它把重试映射回第一次的结果，
@@ -67877,7 +67883,7 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None, idempo
     async with httpx.AsyncClient(
             http2=False, verify=_SSL_CONTEXT,
             **provider_httpx_proxy(chat.get("provider_cfg")),
-            timeout=_agent_chat_timeout()) as client:
+            timeout=_agent_chat_timeout(timeout_seconds)) as client:
         body = {"model": chat["model"], "messages": messages}
         apply_chat_think_fields(body, think_fields)
         if tools:
@@ -67893,12 +67899,14 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None, idempo
         return response.json()
 
 
-async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None):
+async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None,
+                                       timeout_seconds=None):
     """非流式模型调用：连接被断开等连接层错误，在总时长预算内重试两次。
 
     同一个 idempotency_key 贯穿几次尝试；云网关收到过一次完整结果后，重试直接拿回原结果，
     不再新开一单。4xx/5xx、读超时、总超时都不重试。"""
-    deadline = time.monotonic() + float(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
+    total_seconds = float(timeout_seconds) if timeout_seconds else float(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
+    deadline = time.monotonic() + total_seconds
     idempotency_key = secrets.token_hex(16)
     last_exc = None
     for attempt in range(_AGENT_CHAT_TRANSIENT_RETRIES + 1):
@@ -67908,7 +67916,8 @@ async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None):
         try:
             return await asyncio.wait_for(
                 _agent_chat_http_once(chat, messages, think_fields, tools=tools,
-                                      idempotency_key=idempotency_key),
+                                      idempotency_key=idempotency_key,
+                                      timeout_seconds=timeout_seconds),
                 timeout=remaining)
         except _AGENT_CHAT_TRANSIENT_EXCEPTIONS as exc:
             last_exc = exc
@@ -67926,21 +67935,27 @@ async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None):
     raise last_exc  # pragma: no cover
 
 
-async def _agent_run_chat(chat, messages):
-    """单次非流式对话调用（与 plan 同一套 provider/请求风格）。"""
+async def _agent_run_chat(chat, messages, timeout_seconds=None):
+    """单次非流式对话调用（与 plan 同一套 provider/请求风格）。
+
+    timeout_seconds 缺省沿用决策调用的 90 秒读超时 / 120 秒总预算；上下文摘要这类长调用
+    单独传更长的预算（见 _AGENT_SUMMARY_TIMEOUT_SECONDS）。"""
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
+    total_seconds = float(timeout_seconds) if timeout_seconds else float(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
+    read_seconds = float(timeout_seconds) if timeout_seconds else float(_AGENT_CHAT_TIMEOUT_SECONDS)
     non_stream_started = time.monotonic()
     try:
-        raw = await _agent_chat_http_with_retry(chat, messages, think_fields)
+        raw = await _agent_chat_http_with_retry(chat, messages, think_fields,
+                                                timeout_seconds=timeout_seconds)
     except asyncio.TimeoutError:
         _agent_decision_timeout_log("non_stream_total", _agent_chat_vision_key(chat),
-                                    _AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
-        raise AgentRunError(f"模型 {int(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)} 秒未返回"
+                                    total_seconds)
+        raise AgentRunError(f"模型 {int(total_seconds)} 秒未返回"
                             "（非流式总时长超时）", code="provider_timeout")
     except httpx.TimeoutException:
         _agent_decision_timeout_log("non_stream", _agent_chat_vision_key(chat),
-                                    _AGENT_CHAT_TIMEOUT_SECONDS)
-        raise AgentRunError(f"模型 {int(_AGENT_CHAT_TIMEOUT_SECONDS)} 秒未响应", code="provider_timeout")
+                                    read_seconds)
+        raise AgentRunError(f"模型 {int(read_seconds)} 秒未响应", code="provider_timeout")
     except httpx.HTTPStatusError as exc:
         status = int(getattr(exc.response, "status_code", 0) or 0)
         # 带状态码：上游 403 / 5xx 要能翻译成人话（model_health.upstream_status_hint），
@@ -70681,6 +70696,7 @@ def _agent_v2_attach_vision(messages, images):
 # ---------------------------------------------------------------------------
 
 _AGENT_V2_MEMORY_TASKS = set()      # 后台摘要 / 档案任务：留个引用，别让它在跑的时候被回收
+_AGENT_V2_CONTEXT_SUMMARY_TASKS = set()  # 智能记忆关闭时，长对话只写线程摘要的后台任务
 # A5：这次运行发现有历史原文没进上下文也没被摘要覆盖（history_dropped > 0）→ 强制更新一次线程摘要。
 # 走上下文而不是调用参数，后台任务与它的测试桩签名都不用改。
 _AGENT_V2_FORCE_SUMMARY = contextvars.ContextVar("agent_v2_force_summary", default=False)
@@ -71690,7 +71706,9 @@ async def _agent_v2_memory_update(canvas_id, thread_id, chat, force_summary=Fals
         summary_chat = dict(chat or {})
         # B4：整理摘要不需要思考强度——省一轮推理，也不让上游把推理预算花在整理正文上
         summary_chat["think_level"] = ""
-        summary = str(await _agent_run_chat(summary_chat, prompt_messages) or "").strip()
+        summary = str(await _agent_run_chat(
+            summary_chat, prompt_messages,
+            timeout_seconds=_AGENT_SUMMARY_TIMEOUT_SECONDS) or "").strip()
         if not summary or not store.has_structure(summary):
             print(f"[Agent] 对话摘要不是固定结构，先不写回 {canvas_id}/{resolved}", flush=True)
             return
@@ -71735,12 +71753,69 @@ async def _agent_v2_memory_update(canvas_id, thread_id, chat, force_summary=Fals
         print(f"[Agent] 后台更新记忆失败（不影响对话） {canvas_id}/{resolved or thread_id}: {exc}", flush=True)
 
 
+def _agent_v2_context_summary_schedule(canvas_id, thread_id, chat):
+    """用户没开「智能记忆」、但长对话原文已经超出上下文预算时，只补一份线程摘要（不碰
+    索引 / 候选 / 档案），下次开同一对话时助手还知道前面聊过什么。"""
+    if not canvas_id or _agent_memory_store is None:
+        return
+    resolved = _agent_v2_memory_target_thread(canvas_id, thread_id)
+    if not resolved:
+        return
+    try:
+        task = asyncio.create_task(_agent_v2_context_summary_only(canvas_id, resolved, dict(chat or {})))
+    except RuntimeError as exc:
+        print(f"[Agent] 长对话上下文摘要跳过（没有事件循环）: {exc}", flush=True)
+        return
+    _AGENT_V2_CONTEXT_SUMMARY_TASKS.add(task)
+    task.add_done_callback(_AGENT_V2_CONTEXT_SUMMARY_TASKS.discard)
+
+
+async def _agent_v2_context_summary_only(canvas_id, thread_id, chat):
+    """长对话的「只写线程摘要」后台任务：不动智能记忆的索引 / 候选 / 档案。"""
+    try:
+        store = _agent_memory_store
+        if store is None:
+            return
+        with _AGENT_THREAD_LOCK:
+            thread = _agent_thread_find(_agent_thread_doc_load(canvas_id), thread_id)
+        if not thread:
+            return
+        messages = thread.get("messages") or []
+        previous, upto = store.summary_state(thread)
+        request = store.summary_request(messages, upto, previous=previous)
+        prompt_messages = list((request or {}).get("messages") or [])
+        new_upto = int((request or {}).get("upto") or 0)
+        if not prompt_messages or new_upto <= upto:
+            return
+        summary_chat = dict(chat or {})
+        summary_chat["think_level"] = ""
+        summary = str(await _agent_run_chat(
+            summary_chat, prompt_messages,
+            timeout_seconds=_AGENT_SUMMARY_TIMEOUT_SECONDS) or "").strip()
+        if not summary or not store.has_structure(summary):
+            return
+        with _AGENT_THREAD_LOCK:
+            doc = _agent_thread_doc_load(canvas_id)
+            target = _agent_thread_find(doc, thread_id)
+            if not target:
+                return
+            store.apply_summary(target, summary, new_upto)
+            _agent_thread_doc_save(canvas_id, doc)
+    except Exception as exc:
+        print(f"[Agent] 长对话上下文摘要失败（不影响回复） {canvas_id}/{thread_id}: {exc}", flush=True)
+
+
 def _agent_v2_memory_schedule(canvas_id, thread_id, chat, force_summary=False):
     """运行结束后排一次后台记忆更新：不阻塞响应；没有事件循环（进程内直调）就跳过。
 
     请求没带 thread_id 时在这里解析 active 线程（见 _agent_v2_memory_target_thread），
     解析结果原样传给后台任务，索引 / 摘要 / 档案用的是同一个线程。"""
-    if not _agent_v2_memory_enabled() or not canvas_id:
+    if not canvas_id:
+        return
+    if not _agent_v2_memory_enabled():
+        if force_summary:
+            # 智能记忆关着也要保住长对话的连续性：只写线程摘要，不跑记忆索引 / 候选 / 档案。
+            _agent_v2_context_summary_schedule(canvas_id, thread_id, chat)
         return
     resolved = _agent_v2_memory_target_thread(canvas_id, thread_id)
     if not resolved:
@@ -72214,7 +72289,8 @@ async def _agent_v2_round_context(ctx, chat, snapshot, transcript, chat_history,
         summary_started = time.monotonic()
         try:
             summary_text = await _agent_run_chat(chat, engine.summary_request(
-                transcript, build.needs_summary, instruction))
+                transcript, build.needs_summary, instruction),
+                timeout_seconds=_AGENT_SUMMARY_TIMEOUT_SECONDS)
         except Exception as exc:
             # 摘要失败不是运行失败：折叠后的转录接着用，下一轮预算紧张时还会再试
             print(f"[Agent] run {run_id} 上下文摘要失败（继续用折叠后的转录）: {exc}", flush=True)
