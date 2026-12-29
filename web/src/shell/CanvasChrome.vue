@@ -1,12 +1,21 @@
 <script setup>
 // 画布编辑器打开时整条标题栏隐藏（App.vue 的 showBar），窗口操作改由这一层接管：
-// 顶部 12px 透明拖动带（mac / windows 都有）+ Windows 的悬浮三键与 8 条无边框缩放手柄（mac 红绿灯是系统原生的）
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+// 顶部 12px 透明拖动带（mac / windows 都有）+ macOS 顶栏 52px 空白区间拖动/双击放大带 + Windows 的悬浮三键与 8 条无边框缩放手柄
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import NvIcon from '../components/NvIcon.vue';
 import { state } from '../lib/store.js';
 import { pyApi, getGeneralSettings } from '../lib/env.js';
+import { frameEl } from '../lib/bridge.js';
+import { bandsEqual, measureCanvasDragBands } from '../lib/canvasDragZone.js';
 
 const kind = computed(() => state.desktop === 'windows' ? 'windows' : 'mac');
+const shellBlocked = computed(() => !!(
+    state.settingsOpen
+    || state.rechargeOpen
+    || state.cloudLoginOpen
+    || state.communityPublish
+    || state.communityItem
+));
 
 function call(name, ...args) { const a = pyApi(); if (a && typeof a[name] === 'function') { try { a[name](...args); } catch (e) {} } }
 function closeWindow() {
@@ -15,10 +24,12 @@ function closeWindow() {
     if (getGeneralSettings().closeToTray !== false) call('close'); else call('quit_app');
 }
 
-// pywebview 下 -webkit-app-region 不生效：12px 顶部透明带 mousedown 走原生桥拖窗口
+// pywebview 下 -webkit-app-region 不生效：顶部透明拖动带 mousedown 走原生桥拖窗口
 function dragStart(e) {
     if (e.button !== 0) return;
     if (e.target.closest('button')) return;
+    // macOS 红绿灯区域留给原生按钮（与 Titlebar.vue / launcher.py 灯位常数一致）
+    if (state.desktop === 'mac' && e.clientX >= 1 && e.clientX <= 65 && e.clientY >= 14 && e.clientY <= 38) return;
     const a = pyApi();
     if (a && typeof a.start_window_drag === 'function') {
         e.preventDefault();
@@ -30,6 +41,122 @@ function dragStart(e) {
         }
     }
 }
+
+// macOS 画布顶部 52px 安全拖动 / 双击放大区间：动态避开 #tl / #tr / #agent / 浮层，让双击放大像主标题栏一样好点
+const dragBands = ref([]);
+let measureRaf = 0;
+let measureTimers = [];
+let frameNode = null;
+let frameDoc = null;
+let docMutationObserver = null;
+let docResizeObserver = null;
+let observedEls = new Set();
+
+function clearMeasureTimers() {
+    while (measureTimers.length) clearTimeout(measureTimers.pop());
+}
+function queueMeasureLater(ms) {
+    const id = setTimeout(() => {
+        measureTimers = measureTimers.filter((t) => t !== id);
+        scheduleMeasure();
+    }, ms);
+    measureTimers.push(id);
+}
+
+function disconnectDocObservers() {
+    if (docMutationObserver) { docMutationObserver.disconnect(); docMutationObserver = null; }
+    if (docResizeObserver) { docResizeObserver.disconnect(); docResizeObserver = null; }
+    observedEls.clear();
+    if (frameDoc) {
+        try { frameDoc.removeEventListener('transitionend', scheduleMeasure, true); } catch (e) {}
+        frameDoc = null;
+    }
+}
+
+function syncResizeTargets(doc) {
+    if (!docResizeObserver || !doc) return;
+    const targets = ['#tl', '#tr', '#stage', '#agent', '.sf-top', '#pinbar', '#batchruns', '#files'];
+    for (const sel of targets) {
+        const el = doc.querySelector(sel);
+        if (el && !observedEls.has(el)) {
+            observedEls.add(el);
+            try { docResizeObserver.observe(el); } catch (e) {}
+        }
+    }
+}
+
+function attachFrameObservers() {
+    if (kind.value !== 'mac') return;
+    const el = frameEl('canvas');
+    if (!el) return;
+    let doc = null;
+    try { doc = el.contentDocument; } catch (e) { doc = null; }
+    if (!doc || !doc.body) return;
+    if (doc === frameDoc) {
+        syncResizeTargets(doc);
+        return;
+    }
+    disconnectDocObservers();
+    frameDoc = doc;
+    if (typeof ResizeObserver !== 'undefined') {
+        docResizeObserver = new ResizeObserver(() => scheduleMeasure());
+        syncResizeTargets(doc);
+    }
+    if (typeof MutationObserver !== 'undefined') {
+        docMutationObserver = new MutationObserver((mutations) => {
+            // 忽略画布平移/缩放/拖节点时 #world / #edges / #ports 的高频样式改动
+            const relevant = mutations.some((m) => {
+                const target = m.target;
+                if (!target || typeof target.closest !== 'function') return true;
+                return !target.closest('#world, #edges, #ports');
+            });
+            if (relevant) {
+                syncResizeTargets(doc);
+                scheduleMeasure();
+            }
+        });
+        docMutationObserver.observe(doc.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['class', 'style', 'hidden'],
+        });
+    }
+    try { doc.addEventListener('transitionend', scheduleMeasure, true); } catch (e) {}
+}
+
+function runMeasure() {
+    measureRaf = 0;
+    if (kind.value !== 'mac') {
+        if (dragBands.value.length) dragBands.value = [];
+        return;
+    }
+    const el = frameEl('canvas');
+    attachFrameObservers();
+    const next = measureCanvasDragBands({
+        frame: el,
+        windowWidth: window.innerWidth,
+        shellBlocked: shellBlocked.value,
+    });
+    if (!bandsEqual(dragBands.value, next)) {
+        dragBands.value = next;
+    }
+}
+
+function scheduleMeasure() {
+    if (kind.value !== 'mac') return;
+    if (measureRaf) return;
+    measureRaf = requestAnimationFrame(runMeasure);
+}
+
+function onFrameLoad() {
+    disconnectDocObservers();
+    scheduleMeasure();
+    queueMeasureLater(160);
+    queueMeasureLater(480);
+}
+
+watch([kind, shellBlocked, () => state.sourcePanelOpen], () => nextTick(scheduleMeasure));
 
 // Windows 无边框：WebView2 吞掉边框命中，用 8px 边缘条 + 拖动期遮罩 + js_api 桥缩放（同 Titlebar）
 const resizing = ref('');
@@ -47,14 +174,35 @@ function onMove(e) {
     if (!raf) { raf = true; requestAnimationFrame(() => { raf = false; call('update_frameless_resize', dx, dy); }); }
 }
 function onUp() { if (!resizing.value) return; resizing.value = ''; call('end_frameless_resize'); }
-onMounted(() => { window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp); });
-onBeforeUnmount(() => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); });
+onMounted(() => {
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('resize', scheduleMeasure);
+    frameNode = frameEl('canvas');
+    if (frameNode) frameNode.addEventListener('load', onFrameLoad);
+    nextTick(scheduleMeasure);
+    queueMeasureLater(240);
+});
+onBeforeUnmount(() => {
+    clearMeasureTimers();
+    if (measureRaf) { cancelAnimationFrame(measureRaf); measureRaf = 0; }
+    disconnectDocObservers();
+    if (frameNode) { frameNode.removeEventListener('load', onFrameLoad); frameNode = null; }
+    window.removeEventListener('resize', scheduleMeasure);
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+});
 const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 </script>
 
 <template>
     <div class="cc" :class="'is-' + kind">
         <div class="cc-drag" @mousedown="dragStart"></div>
+        <template v-if="kind === 'mac'">
+            <div v-for="(seg, idx) in dragBands" :key="idx" class="cc-drag-band"
+                 :style="{ left: seg.left + 'px', width: seg.width + 'px' }"
+                 @mousedown="dragStart"></div>
+        </template>
         <template v-if="kind === 'windows'">
             <div class="cc-win">
                 <button type="button" class="cc-btn" title="最小化" @click="call('minimize')"><NvIcon name="winmin" /></button>
@@ -69,9 +217,11 @@ const DIRS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
 
 <style scoped>
 .cc { position: absolute; inset: 0; pointer-events: none; }
-/* 透明拖动带：压在画布 iframe 上沿，只占一条，不挡画布操作。mac 画布工具行 top 6，带子也只占 6，别盖住胶囊 */
+/* 透明拖动带：压在画布 iframe 上沿，不挡画布操作。mac 画布工具行已对齐到 top:12（40 高 → 底 52），
+   顶沿整条保持 12px（不再压成 6px），同时 .cc-drag-band 覆盖顶栏 52px 内未被控件占用的空白区间，
+   让 macOS 双击顶部放大与拖窗手感对齐主标题栏（Titlebar.vue 的 52px） */
 .cc-drag { position: fixed; left: 0; right: 0; top: 0; height: 12px; z-index: 60; pointer-events: auto; -webkit-app-region: drag; }
-.cc.is-mac .cc-drag { height: 6px; }
+.cc-drag-band { position: fixed; top: 0; height: 52px; z-index: 60; pointer-events: auto; -webkit-app-region: drag; }
 /* Windows 悬浮三键：和画布右上那排图标同一行、同一尺寸（40 高的行里放 32 的按钮，中心 y=36） */
 .cc-win { position: fixed; top: 16px; right: 16px; height: 40px; z-index: 62; display: flex; align-items: center; gap: 4px; pointer-events: auto; -webkit-app-region: no-drag; }
 .cc-btn { width: 32px; height: 32px; border: 0; border-radius: 9px; background: transparent; color: var(--ink-3); display: flex; align-items: center; justify-content: center; cursor: pointer;
