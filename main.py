@@ -60093,7 +60093,7 @@ def _agent_skill_gate_state(canvas_id, skill_id):
     return entry if isinstance(entry, dict) else {}
 
 
-def _agent_skill_gate_reset_for_new_use(canvas_id, skill_id):
+def _agent_skill_gate_reset_for_new_use(canvas_id, skill_id, instruction=""):
     """用户重新选了一个技能（新的一次使用）：清掉这张画布上其它技能的闸门，并重置本次技能
     的旧进度（上次的 plan_at / asked_at / confirmed_at / anchors 都只属于上一次使用）。
 
@@ -60110,7 +60110,19 @@ def _agent_skill_gate_reset_for_new_use(canvas_id, skill_id):
         target_key = prefix + skill_id
         target = data.get(target_key) if isinstance(data.get(target_key), dict) else {}
         if target.get("asked_at") and not target.get("answered_at"):
-            return
+            # 上一轮还在等确认卡：只有「像在回答确认卡」的指令才沿用旧进度；用户带着技能
+            # 重新提了一个新任务（不确认也不拒绝，只是另一段需求）时照样按新的一次使用重置。
+            text = str(instruction or "").strip()
+            low_text = text.lower()
+            short_answer = len(text) <= 40 and (
+                _agent_skill_gate_answer_confirms(text)
+                or any(word in text for word in _AGENT_SKILL_GATE_NO)
+                or any(word in low_text for word in _AGENT_SKILL_GATE_YES))
+            looks_like_answer = (not text or "补充信息" in text or short_answer
+                                 or any(text.startswith(word)
+                                        for word in _AGENT_SKILL_GATE_STRONG_YES))
+            if looks_like_answer:
+                return
         changed = False
         for key in list(data):
             if isinstance(key, str) and key.startswith(prefix) and key != target_key:
@@ -60199,7 +60211,7 @@ def _agent_skill_gate_run_begin(run_id, canvas_id, instruction, skill_id="", ski
     if skill and selected_ok and explicit:
         # 这次是用户重新选了技能：上一次使用留下的确认 / 方案状态不能直接复用，否则
         # 第二次用同一技能会跳过方案确认、沿用旧方案节点；换技能时旧技能的闸门也会串进来。
-        _agent_skill_gate_reset_for_new_use(canvas_id, skill)
+        _agent_skill_gate_reset_for_new_use(canvas_id, skill, instruction)
     if not selected_ok:
         # 这一轮没重新选（或选的技能不套闸门）：画布上挂过闸门的技能继续生效，
         # 与 legacy producer 的 _agent_skill_gate_begin 同口径。漏了这段，用户在确认卡上
@@ -73902,9 +73914,10 @@ async def _agent_run_producer(req, queue, bus=None):
                 ctx.thread_append(records, list(dict.fromkeys(touched_refs)))
             except Exception as exc:
                 print(f"[Agent] run {run_id} 写对话记录失败（不影响结果）: {exc}")
-            if _agent_v2_memory_enabled():
+            if _agent_v2_memory_enabled() or history_dropped > 0:
                 # 摘要与档案都放后台：这次对话已经结束，失败只打日志
-                # A5：有历史原文既没进上下文、也没被摘要覆盖（history_dropped > 0）→ 这次运行必须更新线程摘要
+                # A5：有历史原文既没进上下文、也没被摘要覆盖（history_dropped > 0）→ 这次运行必须更新线程摘要。
+                # 智能记忆关着也要进来：_agent_v2_memory_schedule 会只补线程摘要，不跑索引 / 候选 / 档案。
                 _agent_v2_memory_schedule(getattr(ctx, "canvas_id", "") or "",
                                           getattr(ctx, "thread_id", "") or "", chat,
                                           force_summary=history_dropped > 0)

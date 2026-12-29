@@ -80,6 +80,27 @@ class SkillGateReuseTests(unittest.TestCase):
         self.assertTrue(state.get("confirmed_at"), "用户回答确认卡的那一轮仍要认作确认")
         self.assertEqual(state.get("plan_nodes"), ["n_plan"])
 
+    def test_pending_confirmation_reset_for_new_task_instruction(self):
+        self._begin(SKILL)
+        main._agent_skill_gate_update(self.canvas_id, SKILL,
+                                      plan_at=time.time(), plan_nodes=["n_plan"],
+                                      asked_at=time.time(), answered_at=0, confirmed_at=0)
+        self.assertEqual(self._begin(SKILL, instruction="换成蓝色海洋主题，请出下一份方案。"), SKILL)
+        state = main._agent_skill_gate_state(self.canvas_id, SKILL)
+        self.assertNotIn("asked_at", state, "带着技能提出新任务应开新一轮，不能当成在回答旧确认卡")
+        self.assertNotIn("plan_at", state)
+
+    def test_long_new_task_with_dont_words_is_not_misread_as_rejection(self):
+        self._begin(SKILL)
+        main._agent_skill_gate_update(self.canvas_id, SKILL,
+                                      plan_at=time.time(), plan_nodes=["n_plan"],
+                                      asked_at=time.time(), answered_at=0, confirmed_at=0)
+        instruction = "换一个新主题：蓝色海洋风格的咖啡店首页。仍用这个技能，必须创建一份新的方案节点并向我确认；先不要生成任何文件或图片。"
+        self.assertEqual(self._begin(SKILL, instruction=instruction), SKILL)
+        state = main._agent_skill_gate_state(self.canvas_id, SKILL)
+        self.assertNotIn("asked_at", state, "长指令里的「不要」不是拒绝确认卡")
+        self.assertNotIn("plan_at", state)
+
     def test_attached_returns_newest_first(self):
         main._agent_skill_gate_update(self.canvas_id, SKILL, attached_at=100.0)
         main._agent_skill_gate_update(self.canvas_id, OTHER, attached_at=200.0)
