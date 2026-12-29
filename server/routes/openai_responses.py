@@ -46,6 +46,7 @@ import httpx
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from server import model_capabilities as shared_capabilities
 from server.agent_engine import redact as engine_redact
 from server.protocols import anthropic_messages as engine_messages
 from server.protocols import chat_to_responses as engine_chat_responses
@@ -71,14 +72,6 @@ _NO_TOOLS_PATTERNS = (
     "gpt-4-vision-preview",              # 旧视觉预览模型没有 tools
     "gpt-3.5-turbo-instruct", "text-davinci", "davinci", "babbage",  # 补全模型，没有 chat tools
 )
-_NON_CHAT_PATTERNS = ("embedding", "tts", "whisper", "rerank", "dall-e", "gpt-image", "imagen", "seedream", "flux")
-_VISION_HINTS = (
-    "gpt-4o", "gpt-4.1", "gpt-4-turbo", "gpt-5", "chatgpt-4o",
-    "claude", "gemini", "vision", "qvq", "internvl", "minicpm-v",
-    "glm-4v", "glm-4.5v", "glm-4.6v", "pixtral", "llava", "step-1v", "yi-vl",
-    "doubao-seed", "doubao-vision", "doubao-1.5-vision", "seed-1.6", "seed-2.0",
-    "qwen-vl", "qwen2.5-vl", "qwen3-vl", "kimi-vl", "grok-4", "gemma-3", "-vl", "vl-",
-)
 
 
 def _model_name(model: Any) -> str:
@@ -90,21 +83,18 @@ def model_supports_tools(model: Any) -> bool:
     name = _model_name(model)
     if not name:
         return False
-    if any(bad in name for bad in _NON_CHAT_PATTERNS):
+    if any(bad in name for bad in shared_capabilities.NON_CHAT_PATTERNS):
         return False
     return not any(bad in name for bad in _NO_TOOLS_PATTERNS)
 
 
-def model_supports_vision(model: Any) -> bool:
-    """模型是否可能接受图像输入（启发式；不认识的模型一律 False）。"""
-    name = _model_name(model)
-    if not name or any(bad in name for bad in _NON_CHAT_PATTERNS):
-        return False
-    return any(hint in name for hint in _VISION_HINTS)
+def model_supports_vision(model: Any, provider: Optional[Dict[str, Any]] = None) -> bool:
+    """模型能不能收图：平台下发的 vision_caps 优先，没有能力数据才按名字启发式。"""
+    return shared_capabilities.model_supports_vision(model, provider)
 
 
-def model_capabilities(model: Any) -> Dict[str, bool]:
-    return {"tools": model_supports_tools(model), "vision": model_supports_vision(model)}
+def model_capabilities(model: Any, provider: Optional[Dict[str, Any]] = None) -> Dict[str, bool]:
+    return {"tools": model_supports_tools(model), "vision": model_supports_vision(model, provider)}
 
 
 def model_window(model: Any, provider: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -144,7 +134,7 @@ def catalog_models(providers: List[Dict[str, Any]], require_tools: bool = False,
             if not model or model in seen:
                 continue
             seen.add(model)
-            caps = model_capabilities(model)
+            caps = model_capabilities(model, provider)
             if require_tools and not caps["tools"]:
                 continue
             if require_vision and not caps["vision"]:

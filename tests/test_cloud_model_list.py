@@ -107,5 +107,45 @@ class CloudContextWindowTests(unittest.TestCase):
         self.assertEqual(ce.Budget(main._agent_run_context_max(chat)).total, 128000)
 
 
+class CloudVisionCapTests(unittest.TestCase):
+    """网关下发的 vision 能力：布尔值才生效，null/缺字段 = 未知交给名字兜底。"""
+
+    def test_parses_models_vision_and_top_level_caps(self):
+        payload = {
+            "vision_caps": {"top-level": False, "bad": "yes"},
+            "models": [
+                {"id": "gpt-6.2-astra", "kind": "chat", "vision": True},
+                {"id": "gpt-4o", "kind": "chat", "vision": False},
+                {"id": "qwen4-max", "kind": "chat", "vision": None},
+                {"id": "alias", "supports_vision": True},
+            ],
+        }
+        self.assertEqual(main._cloud_vision_caps(payload), {
+            "top-level": False, "gpt-6.2-astra": True, "gpt-4o": False, "alias": True})
+
+    def test_fetch_keeps_vision_caps_and_view_preserves(self):
+        payload = {"image_models": [], "chat_models": ["gpt-6.2-astra"],
+                   "video_models": [], "audio_models": [],
+                   "models": [{"id": "gpt-6.2-astra", "kind": "chat", "vision": True}]}
+        with patch.object(main.cloud_client, "gateway_json_sync", return_value=payload):
+            data = main._fetch_cloud_model_lists("token-1")
+        self.assertEqual(data["vision_caps"], {"gpt-6.2-astra": True})
+        view = main._cloud_model_lists_view(data)
+        self.assertEqual(view["vision_caps"], {"gpt-6.2-astra": True})
+        self.assertEqual(view["chat_models"], ["gpt-6.2-astra"])
+
+    def test_provider_carries_caps_and_direct_vision_prefers_them(self):
+        lists = {"chat_models": ["mystery-llm", "gpt-4o"], "image_models": [],
+                 "video_models": [], "audio_models": [],
+                 "vision_caps": {"mystery-llm": True, "gpt-4o": False}}
+        with patch.object(main, "novai_cloud_model_lists", return_value=lists):
+            provider = main.novai_cloud_provider()
+        self.assertEqual(provider["vision_caps"], {"mystery-llm": True, "gpt-4o": False})
+        self.assertTrue(main._agent_vision_direct_ok(
+            {"provider": "novai-cloud", "model": "mystery-llm", "provider_cfg": provider}))
+        self.assertFalse(main._agent_vision_direct_ok(
+            {"provider": "novai-cloud", "model": "gpt-4o", "provider_cfg": provider}))
+
+
 if __name__ == "__main__":
     unittest.main()

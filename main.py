@@ -89,6 +89,7 @@ from server import content_rules as _content_rules
 from server import upstream_user as _upstream_user
 from server import net_proxy as _net_proxy
 from server import net_timing as _net_timing
+from server import model_capabilities as _model_capabilities
 from server.media_encode import h264_encode_args  # noqa: E402
 # 阶段一的三个新模块（上下文引擎 / 运行转录 / 按需读取工具）。包一层 try：
 # 裁剪安装或缺文件时不让后端起不来，开关打开时再如实报错。
@@ -3208,11 +3209,17 @@ def public_provider(provider):
         item = {**provider, "has_key": bool(cloud_account.token()), "key_preview": "", "key_env": ""}
         item.pop("api_key", None)
         # 积分平台：网关 /v1/account/models 的 chat 模型也下发档位（协议按 apimart，与实际发请求一致）；
-        # 其它 caps 字段维持原样，只补 think。开关说明见 cloud_think_entry_enabled。
-        if cloud_think_entry_enabled():
-            caps = provider_think_caps(item, protocol=cloud_account.CLOUD_PROTOCOL)
-            if caps:
-                item["model_caps"] = caps
+        # 同时把网关下发的看图能力并入 model_caps（前端据此决定 text 模型要不要带图）。
+        # 开关说明见 cloud_think_entry_enabled。
+        caps = (provider_think_caps(item, protocol=cloud_account.CLOUD_PROTOCOL)
+                if cloud_think_entry_enabled() else {})
+        caps = {name: dict(entry) for name, entry in caps.items() if isinstance(entry, dict)}
+        chat_models = set(str(m or "").strip() for m in (item.get("chat_models") or []))
+        for name, vision in (item.get("vision_caps") or {}).items():
+            if isinstance(vision, bool) and str(name or "").strip() in chat_models:
+                caps.setdefault(str(name).strip(), {})["vision"] = vision
+        if caps:
+            item["model_caps"] = caps
         return item
     if provider.get("id") == "runninghub":
         try:
@@ -3430,12 +3437,44 @@ def _cloud_context_windows(payload: Any) -> Dict[str, int]:
 
 
 def _cloud_model_lists_view(data: Any) -> Dict[str, Any]:
-    """缓存数据 → 对外清单：四个列表键保持不变，context_windows 有就一并返回（旧调用方只读四个键）。"""
+    """缓存数据 → 对外清单：四个列表键保持不变，context_windows / vision_caps 有就一并返回
+    （旧调用方只读四个键）。"""
     source = data if isinstance(data, dict) else {}
     out = {key: list(source.get(key) or []) for key in _CLOUD_MODEL_LIST_KEYS}
     windows = source.get("context_windows")
     if isinstance(windows, dict) and windows:
         out["context_windows"] = dict(windows)
+    vision_caps = source.get("vision_caps")
+    if isinstance(vision_caps, dict) and vision_caps:
+        out["vision_caps"] = dict(vision_caps)
+    return out
+
+
+def _cloud_vision_caps(payload: Any) -> Dict[str, bool]:
+    """从网关模型清单收集「模型名 -> 是否能看图」。
+
+    只认布尔值：网关 /models 的 models[].vision（null = 不知道，不写进来，交给名字兜底），
+    也兼容顶层 vision_caps: {model: bool}。没给的模型一律当未知，不当不能看图。"""
+    out: Dict[str, bool] = {}
+    if not isinstance(payload, dict):
+        return out
+    raw = payload.get("vision_caps")
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            model = str(name or "").strip()
+            if model and isinstance(value, bool):
+                out[model] = value
+    for item in payload.get("models") or []:
+        if not isinstance(item, dict):
+            continue
+        model = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+        if not model:
+            continue
+        for key in ("vision", "supports_vision"):
+            value = item.get(key)
+            if isinstance(value, bool):
+                out[model] = value
+                break
     return out
 
 
@@ -3459,6 +3498,9 @@ def _fetch_cloud_model_lists(token: str, timeout: float = 8.0) -> Optional[Dict[
         windows = _cloud_context_windows(data)
         if windows:
             out["context_windows"] = windows
+        vision_caps = _cloud_vision_caps(data)
+        if vision_caps:
+            out["vision_caps"] = vision_caps
         return out
     except Exception:
         return None
@@ -3545,6 +3587,8 @@ def novai_cloud_provider() -> Dict[str, Any]:
         "audio_models": lists.get("audio_models") or [],
         # 网关给了模型窗口就带上（_agent_run_context_max 第 3 步会命中）；没给就是空 dict，按默认 128K 估
         "context_windows": dict(lists.get("context_windows") or {}),
+        # 网关下发的看图能力（来自上游 raw_json）；没下发的模型不在字典里 = 未知
+        "vision_caps": dict(lists.get("vision_caps") or {}),
         "ms_loras": [],
         "ms_defaults_version": 0,
     }
@@ -54585,31 +54629,38 @@ def _agent_review_pick_chat(provider, model):
     provider, model = str(provider or "").strip(), str(model or "").strip()
     # 审查失败本来就是可降级的：不要因为「上次看图失败」就把当前模型当硬门槛，
     # 仍然先试当前模型一次（失败记忆只在选其它候选 / 提示文案里用）。
-    if provider and model and _agent_model_maybe_vision(model):
+    if provider and model:
         # get_api_provider 对未知平台也会抛 HTTPException：拿不到平台配置就当空配置
         # （审查失败只降级，不能让选型直接崩）。
         try:
-            base, headers, mdl = resolve_chat_provider(provider, model, "")
+            provider_cfg = get_api_provider(provider) or {}
         except HTTPException:
-            base = ""
-        if base:
+            provider_cfg = {}
+        if _agent_model_maybe_vision(model, provider_cfg):
             try:
-                provider_cfg = get_api_provider(provider) or {}
+                base, headers, mdl = resolve_chat_provider(provider, model, "")
             except HTTPException:
-                provider_cfg = {}
-            return {"provider": provider, "base": base, "headers": headers, "model": mdl or model,
-                    "provider_cfg": provider_cfg}
+                base = ""
+            if base:
+                return {"provider": provider, "base": base, "headers": headers, "model": mdl or model,
+                        "provider_cfg": provider_cfg}
     return _agent_pick_caption_model()
 
 
 def _agent_review_unavailable_text(provider, model):
     """审查没模型可用时，把原因说清楚：是当前模型看图失败被暂时跳过，还是它根本没声明支持看图。"""
     provider, model = str(provider or "").strip(), str(model or "").strip()
+    provider_cfg = {}
+    if provider:
+        try:
+            provider_cfg = get_api_provider(provider) or {}
+        except HTTPException:
+            provider_cfg = {}
     key = f"{provider}:{model}" if provider and model else ""
     entry = _agent_vision_failure_entry(key) if key else {}
     if entry:
         head = f"当前模型「{model}」{_agent_vision_deny_note(key)}"
-    elif model and not _agent_model_maybe_vision(model):
+    elif model and not _agent_model_maybe_vision(model, provider_cfg):
         head = f"当前模型「{model}」未声明支持看图"
     elif model:
         head = f"当前模型「{model}」看不了图（可能不支持图片输入或没有权限）"
@@ -66914,9 +66965,8 @@ AGENT_VISION_MAX_IMAGES = 12
 AGENT_VISION_MAX_SIDE = 1024
 AGENT_CAPTIONS_FILE = os.path.join(DATA_DIR, "agent_image_captions.json")
 AGENT_CAPTIONS_LIMIT = 3000
-_AGENT_VISION_HINTS = ("gpt-4o", "gpt-4.1", "gpt-5", "o3", "o4", "claude", "gemini", "-vl", "vl-", "vision", "glm-4v",
-                       "glm-4.5v", "glm-4.6v", "qwen-vl", "qwen2.5-vl", "qwen3-vl", "qvq", "doubao-seed", "doubao-1.5-vision",
-                       "seed-1.6", "kimi-vl", "pixtral", "llava", "grok-4", "step-1v", "internvl", "minicpm-v", "fake-vision")
+# 名字兜底表统一收在 server/model_capabilities.py；这里只保留旧名字供外部引用
+_AGENT_VISION_HINTS = _model_capabilities.VISION_HINTS
 _AGENT_VISION_DENY = set()        # 当前处于「暂时跳过」的 provider:model（保留 set 兼容外部读写）
 # 失败记忆：key → {count, last_at, until, hard, reason}
 # - 第 1 次失败：暂时跳过 10 分钟（不是永久拉黑，到期自动重试）；
@@ -66928,11 +66978,9 @@ _AGENT_VISION_HARD_SKIP_SECONDS = 30 * 60
 _AGENT_CAPTIONS_LOCK = Lock()
 
 
-def _agent_model_maybe_vision(model):
-    name = str(model or "").lower()
-    if not name or any(bad in name for bad in ("gpt-image", "dall-e", "imagen", "embedding", "tts", "whisper")):
-        return False
-    return any(h in name for h in _AGENT_VISION_HINTS)
+def _agent_model_maybe_vision(model, provider_cfg=None):
+    """这个模型能不能看图：平台下发的 vision_caps（网关能力元数据）优先，没有再按名字兜底。"""
+    return _model_capabilities.model_supports_vision(model, provider_cfg or {})
 
 
 def _agent_chat_vision_key(chat):
@@ -67202,8 +67250,9 @@ def _agent_vision_user_content(user_text, images):
 
 
 def _agent_vision_direct_ok(chat):
-    """这个对话模型能不能直接收图：模型名像能看图的，且没有因为发图被上游拒过。"""
-    return (_agent_model_maybe_vision((chat or {}).get("model"))
+    """这个对话模型能不能直接收图：平台能力表（vision_caps）优先、名字兜底，且没因发图失败被临时跳过。"""
+    chat = chat or {}
+    return (_agent_model_maybe_vision(chat.get("model"), chat.get("provider_cfg") or {})
             and not _agent_vision_deny_active(_agent_chat_vision_key(chat)))
 
 
@@ -67282,7 +67331,8 @@ def _agent_vision_candidates(preferred=None, exclude_key=""):
     def add(chat, require_vision_hint=False):
         if not isinstance(chat, dict) or not chat.get("base"):
             return
-        if require_vision_hint and not _agent_model_maybe_vision(chat.get("model")):
+        if require_vision_hint and not _agent_model_maybe_vision(chat.get("model"),
+                                                              chat.get("provider_cfg") or {}):
             return
         key = _agent_chat_vision_key(chat)
         if not key or key in seen or _agent_vision_deny_active(key):
@@ -67303,7 +67353,7 @@ def _agent_vision_candidates(preferred=None, exclude_key=""):
         names = [str(m or "").strip() for m in (cfg.get("chat_models") or []) + (cfg.get("models") or [])
                  if str(m or "").strip()]
         for model in dict.fromkeys(names):
-            if not _agent_model_maybe_vision(model):
+            if not _agent_model_maybe_vision(model, cfg):
                 continue
             key = f"{pid}:{model}"
             if key == exclude_key or _agent_vision_deny_active(key):
@@ -67331,7 +67381,8 @@ def _agent_caption_model_choice(preferred_chat=None, exclude_key=""):
     def usable(chat, require_vision=True, ignore_exclude=False):
         if not isinstance(chat, dict) or not chat.get("base"):
             return False
-        if require_vision and not _agent_model_maybe_vision(chat.get("model")):
+        if require_vision and not _agent_model_maybe_vision(chat.get("model"),
+                                                          chat.get("provider_cfg") or {}):
             return False
         key = _agent_chat_vision_key(chat)
         if not key or _agent_vision_deny_active(key):
@@ -67358,7 +67409,11 @@ def _agent_caption_model_choice(preferred_chat=None, exclude_key=""):
         pid, model = pid.strip().lower(), model.strip()
         if not pid or not model:
             continue
-        if require_vision and not _agent_model_maybe_vision(model):
+        try:
+            cfg = get_api_provider(pid) or {}
+        except HTTPException:
+            cfg = {}
+        if require_vision and not _agent_model_maybe_vision(model, cfg):
             continue
         key = f"{pid}:{model}"
         if key == exclude_key or _agent_vision_deny_active(key):
@@ -67369,10 +67424,6 @@ def _agent_caption_model_choice(preferred_chat=None, exclude_key=""):
             continue
         if not base:
             continue
-        try:
-            cfg = get_api_provider(pid) or {}
-        except HTTPException:
-            cfg = {}
         chosen = {"provider": pid, "base": base, "headers": headers,
                   "model": mdl or model, "provider_cfg": cfg}
         resolved_key = _agent_chat_vision_key(chosen)
@@ -72414,7 +72465,7 @@ async def _agent_run_producer(req, queue, bus=None):
                 print(f"[Agent] run {run_id} 补画面描述失败（不影响运行）: {exc}", flush=True)
         vision_mode, vision_text = "", ""
         if vision_images:
-            if _agent_model_maybe_vision(chat.get("model")) and _agent_chat_vision_key(chat) not in _AGENT_VISION_DENY:
+            if _agent_vision_direct_ok(chat):
                 vision_mode = "direct"
                 emit("vision", {"mode": "direct", "labels": [i["label"] for i in vision_images],
                                 "text": "已把" + "、".join(i["label"] for i in vision_images) + "直接给模型看"})
