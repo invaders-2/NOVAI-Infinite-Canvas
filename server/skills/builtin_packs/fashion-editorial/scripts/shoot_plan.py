@@ -142,6 +142,8 @@ def call_llm(config, system_prompt, user_content, is_vision=False):
             {"role": "user", "content": user_content},
         ],
         "temperature": 0.4,
+        # APIMart 的 /v1/chat/completions 不传 stream 默认返回 SSE（文档明示），这里按非流式 JSON 解析，必须显式关掉。
+        "stream": False,
     }
     headers = {
         "Content-Type": "application/json",
