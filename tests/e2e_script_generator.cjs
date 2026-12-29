@@ -202,6 +202,15 @@ async function pickCanvasImage(page, anchorKey, nodeId) {
     const nodeInfo = await page.evaluate((id) => { const n = window.__cn.node(id); return { kid: n.kind, w: n.w, h: n.h, hasMarker: !!(n.data && n.data.scriptGenerator), hasTable: !!(n.data && n.data.table), entry: n.data.scriptGenerator.entry, shots: n.data.scriptGenerator.shots.length }; }, scriptId);
     check('从添加节点菜单创建独立脚本生成器节点（无上游、带版本标记与投影）', !!scriptId && nodeInfo.kid === 'table' && nodeInfo.hasMarker && nodeInfo.hasTable && nodeInfo.w === 350 && nodeInfo.shots === 0, nodeInfo);
     check('空态节点三行入口与下方输入面板完整显示', await page.locator('.scriptnode-wrap [data-script-entry]').count() === 3 && await page.locator('[data-script-panel]').count() === 1, {});
+    const design = await page.evaluate(() => { const body = document.querySelector('.scriptnode-wrap .snbody'); const panel = document.querySelector('#gp.sn-gp'); const entry = document.querySelector('.sn-entry'); const cs = (el) => (el ? getComputedStyle(el) : null); return { font: cs(entry)?.fontFamily || '', nodeBlur: cs(body)?.backdropFilter || cs(body)?.webkitBackdropFilter || '', panelBlur: cs(panel)?.backdropFilter || cs(panel)?.webkitBackdropFilter || '', nodeRadius: cs(body)?.borderRadius || '', entryHeight: cs(entry)?.height || '', entryRadius: cs(entry)?.borderRadius || '' }; });
+    check('节点与输入面板采用 Shotpad Glass v2 材质、Geist 字体与统一圆角', /Geist/.test(design.font) && /blur\(/.test(design.nodeBlur) && /blur\(/.test(design.panelBlur) && design.nodeRadius === '16px' && design.entryHeight === '44px' && design.entryRadius === '12px', design);
+    await page.locator('[data-script-tab="script"]').focus();
+    await page.keyboard.press('ArrowRight'); await page.waitForTimeout(160);
+    const entryArrow = await page.evaluate((id) => window.__cn.node(id).data.scriptGenerator.entry, scriptId);
+    check('入口分段控件支持方向键切换（Shotpad 交互）', entryArrow === 'character', entryArrow);
+    await page.locator('[data-script-tab="character"]').focus();
+    await page.keyboard.press('ArrowLeft'); await page.waitForTimeout(160);
+    check('方向键切回剧本入口后状态一致', await page.evaluate((id) => window.__cn.node(id).data.scriptGenerator.entry, scriptId) === 'script', {});
     // 截图：空态（面板与节点互不遮挡；1280 / 1920）
     await placeNode(page, scriptId, { left: 120, top: 150 });
     await shotBoth(page, '01-empty', async () => { await placeNode(page, scriptId, { left: 120, top: 150 }); });
@@ -214,6 +223,13 @@ async function pickCanvasImage(page, anchorKey, nodeId) {
     const manualState = await page.evaluate((id) => { const s = window.__cn.node(id).data.scriptGenerator; return { entry: s.entry, stage: s.stage, width: (n => n)(window.__cn.node(id).w), shots: s.shots.length, firstId: s.shots[0]?.id }; }, scriptId);
     check('手写入口直接打开第 1 步，默认一条空镜头，节点宽度不被撑开', manualState.entry === 'manual' && manualState.stage === 1 && manualState.shots === 1 && manualState.width === 350, manualState);
     check('手写进入编辑器不产生模型请求', calls.llm.length === llmBeforeManual, calls.llm.length);
+    await page.locator('[data-scriptdoc] [data-script-step="1"]').focus();
+    await page.keyboard.press('ArrowRight');
+    await page.locator('[data-script-step-body="2"]').waitFor({ state: 'visible', timeout: 5000 });
+    const stageArrow = await page.evaluate((id) => window.__cn.node(id).data.scriptGenerator.stage, scriptId);
+    check('步骤分段控件支持方向键切换（Shotpad 交互）', stageArrow === 2, stageArrow);
+    await page.keyboard.press('ArrowLeft');
+    await page.locator('[data-script-step-body="1"]').waitFor({ state: 'visible', timeout: 5000 });
     const shot1Id = manualState.firstId;
     await page.locator(`[data-script-cell="${shot1Id}:description"]`).click();
     await page.locator('[data-script-cell-input]').fill('应被放弃的草稿');

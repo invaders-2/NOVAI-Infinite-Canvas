@@ -64,7 +64,7 @@ export function ScriptNodeBody({ node, sel }: { node: CanvasNode; sel: boolean }
           <button type="button" className="sn-entry" data-script-entry="manual" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); chooseEntry('manual'); }}><Icon name="pencil" size="s" /><span>自己编写分镜脚本</span></button>
         </div>
       </div> : <div className="sn-filled" data-script-filled>
-        <div className="sn-steps" aria-label="脚本步骤">
+        <div className="sn-steps" aria-label="脚本步骤" style={{ '--sn-step-i': Math.max(0, (script.stage || 1) - 1) } as React.CSSProperties}>
           {steps.map(([n, label, hint], i) => { const active = script.stage === n; const done = stageReady[i]; return <div key={n} className={'sn-step' + (active ? ' active' : '') + (done ? ' done' : '')} data-script-step-circle={n}>
             <span className="sn-step-dot">{done ? <Icon name="check" size="xs" /> : n}</span>
             <span className="sn-step-label">{label}</span><span className="sn-step-hint">{hint}</span>
@@ -145,8 +145,15 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
   const refs = entry === 'character' ? (script.character.image ? [script.character.image] : []) : script.refs;
   return <div className={'sn-panel' + (expanded ? ' expanded' : '')} data-script-panel={node.id} data-entry={entry} onPointerDown={(e) => e.stopPropagation()}>
     <div className="sn-panel-head">
-      <div className="sn-entry-tabs" role="tablist" aria-label="脚本入口">
-        {([['script', '剧本', 'list'], ['character', '角色', 'user'], ['manual', '手写', 'pencil']] as Array<[ScriptEntry, string, IconName]>).map(([k, label, ic]) => <button type="button" key={k} role="tab" aria-selected={entry === k} className={'sn-tab' + (entry === k ? ' on' : '')} data-script-tab={k} onClick={() => setEntry(k)}><Icon name={ic} size="xs" />{label}</button>)}
+      <div className="sn-entry-tabs" role="tablist" aria-label="脚本入口" style={{ '--sn-tab-i': ['script', 'character', 'manual'].indexOf(entry) } as React.CSSProperties} onKeyDown={(e) => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+        e.preventDefault();
+        const order: ScriptEntry[] = ['script', 'character', 'manual'];
+        const cur = order.indexOf(entry);
+        const next = e.key === 'Home' ? 0 : e.key === 'End' ? order.length - 1 : (cur + (e.key === 'ArrowRight' ? 1 : -1) + order.length) % order.length;
+        setEntry(order[next]);
+      }}>
+        {([['script', '剧本', 'list'], ['character', '角色', 'user'], ['manual', '手写', 'pencil']] as Array<[ScriptEntry, string, IconName]>).map(([k, label, ic]) => <button type="button" key={k} role="tab" aria-selected={entry === k} tabIndex={entry === k ? 0 : -1} className={'sn-tab' + (entry === k ? ' on' : '')} data-script-tab={k} onClick={() => setEntry(k)}><Icon name={ic} size="xs" />{label}</button>)}
       </div>
       <span className="sp" />
       <span className="sn-save-hint" data-script-save>{script.split.status === 'running' ? '生成中…' : '草稿自动保存'}</span>

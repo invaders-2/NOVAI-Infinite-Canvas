@@ -243,7 +243,7 @@ function StepPrompts({ node, script, store, ctl }: { node: CanvasNode; script: S
   const failedRun = script.aiRun?.status === 'failed';
   return <div className="sn-step-body" data-script-step-body="3">
     <div className="sn-step-metrics" data-script-step3-metrics>
-      <span className="sn-status-count missing">缺失 {counts.missing}</span><span className="sn-status-count done">已完成 {counts.done}</span><span className="sn-status-count stale">待复核 {counts.stale}</span><span className="sn-status-count failed">失败 {counts.failed}</span>
+      <span className={'sn-status-count missing' + (counts.missing ? '' : ' zero')}>缺失 {counts.missing}</span><span className={'sn-status-count done' + (counts.done ? '' : ' zero')}>已完成 {counts.done}</span><span className={'sn-status-count stale' + (counts.stale ? '' : ' zero')}>待复核 {counts.stale}</span><span className={'sn-status-count failed' + (counts.failed ? '' : ' zero')}>失败 {counts.failed}</span>
       <span className="sp" /><button type="button" className="sn-ghost-btn" data-script-local-all onClick={localAll}><Icon name="wand" size="xs" />缺失项本地组合</button>
     </div>
     <div className="sn-ai-bar">
@@ -323,8 +323,15 @@ function ScriptEditor({ id, initialStage, store, close, backRef }: { id: string;
       <header className="sc-top">
         <button type="button" className="sc-back" ref={backRef} data-script-back aria-label="返回画布" onClick={close}><Icon name="left" /></button>
         <div className="sc-title"><b>{script.title || '脚本生成器'}</b><span className="tnum">{script.shots.length} 镜 · 总时长 {summary.total || 0}s</span></div>
-        <div className="sc-steps" role="tablist" aria-label="脚本编辑步骤">
-          {steps.map((n, i) => <button type="button" key={n} role="tab" aria-selected={stage === n} className={'sc-step' + (stage === n ? ' active' : '')} data-script-step={n} onClick={() => go(n)}>
+        <div className="sc-steps" role="tablist" aria-label="脚本编辑步骤" style={{ '--sn-step-i': Math.max(0, stage - 1) } as React.CSSProperties} onKeyDown={(e) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+          e.preventDefault();
+          const cur = steps.indexOf(stage);
+          const next = e.key === 'Home' ? 0 : e.key === 'End' ? steps.length - 1 : (cur + (e.key === 'ArrowRight' ? 1 : -1) + steps.length) % steps.length;
+          go(steps[next]);
+          requestAnimationFrame(() => (document.querySelector(`[data-script-step="${steps[next]}"]`) as HTMLElement | null)?.focus());
+        }}>
+          {steps.map((n, i) => <button type="button" key={n} role="tab" aria-selected={stage === n} tabIndex={stage === n ? 0 : -1} className={'sc-step' + (stage === n ? ' active' : '')} data-script-step={n} onClick={() => go(n)}>
             <span className="sc-step-no">{n}</span><span className="sc-step-txt"><b>{stepMeta[n].label}</b><small>{stepMeta[n].hint}</small></span>{i < 2 ? <i className="sc-step-conn" aria-hidden="true" /> : null}
           </button>)}
         </div>
