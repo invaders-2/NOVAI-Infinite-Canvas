@@ -17,6 +17,10 @@ import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, conne
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import { downstreamGens, isStoryboardTable, taskPlanOf } from "../tableWorkflow";
 import { createDownstreamGen, openTaskPanel } from "./tableActions";
+import { isScriptNode, scriptOf } from "../scriptGenerator";
+import { openScriptConfigure, ScriptInputPanel } from "./ScriptNode";
+import { exportScriptCsv } from "./scriptActions";
+import { ScriptBatchPanel } from "./ScriptBatchPanel";
 import { storyboardPipeline } from "../tableFlow";
 import type { DepthModelStatus } from "../backend/types";
 import { useCtl, useS, type Ctl } from "./ctx";
@@ -29,7 +33,8 @@ import { ComboMenu } from "./combo";
 import { FloatMenuBar, FloatMenuButton, FloatMenuConfirmButton } from "./FloatMenu";
 import { Icon, type IconName } from "./Icon";
 import { AnimatedSendIcon } from "./AnimatedSendIcon";
-import { ITEMS, download } from "./menus";
+import { ITEMS, download, type AddNodeType } from "./menus";
+import { makeScriptNode } from "./scriptActions";
 import { saveNodeToLibrary } from "./Library";
 import { VendorLogo } from "./VendorLogo";
 import { ModalHead, openModal, openPop, closePop } from "./overlay";
@@ -131,7 +136,13 @@ export function SelectionUI() {
       let width = natural;
       let top = b.y - sr.top + 14 + srH;
       const safeB = gpEl.closest(".cn-root.in-win") ? 76 : 8; /* 嵌在系统窗口里：底部给会弹出的 Dock 让位 */
-      if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB);
+      if (isScriptNode(node)) {
+        // 脚本输入面板：优先放在节点下方；下方放不下就翻到节点上方，绝不盖住节点里正在输入 / 可点的入口
+        const below = top, above = a.y - sr.top - gh - 14;
+        if (below + gh <= sr.height - safeB) top = below;
+        else if (above >= 8) top = above;
+        else top = Math.max(8, Math.min(below, sr.height - gh - safeB));
+      } else if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB);
       let left = clamp(cx - width / 2, minLeft(top, gh), Math.max(minLeft(top, gh), sr.width - width - 8));
       if (left + width > sr.width - 8) width = Math.max(240, sr.width - left - 8);
       gp = { left, top, ...(width < natural ? { width } : {}) };
@@ -156,7 +167,7 @@ export function SelectionUI() {
   return <>
     <Toolbar key={"t" + node.id} refEl={tbRef} node={node} running={!!run} progress={run?.progress || 0} style={OFFSCREEN} />
     {segRetakeOf(node) ? <div className="segr-strip float enter" key={"r" + node.id} ref={srRef} style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><SegRetakeStrip node={node} /></div> : null}
-    {isGenKind(node.kind) && !isSplitNode(node) ? <div id="gp" key={"g" + node.id} ref={gpRef} className={"float enter" + (node.kind === "video" ? " gp-video" : "")} style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><GenPanel node={node} /></div> : null}
+    {isScriptNode(node) ? <div id="gp" key={"g" + node.id} ref={gpRef} className="float enter sn-gp" style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><ScriptInputPanel node={node} /></div> : isGenKind(node.kind) && !isSplitNode(node) ? <div id="gp" key={"g" + node.id} ref={gpRef} className={"float enter" + (node.kind === "video" ? " gp-video" : "")} style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><GenPanel node={node} /></div> : null}
     {plusEl}
   </>;
 }
@@ -195,7 +206,7 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
   })();
   const hasGroup = nodes.some((n) => n.kind === "group");
   // 分组只能连到生成节点：有分组源时隐藏「多维表格」
-  const menuItems = ITEMS.filter(([t]) => !(hasGroup && t === "table"));
+  const menuItems = ITEMS.filter(([t]) => !(hasGroup && (t === "table" || t === "script")));
   // 加号位置是 #layer 相对坐标；ctl.toWorld 要的是 client 坐标（内部会再减 rect.left/top），嵌在带标题栏的窗口里 rect 不为 0
   const sr = ctl.rect();
   /**
@@ -257,18 +268,18 @@ function AddInput({ nodes }: { nodes: CanvasNode[] }) {
     openPop({ x: screenX + 14, y: screenY - 20 }, (close) => <>
       <div className="mh">{dropAt ? `添加节点 · 自动连到选中的 ${effIds.length} 个节点` : `用选中的 ${effIds.length} 个节点继续生成`}</div>
       {menuItems.map(([t, label, desc]) => <button key={t} className="mi" data-t={t} onClick={() => { close(); createTarget(t, anchor); }}>
-        <span className="ic"><Icon name={t === "table" ? "grid" : TYPE_ICON[t]} size="s" /></span>
+        <span className="ic"><Icon name={t === "table" ? "grid" : t === "script" ? "list" : TYPE_ICON[t]} size="s" /></span>
         <span>新建{label}节点<span className="d">{desc}</span></span>
       </button>)}
     </>);
   };
   /** 在 center 附近建一个类型节点（避开已有节点），接在每个选中节点的下游并选中它 */
-  const createTarget = (t: GenKind | "table", center: { x: number; y: number }) => {
-    const size = t === "table" ? { w: 420, h: 220 } : NODE_DEFAULT_SIZE[t];
+  const createTarget = (t: AddNodeType, center: { x: number; y: number }) => {
+    const size = t === "table" ? { w: 420, h: 220 } : t === "script" ? { w: 350, h: 320 } : NODE_DEFAULT_SIZE[t];
     let x = Math.round(center.x + 40), y = Math.round(center.y - size.h / 2);
     const hit = (xx: number, yy: number) => store.state.doc.nodes.some((o) => o.kind !== "group" && xx < o.x + o.w + 16 && xx + size.w + 16 > o.x && yy < o.y + o.h + 40 && yy + size.h + 40 > o.y);
     for (let i = 0; i < 24 && hit(x, y); i++) y += 48;
-    const fresh = t === "table"
+    const fresh = t === "script" ? makeScriptNode({ x: x + size.w / 2, y: y + 40 }) : t === "table"
       ? withTable({ id: uid("t"), kind: "table", x, y, w: size.w, h: size.h, text: "多维表格" }, emptyTable())
       : store.newNode(t, x, y);
     store.addNodes([fresh], [], { select: false });
@@ -508,6 +519,16 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   else if (node.kind === "audio" && out) items = [tagBtn(), <span key="s" className="vsep" />, B("lib", "libadd", "保存到素材库", "", (el) => saveToLibrary(el)), B("dl", "download", "下载", "", () => void download(node, store))];
   // 多维表格：文件类操作（复制 / 导入 / 全屏）放顶部浮条，表内编辑（加行加列 / 分镜出片）留在节点底部 .tfoot。
   // 复制与导入走自定义事件交回 TableNodeBody，那里才有 CsvImportDialog 和 csvFromTable。
+  else if (node.kind === "table" && isScriptNode(node)) {
+    const script = scriptOf(node); const filled = script.shots.length > 0;
+    items = [
+      <FloatMenuButton key="script-edit" icon="expand" label={filled ? "编辑脚本" : "编辑"} title="打开全屏脚本编辑器（确认镜头 → 准备资产 → 合成提示词）" data={{ "data-tb": "script-edit", "data-tip": "编辑脚本" }} onClick={() => window.dispatchEvent(new CustomEvent("cn:scriptdoc", { detail: { id: node.id } }))} />,
+      <FloatMenuButton key="script-regen" icon="redo" label="重新生成" title="打开输入面板重新生成分镜（旧稿先预览差异再确认替换；可选手写保留草稿）" data={{ "data-tb": "script-regen", "data-tip": "重新生成" }} onClick={() => { store.setUI({ sel: new Set([node.id]) }); window.setTimeout(() => window.dispatchEvent(new CustomEvent("cn:script-focus", { detail: { id: node.id, entry: script.entry === "character" ? "character" : "script" } })), 40); }} />,
+      <FloatMenuButton key="script-image" icon="image" label="配置分镜图" title="选择镜头并连接 / 复用图片节点，先看任务预览；不提交模型请求" disabled={!filled} data={{ "data-tb": "script-image", "data-tip": "配置分镜图" }} onClick={() => openScriptConfigure(ctl, node.id, "image", script.shots.map((s) => s.id))} />,
+      <FloatMenuButton key="script-video" icon="video" label="配置视频" title="选择镜头并连接 / 复用视频节点，核对首帧、动态词、时长与比例" disabled={!filled} data={{ "data-tb": "script-video", "data-tip": "配置视频" }} onClick={() => openScriptConfigure(ctl, node.id, "video", script.shots.map((s) => s.id))} />,
+      <FloatMenuButton key="script-export" icon="download" label="导出脚本" title="导出为 CSV（复用现有 CSV 规则，保留中文、多行与引号）" disabled={!filled} data={{ "data-tb": "script-export", "data-tip": "导出脚本" }} onClick={() => exportScriptCsv(store, node.id)} />,
+    ];
+  }
   else if (node.kind === "table") {
     const gens = downstreamGens(store.state.doc, node.id);
     const imgs = gens.filter((g) => g.kind === "image");
@@ -934,7 +955,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           "复用 MJ 出图任务图（task_id + 第 0–3 张）待后续：现在只支持直接传首帧图",
         ].filter(Boolean).join("；")}</span></div> : null}
         {!promptOnly && vp.draftTaskId ? <div className="gp-note" data-draft-final-note role="note"><Icon name="video" size="s" /><span>成片步：只发草稿任务 id + {videoResLabel(vp.res)}；提示词 / 参考素材 / 时长 / 比例 / seed 都沿用草稿，不会重发</span></div> : null}
-        {tables.length ? <BatchPanel node={node} /> : null}
+        {tables.length ? (tables.some((x) => isScriptNode(x.node)) ? <ScriptBatchPanel node={node} /> : <BatchPanel node={node} />) : null}
         {draftActive(vp, m) ? <div className="gp-note" data-draft-note role="note"><Icon name="video" size="s" /><span>{["草稿 " + draftResolution(m) + " · 成片可选 " + (draftFinalResolutions(m).join(" 或 ") || "（未声明）") + (draftExpiresDays(m) ? " · 草稿 " + draftExpiresDays(m) + " 天有效" : " · 草稿有效期以服务端为准") + "；草稿出片后在节点上点「出成片」选档位", "其它分辨率已禁用（草稿阶段固定该档）"].join("；")}</span></div> : null}
         {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
         {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
@@ -1086,7 +1107,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     </div>
     <div className="gp-mid">
       <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
-      {tables.length ? <BatchPanel node={node} /> : null}
+      {tables.length ? (tables.some((x) => isScriptNode(x.node)) ? <ScriptBatchPanel node={node} /> : <BatchPanel node={node} />) : null}
       {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
       {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
       {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}

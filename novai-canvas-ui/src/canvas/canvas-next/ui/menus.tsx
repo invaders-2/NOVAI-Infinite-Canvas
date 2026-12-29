@@ -28,17 +28,19 @@ import { novaiEntry, novaiName, novaiZipName, stamp } from "./downloadName";
 import { isSplitPlaceholder } from "../layerGroup";
 import { closeAutoSplit, retryAutoSplit } from "./editors/autoSplit";
 import { retryPartialSplit } from "../splitCloud";
+import { makeScriptNode, prefillScriptFromUpstream } from "./scriptActions";
 
 type At = Element | { x: number; y: number };
-export const ITEMS: Array<[GenKind | "table", string, string]> = [["text", "文本", "脚本、广告词、品牌文案"], ["image", "图片", "宣传图、海报、封面"], ["video", "视频", "宣传视频、动画、电影"], ["audio", "音频", "音乐、配音、音效"], ["table", "多维表格", "逐行批量：一行一条生成任务"]];
-const iconOf = (t: GenKind | "table") => (t === "table" ? "grid" : TYPE_ICON[t]);
+export type AddNodeType = GenKind | "table" | "script";
+export const ITEMS: Array<[AddNodeType, string, string]> = [["script", "脚本生成器", "剧本 / 角色 / 手写，三阶段完成分镜"], ["text", "文本", "脚本、广告词、品牌文案"], ["image", "图片", "宣传图、海报、封面"], ["video", "视频", "宣传视频、动画、电影"], ["audio", "音频", "音乐、配音、音效"], ["table", "多维表格", "逐行批量：一行一条生成任务"]];
+const iconOf = (t: AddNodeType) => (t === "table" ? "grid" : t === "script" ? "list" : TYPE_ICON[t]);
 
-export function createAt(ctl: Ctl, t: GenKind | "table", at: { x: number; y: number }, fromId: string | null = null): CanvasNode {
+export function createAt(ctl: Ctl, t: AddNodeType, at: { x: number; y: number }, fromId: string | null = null): CanvasNode {
   const store = ctl.store;
-  const n = t === "table" ? withTable({ id: uid("t"), kind: "table", x: Math.round(at.x - 210), y: Math.round(at.y - 40), w: 420, h: 220, text: "多维表格" }, emptyTable()) : store.newNode(t, at.x - (t === "text" ? 140 : 120), at.y - 40);
+  const n = t === "script" ? makeScriptNode(at) : t === "table" ? withTable({ id: uid("t"), kind: "table", x: Math.round(at.x - 210), y: Math.round(at.y - 40), w: 420, h: 220, text: "多维表格" }, emptyTable()) : store.newNode(t, at.x - (t === "text" ? 140 : 120), at.y - 40);
   store.addNodes([n], [], { select: true });
-  if (fromId) connect(store, fromId, n.id, { quiet: true });
-  if (t !== "table") ctl.focusPrompt();
+  if (fromId) { connect(store, fromId, n.id, { quiet: true }); if (t === "script") prefillScriptFromUpstream(store, n.id, fromId); }
+  if (t !== "table" && t !== "script") ctl.focusPrompt();
   return store.node(n.id)!;
 }
 
@@ -72,16 +74,17 @@ export function addMenu(ctl: Ctl, anchor: At, at: { x: number; y: number }, from
 
 export function portMenu(ctl: Ctl, n: CanvasNode, side: "in" | "out", at: { x: number; y: number }) {
   const store = ctl.store;
-  const types = ITEMS.filter(([t]) => (side === "out" ? !(t === "image" && n.kind === "audio") : !(n.kind === "image" && t === "audio")) && !(side === "in" && t === "table" && n.kind === "table"));
-  const make = (t: GenKind | "table") => {
-    const sz = t === "table" ? { w: 420, h: 220 } : NODE_DEFAULT_SIZE[t]; const w = sz.w; const h = sz.h;
+  const types = ITEMS.filter(([t]) => (side === "out" ? !(t === "image" && n.kind === "audio") && !(t === "script" && n.kind === "audio") : !(n.kind === "image" && t === "audio") && !(n.kind === "audio" && t === "script")) && !(side === "in" && t === "table" && n.kind === "table"));
+  const make = (t: AddNodeType) => {
+    const sz = t === "table" ? { w: 420, h: 220 } : t === "script" ? { w: 350, h: 320 } : NODE_DEFAULT_SIZE[t]; const w = sz.w; const h = sz.h;
     const x = side === "out" ? n.x + n.w + 120 : n.x - w - 120; let y = n.y + (n.h - h) / 2;
     // 同一侧已经有节点时往下避让，不叠在一起（先后从同一个 ⊕ 拉出多个节点）
     const hit = (yy: number) => store.state.doc.nodes.some((o) => o.x < x + w + 30 && o.x + o.w + 30 > x && o.y < yy + h + 56 && o.y + o.h + 56 > yy);
     for (let i = 0; i < 40 && hit(y); i++) y += 40;
-    const c = createAt(ctl, t, { x: x + (t === "text" ? 140 : t === "table" ? 210 : 120), y: y + 40 });
-    if (t !== "table" && (c.x !== x || c.y !== y)) store.updateNode(c.id, (q) => ({ ...q, x, y })); // 按算好的空位落位（各类型默认宽度不同）
-    side === "out" ? connect(store, n.id, c.id, { quiet: true, select: true }) : connect(store, c.id, n.id, { quiet: true, select: false });
+    const cx = x + w / 2, cy = y + 40;
+    const c = side === "out" ? createAt(ctl, t, { x: cx, y: cy }, n.id) : createAt(ctl, t, { x: cx, y: cy });
+    if (c.x !== x || c.y !== y) store.updateNode(c.id, (q) => ({ ...q, x, y })); // 按算好的空位落位（各类型默认宽度不同）
+    if (side === "in") { connect(store, c.id, n.id, { quiet: true, select: false }); if (t === "script") prefillScriptFromUpstream(store, c.id, n.id); }
     store.setUI({ sel: new Set([c.id]) });
   };
   openPop(at, (close) => side === "out" ? <>

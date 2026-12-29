@@ -1,0 +1,537 @@
+/**
+ * 独立「脚本生成器」节点的数据模型与纯函数（无 DOM / store 依赖）。
+ *
+ * 节点底层仍是 kind=table，但只在 data.scriptGenerator 带显式版本标记时走脚本分支。
+ * 镜头、资产都有稳定 ID；表格投影、两类提示词、批量行与执行版本都从这一份记录派生。
+ */
+import type { CanvasNode } from '../react-canvas/reactCanvasStore';
+import type { BatchRow, TableData, TableMedia } from './table';
+import { uid, type GenKind, type ModelSpec } from './model';
+
+export const SCRIPT_MARK = 'scriptGenerator';
+export const SCRIPT_VERSION = 1;
+export const SCRIPT_LIMITS = { shots: 500, assets: 200, text: 20000, prompt: 20000, name: 80 };
+export type ScriptEntry = 'script' | 'character' | 'manual';
+export type ScriptStage = 1 | 2 | 3;
+export type ScriptPromptSource = 'ai' | 'local' | 'manual';
+export type ScriptPromptStatus = 'missing' | 'done' | 'stale' | 'failed';
+export type PromptMeta = { source: ScriptPromptSource; base: string; error?: string; updatedAt?: number };
+export type ScriptImageResult = { nodeId?: string; runId?: string; batchId?: string; taskId?: string; inputVersion: string; urls: string[]; at?: number; };
+export type ScriptShot = {
+  id: string;
+  duration: string;
+  description: string;
+  shotSize: string;
+  lighting: string;
+  dialogue: string;
+  sound: string;
+  camera: string;
+  staticPrompt: string;
+  videoPrompt: string;
+  staticMeta?: PromptMeta;
+  videoMeta?: PromptMeta;
+  firstFrame: string;
+  lastFrame: string;
+  ratio?: string;
+  refs: string[];
+  assetIds: string[];
+  imageResult?: ScriptImageResult;
+  videoResult?: ScriptImageResult;
+  createdAt?: number;
+  updatedAt?: number;
+};
+export type ScriptAssetKind = 'character' | 'scene' | 'prop';
+export const SCRIPT_ASSET_KINDS: Array<[ScriptAssetKind, string]> = [['character', '角色'], ['scene', '场景'], ['prop', '道具']];
+export type ScriptAsset = { id: string; kind: ScriptAssetKind; name: string; description: string; image: string; sourceNodeId?: string; createdAt?: number; updatedAt?: number; };
+export type PromptSuggestion = { shotId: string; staticPrompt?: string; videoPrompt?: string; base: string; beforeStatic: string; beforeVideo: string; createdAt: number; };
+export type PendingReplace = { shots: ScriptShot[]; entry: ScriptEntry; createdAt: number; sourceText?: string; };
+export type ScriptGenerationState = { status: 'idle' | 'running' | 'failed'; error?: string; entry?: ScriptEntry; startedAt?: number; };
+export type ScriptAiRun = { status: 'idle' | 'running' | 'failed' | 'done'; error?: string; shotIds: string[]; model?: string; at?: number; };
+export type ScriptCharacter = { name: string; description: string; image: string; sourceNodeId?: string; useDescriptionOnly?: boolean; assetId?: string; };
+export type ScriptGeneratorData = {
+  kind: 'scriptGenerator'; version: 1; title: string;
+  entry: ScriptEntry; sourceScript: string; requirement: string; character: ScriptCharacter;
+  refs: string[]; model: string; stage: ScriptStage; activeShotId: string;
+  shots: ScriptShot[]; assets: ScriptAsset[]; suggestions: Record<string, PromptSuggestion>;
+  split: ScriptGenerationState; pendingReplace: PendingReplace | null; aiRun: ScriptAiRun | null;
+  createdAt: number; updatedAt: number;
+};
+
+const now = () => Date.now();
+const str = (v: unknown, n = SCRIPT_LIMITS.text) => (typeof v === 'string' ? v.slice(0, n) : '');
+const bool = (v: unknown) => v === true;
+const arrStr = (v: unknown, max = 40) => (Array.isArray(v) ? [...new Set(v.filter((x): x is string => typeof x === 'string' && !!x.trim()).map((x) => x.trim().slice(0, 4000)))].slice(0, max) : []);
+const entryOf = (v: unknown): ScriptEntry => (v === 'character' || v === 'manual' || v === 'script' ? v : 'script');
+const stageOf = (v: unknown): ScriptStage => (v === 2 || v === 3 || v === 1 ? v : 1);
+const assetKindOf = (v: unknown): ScriptAssetKind => (v === 'scene' || v === 'prop' || v === 'character' ? v : 'character');
+
+export function newShot(init: Partial<ScriptShot> = {}): ScriptShot {
+  const t = now();
+  return {
+    id: str(init.id, 80) || uid('shot'), duration: str(init.duration, 40), description: str(init.description, SCRIPT_LIMITS.text),
+    shotSize: str(init.shotSize, 80), lighting: str(init.lighting, 2000), dialogue: str(init.dialogue, 4000), sound: str(init.sound, 2000), camera: str(init.camera, 160),
+    staticPrompt: str(init.staticPrompt, SCRIPT_LIMITS.prompt), videoPrompt: str(init.videoPrompt, SCRIPT_LIMITS.prompt),
+    ...(init.staticMeta ? { staticMeta: init.staticMeta } : {}), ...(init.videoMeta ? { videoMeta: init.videoMeta } : {}),
+    firstFrame: str(init.firstFrame, 4000), lastFrame: str(init.lastFrame, 4000), ...(init.ratio ? { ratio: str(init.ratio, 24) } : {}),
+    refs: arrStr(init.refs), assetIds: arrStr(init.assetIds, 80),
+    ...(init.imageResult ? { imageResult: init.imageResult } : {}), ...(init.videoResult ? { videoResult: init.videoResult } : {}),
+    createdAt: Number.isFinite(init.createdAt) ? Number(init.createdAt) : t, updatedAt: t,
+  };
+}
+export function newAsset(kind: ScriptAssetKind = 'character', init: Partial<ScriptAsset> = {}): ScriptAsset {
+  const t = now();
+  return { id: str(init.id, 80) || uid('asset'), kind: assetKindOf(kind), name: str(init.name, SCRIPT_LIMITS.name) || (kind === 'scene' ? '新场景' : kind === 'prop' ? '新道具' : '新角色'), description: str(init.description, 4000), image: str(init.image, 4000), ...(init.sourceNodeId ? { sourceNodeId: str(init.sourceNodeId, 80) } : {}), createdAt: t, updatedAt: t };
+}
+export function emptyScriptGenerator(title = '脚本生成器'): ScriptGeneratorData {
+  const t = now();
+  return {
+    kind: 'scriptGenerator', version: 1, title: title || '脚本生成器', entry: 'script', sourceScript: '', requirement: '',
+    character: { name: '', description: '', image: '' }, refs: [], model: '', stage: 1, activeShotId: '', shots: [], assets: [],
+    suggestions: {}, split: { status: 'idle' }, pendingReplace: null, aiRun: null, createdAt: t, updatedAt: t,
+  };
+}
+export function isScriptGeneratorData(raw: unknown): raw is ScriptGeneratorData {
+  if (!raw || typeof raw !== 'object') return false;
+  const r = raw as Record<string, unknown>;
+  return r.kind === 'scriptGenerator' && r.version === 1;
+}
+export function isScriptNode(node: CanvasNode | undefined | null): boolean {
+  if (!node || node.kind !== 'table') return false;
+  const data = node.data && typeof node.data === 'object' ? node.data as { scriptGenerator?: unknown } : null;
+  return !!data && isScriptGeneratorData(data.scriptGenerator);
+}
+
+function normMeta(raw: unknown): PromptMeta | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const source: ScriptPromptSource = r.source === 'ai' || r.source === 'local' || r.source === 'manual' ? r.source : 'manual';
+  const meta: PromptMeta = { source, base: str(r.base, SCRIPT_LIMITS.text) };
+  if (typeof r.error === 'string' && r.error.trim()) meta.error = r.error.slice(0, 2000);
+  const at = Number(r.updatedAt); if (Number.isFinite(at) && at > 0) meta.updatedAt = at;
+  return meta;
+}
+function normResult(raw: unknown): ScriptImageResult | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const urls = arrStr(r.urls, 40); if (!urls.length) return undefined;
+  return { ...(typeof r.nodeId === 'string' && r.nodeId ? { nodeId: r.nodeId.slice(0, 80) } : {}), ...(typeof r.runId === 'string' && r.runId ? { runId: r.runId.slice(0, 80) } : {}), ...(typeof r.batchId === 'string' && r.batchId ? { batchId: r.batchId.slice(0, 80) } : {}), ...(typeof r.taskId === 'string' && r.taskId ? { taskId: r.taskId.slice(0, 120) } : {}), inputVersion: str(r.inputVersion, 160), urls, ...(Number.isFinite(Number(r.at)) ? { at: Number(r.at) } : {}) };
+}
+function normShot(raw: unknown, index: number, fallbackId?: string): ScriptShot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id, 80) || fallbackId || `shot-fallback-${index + 1}`;
+  return {
+    id, duration: str(r.duration, 40), description: str(r.description, SCRIPT_LIMITS.text), shotSize: str(r.shotSize, 80),
+    lighting: str(r.lighting, 2000), dialogue: str(r.dialogue, 4000), sound: str(r.sound, 2000), camera: str(r.camera, 160),
+    staticPrompt: str(r.staticPrompt, SCRIPT_LIMITS.prompt), videoPrompt: str(r.videoPrompt, SCRIPT_LIMITS.prompt),
+    ...(normMeta(r.staticMeta) ? { staticMeta: normMeta(r.staticMeta) } : {}), ...(normMeta(r.videoMeta) ? { videoMeta: normMeta(r.videoMeta) } : {}),
+    firstFrame: str(r.firstFrame, 4000), lastFrame: str(r.lastFrame, 4000), ...(typeof r.ratio === 'string' && r.ratio.trim() ? { ratio: r.ratio.trim().slice(0, 24) } : {}),
+    refs: arrStr(r.refs), assetIds: arrStr(r.assetIds, 80),
+    ...(normResult(r.imageResult) ? { imageResult: normResult(r.imageResult) } : {}), ...(normResult(r.videoResult) ? { videoResult: normResult(r.videoResult) } : {}),
+    ...(Number.isFinite(Number(r.createdAt)) ? { createdAt: Number(r.createdAt) } : {}), ...(Number.isFinite(Number(r.updatedAt)) ? { updatedAt: Number(r.updatedAt) } : {}),
+  };
+}
+function normAsset(raw: unknown, index: number): ScriptAsset | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  return { id: str(r.id, 80) || `asset-fallback-${index + 1}`, kind: assetKindOf(r.kind), name: str(r.name, SCRIPT_LIMITS.name) || '未命名资产', description: str(r.description, 4000), image: str(r.image, 4000), ...(typeof r.sourceNodeId === 'string' && r.sourceNodeId ? { sourceNodeId: r.sourceNodeId.slice(0, 80) } : {}), ...(Number.isFinite(Number(r.createdAt)) ? { createdAt: Number(r.createdAt) } : {}), ...(Number.isFinite(Number(r.updatedAt)) ? { updatedAt: Number(r.updatedAt) } : {}) };
+}
+function normSuggestion(raw: unknown, shotId: string): PromptSuggestion | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const staticPrompt = typeof r.staticPrompt === 'string' ? r.staticPrompt.slice(0, SCRIPT_LIMITS.prompt) : undefined;
+  const videoPrompt = typeof r.videoPrompt === 'string' ? r.videoPrompt.slice(0, SCRIPT_LIMITS.prompt) : undefined;
+  if (staticPrompt === undefined && videoPrompt === undefined) return null;
+  return { shotId: shotId || str(r.shotId, 80), ...(staticPrompt !== undefined ? { staticPrompt } : {}), ...(videoPrompt !== undefined ? { videoPrompt } : {}), base: str(r.base, SCRIPT_LIMITS.text), beforeStatic: str(r.beforeStatic, SCRIPT_LIMITS.prompt), beforeVideo: str(r.beforeVideo, SCRIPT_LIMITS.prompt), createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : now() };
+}
+/** 归一化并保留所有脚本字段：保存 / 重载往返不丢 data.scriptGenerator。 */
+export function normalizeScriptGenerator(raw: unknown): ScriptGeneratorData | null {
+  if (!isScriptGeneratorData(raw)) return null;
+  const r = raw as unknown as Record<string, unknown>;
+  const shots = (Array.isArray(r.shots) ? r.shots : []).slice(0, SCRIPT_LIMITS.shots).map((x, i) => normShot(x, i)).filter((x): x is ScriptShot => !!x);
+  const assets = (Array.isArray(r.assets) ? r.assets : []).slice(0, SCRIPT_LIMITS.assets).map((x, i) => normAsset(x, i)).filter((x): x is ScriptAsset => !!x);
+  const suggestions: Record<string, PromptSuggestion> = {};
+  if (r.suggestions && typeof r.suggestions === 'object') {
+    for (const [k, v] of Object.entries(r.suggestions as Record<string, unknown>)) {
+      const s = normSuggestion(v, k); if (s) suggestions[k] = s;
+    }
+  }
+  const charRaw = r.character && typeof r.character === 'object' ? r.character as Record<string, unknown> : {};
+  const character: ScriptCharacter = { name: str(charRaw.name, 80), description: str(charRaw.description, 4000), image: str(charRaw.image, 4000), ...(typeof charRaw.sourceNodeId === 'string' && charRaw.sourceNodeId ? { sourceNodeId: charRaw.sourceNodeId.slice(0, 80) } : {}), ...(bool(charRaw.useDescriptionOnly) ? { useDescriptionOnly: true } : {}), ...(typeof charRaw.assetId === 'string' && charRaw.assetId ? { assetId: charRaw.assetId.slice(0, 80) } : {}) };
+  const splitRaw = r.split && typeof r.split === 'object' ? r.split as Record<string, unknown> : {};
+  const splitStatus = splitRaw.status === 'running' || splitRaw.status === 'failed' || splitRaw.status === 'idle' ? splitRaw.status : 'idle';
+  const split: ScriptGenerationState = { status: splitStatus, ...(typeof splitRaw.error === 'string' && splitRaw.error ? { error: splitRaw.error.slice(0, 2000) } : {}), ...(splitRaw.entry ? { entry: entryOf(splitRaw.entry) } : {}), ...(Number.isFinite(Number(splitRaw.startedAt)) ? { startedAt: Number(splitRaw.startedAt) } : {}) };
+  let pendingReplace: PendingReplace | null = null;
+  if (r.pendingReplace && typeof r.pendingReplace === 'object') {
+    const pr = r.pendingReplace as Record<string, unknown>;
+    const ps = (Array.isArray(pr.shots) ? pr.shots : []).slice(0, SCRIPT_LIMITS.shots).map((x, i) => normShot(x, i)).filter((x): x is ScriptShot => !!x);
+    if (ps.length) pendingReplace = { shots: ps, entry: entryOf(pr.entry), createdAt: Number.isFinite(Number(pr.createdAt)) ? Number(pr.createdAt) : now(), ...(typeof pr.sourceText === 'string' ? { sourceText: pr.sourceText.slice(0, SCRIPT_LIMITS.text) } : {}) };
+  }
+  const aiRaw = r.aiRun && typeof r.aiRun === 'object' ? r.aiRun as Record<string, unknown> : null;
+  const aiRun: ScriptAiRun | null = aiRaw ? { status: aiRaw.status === 'running' || aiRaw.status === 'failed' || aiRaw.status === 'done' ? aiRaw.status : 'idle', ...(typeof aiRaw.error === 'string' && aiRaw.error ? { error: aiRaw.error.slice(0, 2000) } : {}), shotIds: arrStr(aiRaw.shotIds, 100), ...(typeof aiRaw.model === 'string' && aiRaw.model ? { model: aiRaw.model.slice(0, 200) } : {}), ...(Number.isFinite(Number(aiRaw.at)) ? { at: Number(aiRaw.at) } : {}) } : null;
+  const activeShotId = str(r.activeShotId, 80);
+  const title = str(r.title, 120) || '脚本生成器';
+  return {
+    kind: 'scriptGenerator', version: 1, title,
+    entry: entryOf(r.entry), sourceScript: str(r.sourceScript, SCRIPT_LIMITS.text), requirement: str(r.requirement, SCRIPT_LIMITS.text), character,
+    refs: arrStr(r.refs), model: str(r.model, 200), stage: stageOf(r.stage), activeShotId: shots.some((s) => s.id === activeShotId) ? activeShotId : (shots[0]?.id || ''),
+    shots, assets, suggestions, split, pendingReplace, aiRun,
+    createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : now(), updatedAt: Number.isFinite(Number(r.updatedAt)) ? Number(r.updatedAt) : now(),
+  };
+}
+export function scriptOf(node: CanvasNode): ScriptGeneratorData {
+  const raw = node.data && typeof node.data === 'object' ? (node.data as { scriptGenerator?: unknown }).scriptGenerator : undefined;
+  return normalizeScriptGenerator(raw) || emptyScriptGenerator();
+}
+export function withScriptGenerator(node: CanvasNode, next: ScriptGeneratorData): CanvasNode {
+  const norm = normalizeScriptGenerator(next) || emptyScriptGenerator();
+  return { ...node, kind: 'table', text: norm.title, data: { ...(node.data && typeof node.data === 'object' ? node.data : {}), scriptGenerator: norm, table: scriptTableOf(norm) } };
+}
+
+/* ---------- 表格投影 / 提示词 ---------- */
+export const SCRIPT_PROMPT_COLUMNS = ['静态绘图提示词', '动态视频提示词'];
+export function shotDurationSec(shot: ScriptShot): number {
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*$/i.exec(String(shot.duration || ''));
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isFinite(n) && n > 0 && n <= 36000 ? n : 0;
+}
+export function promptSourceSignature(shot: ScriptShot, assets: ScriptAsset[], which: 'static' | 'video' = 'video'): string {
+  const related = assets.filter((a) => shot.assetIds.includes(a.id)).map((a) => `${a.id}:${a.name}:${a.description}:${a.image}`).sort().join('|');
+  const base = which === 'static' ? [shot.description, shot.shotSize, shot.lighting] : [shot.description, shot.shotSize, shot.lighting, shot.dialogue, shot.sound, shot.camera, shot.duration];
+  return [...base, shot.refs.join(','), related].join('\u001f');
+}
+export function composeStaticPrompt(shot: ScriptShot): string {
+  const parts: string[] = [];
+  if (shot.description.trim()) parts.push(shot.description.trim());
+  const extra: string[] = [];
+  if (shot.shotSize.trim()) extra.push(`${shot.shotSize.trim()}构图`);
+  if (shot.lighting.trim()) extra.push(`${shot.lighting.trim()}光影氛围`);
+  if (extra.length) parts.push(extra.join('，'));
+  if (!parts.length) return '';
+  return `画面：${parts.join('；')}。主体清晰，构图完整，环境细节与光线层次自然，静态画面，无文字水印。`;
+}
+export function composeVideoPrompt(shot: ScriptShot): string {
+  const parts: string[] = [];
+  if (shot.description.trim()) parts.push(shot.description.trim());
+  const extra: string[] = [];
+  if (shot.camera.trim()) extra.push(`运镜：${shot.camera.trim()}`);
+  if (shot.shotSize.trim()) extra.push(`景别：${shot.shotSize.trim()}`);
+  if (shot.lighting.trim()) extra.push(`氛围：${shot.lighting.trim()}`);
+  if (extra.length) parts.push(extra.join('，'));
+  if (!parts.length) return '';
+  return `${parts.join('；')}。动作连贯自然，镜头运动平稳，节奏与画面情绪一致，无文字水印。`;
+}
+export function effectiveStaticPrompt(shot: ScriptShot): string {
+  return shot.staticPrompt.trim() || composeStaticPrompt(shot);
+}
+export function effectiveVideoPrompt(shot: ScriptShot): string {
+  return shot.videoPrompt.trim() || composeVideoPrompt(shot);
+}
+export function promptStatus(shot: ScriptShot, which: 'static' | 'video', assets: ScriptAsset[]): ScriptPromptStatus {
+  const text = which === 'static' ? shot.staticPrompt : shot.videoPrompt;
+  if (!text.trim()) return 'missing';
+  const meta = which === 'static' ? shot.staticMeta : shot.videoMeta;
+  if (meta?.error) return 'failed';
+  if (meta?.base && meta.base !== promptSourceSignature(shot, assets, which)) return 'stale';
+  return 'done';
+}
+export const PROMPT_STATUS_LABEL: Record<ScriptPromptStatus, string> = { missing: '缺失', done: '已完成', stale: '待复核', failed: '失败' };
+export function shotPromptStatus(shot: ScriptShot, assets: ScriptAsset[]): { key: ScriptPromptStatus; label: string } {
+  const a = promptStatus(shot, 'static', assets); const b = promptStatus(shot, 'video', assets);
+  if (a === 'failed' || b === 'failed') return { key: 'failed', label: '失败' };
+  if (a === 'stale' || b === 'stale') return { key: 'stale', label: '待复核' };
+  if (a === 'missing' && b === 'missing') return { key: 'missing', label: '缺失' };
+  return { key: 'done', label: '已完成' };
+}
+export function scriptTableOf(script: ScriptGeneratorData): TableData {
+  const columns = ['镜号', '时长', '画面描述', '景别', '光影氛围', '对白或旁白', '音效', '运镜', '提示词状态', '静态绘图提示词', '动态视频提示词', '首帧', '尾帧', '关联资产'];
+  const assetsById = new Map(script.assets.map((a) => [a.id, a]));
+  const rows = script.shots.map((s, i) => [String(i + 1), s.duration, s.description, s.shotSize, s.lighting, s.dialogue, s.sound, s.camera, shotPromptStatus(s, script.assets).label, s.staticPrompt, s.videoPrompt, s.firstFrame, s.lastFrame, s.assetIds.map((id) => assetsById.get(id)?.name).filter(Boolean).join('、')]);
+  const roles = ['label', 'dur', 'prompt', '', '', '', '', '', '', 'prompt', 'prompt', 'first', 'last', 'skip'];
+  const types = ['number', 'text', 'text', 'single', '', '', '', 'single', '', 'text', 'text', 'image', 'image', 'text'];
+  return { kind: 'table', version: 1, title: script.title || '脚本生成器', columns, rows, roles, types };
+}
+export function scriptPromptStatusCounts(script: ScriptGeneratorData): Record<ScriptPromptStatus, number> {
+  const out: Record<ScriptPromptStatus, number> = { missing: 0, done: 0, stale: 0, failed: 0 };
+  script.shots.forEach((s) => { const st = shotPromptStatus(s, script.assets).key; out[st] += 1; });
+  return out;
+}
+export function scriptDurationSummary(script: ScriptGeneratorData): { total: number; missingDescription: string[]; invalidDuration: string[]; validCount: number } {
+  let total = 0; const missingDescription: string[] = []; const invalidDuration: string[] = []; let validCount = 0;
+  for (const s of script.shots) {
+    if (!s.description.trim()) missingDescription.push(s.id);
+    const d = shotDurationSec(s);
+    if (d > 0) { total += d; validCount += 1; } else if (s.duration.trim()) invalidDuration.push(s.id);
+  }
+  return { total: Math.round(total * 100) / 100, missingDescription, invalidDuration, validCount };
+}
+export function durationWarningOf(shot: ScriptShot, model: ModelSpec | undefined): string {
+  const d = shotDurationSec(shot);
+  if (!(d > 0)) return '';
+  const list = (model?.durs || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+  if (!list.length) return '';
+  if (list.includes(d)) return '';
+  return `${model?.name || '视频模型'}支持 ${list.join(' / ')} 秒，当前 ${d} 秒会按模型能力调整`;
+}
+
+/* ---------- 镜头 / 资产纯操作 ---------- */
+export function patchShot(script: ScriptGeneratorData, shotId: string, fn: (s: ScriptShot) => ScriptShot): ScriptGeneratorData {
+  const t = now(); let changed = false;
+  const shots = script.shots.map((s) => { if (s.id !== shotId) return s; changed = true; return { ...fn(s), id: s.id, updatedAt: t }; });
+  return changed ? { ...script, shots, updatedAt: t } : script;
+}
+export function addShotAt(script: ScriptGeneratorData, at?: number, init: Partial<ScriptShot> = {}): { script: ScriptGeneratorData; shot: ScriptShot } {
+  if (script.shots.length >= SCRIPT_LIMITS.shots) return { script, shot: script.shots[script.shots.length - 1] };
+  const shot = newShot(init); const idx = Math.max(0, Math.min(script.shots.length, at == null ? script.shots.length : Math.floor(at)));
+  const shots = [...script.shots.slice(0, idx), shot, ...script.shots.slice(idx)];
+  return { script: { ...script, shots, activeShotId: shot.id, updatedAt: now() }, shot };
+}
+export function duplicateShot(script: ScriptGeneratorData, shotId: string): { script: ScriptGeneratorData; shot?: ScriptShot } {
+  const idx = script.shots.findIndex((s) => s.id === shotId); if (idx < 0) return { script };
+  const src = script.shots[idx]; const copy = newShot({ ...src, id: uid('shot'), staticMeta: src.staticMeta, videoMeta: src.videoMeta, firstFrame: '', lastFrame: '', imageResult: undefined, videoResult: undefined });
+  const shots = [...script.shots.slice(0, idx + 1), copy, ...script.shots.slice(idx + 1)];
+  return { script: { ...script, shots, activeShotId: copy.id, updatedAt: now() }, shot: copy };
+}
+export function removeShot(script: ScriptGeneratorData, shotId: string): ScriptGeneratorData {
+  const shots = script.shots.filter((s) => s.id !== shotId); if (shots.length === script.shots.length) return script;
+  const suggestions = { ...script.suggestions }; delete suggestions[shotId];
+  return { ...script, shots, suggestions, activeShotId: script.activeShotId === shotId ? (shots[0]?.id || '') : script.activeShotId, updatedAt: now() };
+}
+export function moveShot(script: ScriptGeneratorData, shotId: string, dir: -1 | 1): ScriptGeneratorData {
+  const i = script.shots.findIndex((s) => s.id === shotId); const j = i + dir;
+  if (i < 0 || j < 0 || j >= script.shots.length) return script;
+  const shots = script.shots.slice(); const [x] = shots.splice(i, 1); shots.splice(j, 0, x);
+  return { ...script, shots, updatedAt: now() };
+}
+export function patchAsset(script: ScriptGeneratorData, assetId: string, patch: Partial<ScriptAsset>): ScriptGeneratorData {
+  const t = now(); let changed = false;
+  const assets = script.assets.map((a) => { if (a.id !== assetId) return a; changed = true; return { ...a, ...patch, id: a.id, updatedAt: t }; });
+  return changed ? { ...script, assets, updatedAt: t } : script;
+}
+export function addAsset(script: ScriptGeneratorData, kind: ScriptAssetKind, init: Partial<ScriptAsset> = {}): { script: ScriptGeneratorData; asset?: ScriptAsset } {
+  if (script.assets.length >= SCRIPT_LIMITS.assets) return { script };
+  const asset = newAsset(kind, init); return { script: { ...script, assets: [...script.assets, asset], updatedAt: now() }, asset };
+}
+export function removeAsset(script: ScriptGeneratorData, assetId: string): { script: ScriptGeneratorData; affected: string[] } {
+  const affected = script.shots.filter((s) => s.assetIds.includes(assetId)).map((s) => s.id);
+  if (!script.assets.some((a) => a.id === assetId)) return { script, affected };
+  return { script: { ...script, assets: script.assets.filter((a) => a.id !== assetId), shots: script.shots.map((s) => s.assetIds.includes(assetId) ? { ...s, assetIds: s.assetIds.filter((x) => x !== assetId) } : s), updatedAt: now() }, affected };
+}
+export function setAssetShots(script: ScriptGeneratorData, assetId: string, shotIds: string[]): ScriptGeneratorData {
+  if (!script.assets.some((a) => a.id === assetId)) return script;
+  const set = new Set(shotIds);
+  return { ...script, shots: script.shots.map((s) => {
+    const on = set.has(s.id); const has = s.assetIds.includes(assetId);
+    if (on === has) return s;
+    return { ...s, assetIds: on ? [...s.assetIds, assetId] : s.assetIds.filter((x) => x !== assetId), updatedAt: now() };
+  }), updatedAt: now() };
+}
+export function assetUsage(script: ScriptGeneratorData, assetId: string): Array<{ shotId: string; index: number }> {
+  const out: Array<{ shotId: string; index: number }> = [];
+  script.shots.forEach((s, i) => { if (s.assetIds.includes(assetId)) out.push({ shotId: s.id, index: i }); });
+  return out;
+}
+export function shotEffectiveRefs(script: ScriptGeneratorData, shot: ScriptShot): Array<{ url: string; label: string; origin: 'shared' | 'asset' | 'shot' }> {
+  const out: Array<{ url: string; label: string; origin: 'shared' | 'asset' | 'shot' }> = []; const seen = new Set<string>();
+  const push = (url: string, label: string, origin: 'shared' | 'asset' | 'shot') => { const u = String(url || '').trim(); if (!u || seen.has(u)) return; seen.add(u); out.push({ url: u, label, origin }); };
+  script.refs.forEach((u, i) => push(u, `参考图 ${i + 1}`, 'shared'));
+  for (const id of shot.assetIds) { const a = script.assets.find((x) => x.id === id); if (a && a.image) push(a.image, a.name || '资产', 'asset'); }
+  shot.refs.forEach((u, i) => push(u, `镜头参考 ${i + 1}`, 'shot'));
+  return out;
+}
+
+/* ---------- 批量行派生（仅脚本节点按目标生成专属输入） ---------- */
+export function scriptRowSignature(row: Pick<BatchRow, 'text' | 'media' | 'dur' | 'ratio' | 'label' | 'shotId'> & { kind?: string }): string {
+  const media = (row.media || []).map((m) => `${m.kind}:${m.as || ''}:${m.url || m.src || ''}`).join('|');
+  const slim = [row.kind || '', row.shotId || '', row.text || '', media, row.dur == null ? '' : String(row.dur), row.ratio || ''].join('\u001e');
+  let h = 2166136261;
+  for (let i = 0; i < slim.length; i += 1) { h ^= slim.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return 'v1-' + (h >>> 0).toString(16) + '-' + slim.length.toString(16);
+}
+export function scriptBatchRows(scriptNode: CanvasNode, script: ScriptGeneratorData, kind: GenKind, defaultRatio?: string): BatchRow[] {
+  if (kind !== 'image' && kind !== 'video') return [];
+  const assets = new Map(script.assets.map((a) => [a.id, a]));
+  const rows: BatchRow[] = [];
+  script.shots.forEach((shot, i) => {
+    const label = `镜头 ${i + 1}`;
+    const media: TableMedia[] = [];
+    let text = ''; let dur: number | undefined; let ratio: string | undefined;
+    if (kind === 'image') {
+      text = effectiveStaticPrompt(shot);
+      for (const ref of shotEffectiveRefs(script, shot)) {
+        const origin = ref.origin === 'asset' ? `asset:${shot.assetIds.find((id) => assets.get(id)?.image === ref.url) || 'unknown'}` : ref.origin === 'shared' ? 'shared' : `shot:${shot.id}`;
+        media.push({ nodeId: `script-ref:${scriptNode.id}:${origin}:${ref.url}`, kind: 'image', title: ref.label, src: ref.url, url: ref.url, as: 'ref' });
+      }
+      ratio = shot.ratio || defaultRatio;
+    } else {
+      text = effectiveVideoPrompt(shot);
+      if (shot.firstFrame) media.push({ nodeId: `script-frame:${scriptNode.id}:${shot.id}:first`, kind: 'image', title: `${label} · 首帧`, src: shot.firstFrame, url: shot.firstFrame, as: 'first' });
+      if (shot.lastFrame) media.push({ nodeId: `script-frame:${scriptNode.id}:${shot.id}:last`, kind: 'image', title: `${label} · 尾帧`, src: shot.lastFrame, url: shot.lastFrame, as: 'last' });
+      dur = shotDurationSec(shot) || undefined;
+      ratio = shot.ratio || defaultRatio;
+    }
+    if (!text.trim() && !media.length) return;
+    const base: BatchRow = { row: rows.length + 1, text, media, tableId: scriptNode.id, label, ...(dur !== undefined ? { dur } : {}), ...(ratio ? { ratio } : {}), shotId: shot.id };
+    base.inputVersion = scriptRowSignature({ ...base, kind });
+    rows.push(base);
+  });
+  return rows;
+}
+export function scriptRowForShot(scriptNode: CanvasNode, script: ScriptGeneratorData, shotId: string, kind: GenKind, defaultRatio?: string): BatchRow | null {
+  return scriptBatchRows(scriptNode, script, kind, defaultRatio).find((r) => r.shotId === shotId) || null;
+}
+export function applyScriptBatchResult(script: ScriptGeneratorData, payload: { shotId: string; kind: 'image' | 'video'; inputVersion: string; nodeId?: string; runId?: string; taskId?: string; urls: string[]; at?: number }): ScriptGeneratorData {
+  const shot = script.shots.find((s) => s.id === payload.shotId); if (!shot) return script;
+  const result: ScriptImageResult = { ...(payload.nodeId ? { nodeId: payload.nodeId } : {}), ...(payload.runId ? { runId: payload.runId } : {}), ...(payload.taskId ? { taskId: payload.taskId } : {}), inputVersion: payload.inputVersion, urls: payload.urls.slice(0, 40), at: payload.at || now() };
+  return patchShot(script, payload.shotId, (s) => payload.kind === 'image' ? { ...s, imageResult: result } : { ...s, videoResult: result });
+}
+export function selectFirstFrame(script: ScriptGeneratorData, shotId: string, url: string, slot: 'first' | 'last' = 'first'): ScriptGeneratorData {
+  const u = String(url || '').trim(); if (!u) return script;
+  return patchShot(script, shotId, (s) => slot === 'first' ? { ...s, firstFrame: u } : { ...s, lastFrame: u });
+}
+
+/* ---------- 文本模型回复解析 ---------- */
+export class ScriptReplyError extends Error { constructor(message: string) { super(message); this.name = 'ScriptReplyError'; } }
+function extractJson(text: string): unknown {
+  const raw = String(text || '').trim(); if (!raw) throw new ScriptReplyError('模型返回了空回复');
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw);
+  const body = fence ? fence[1].trim() : raw;
+  const candidates = [body];
+  const firstObj = Math.min(...[body.indexOf('{'), body.indexOf('[')].filter((n) => n >= 0));
+  if (Number.isFinite(firstObj) && firstObj > 0) candidates.push(body.slice(firstObj));
+  for (const c of candidates) {
+    try { return JSON.parse(c); } catch { /* try next */ }
+  }
+  throw new ScriptReplyError('模型返回的内容不是合法 JSON，已保留当前草稿');
+}
+function shotDraftFrom(raw: unknown, index: number): ScriptShot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const description = str(r.description ?? r['画面描述'] ?? r['画面'] ?? r.scene, SCRIPT_LIMITS.text).trim();
+  if (!description) return null;
+  const dur = r.duration ?? r['时长'];
+  const duration = typeof dur === 'number' && Number.isFinite(dur) && dur > 0 ? String(dur) : str(dur, 40);
+  return newShot({
+    id: str(r.id, 80) || `shot-${index + 1}-${uid('s')}`, duration,
+    description, shotSize: str(r.shotSize ?? r['景别'], 80), lighting: str(r.lighting ?? r['光影氛围'], 2000),
+    dialogue: str(r.dialogue ?? r['对白或旁白'] ?? r['对白'], 4000), sound: str(r.sound ?? r['音效'], 2000), camera: str(r.camera ?? r['运镜'], 160),
+    staticPrompt: str(r.staticPrompt ?? r['静态绘图提示词'], SCRIPT_LIMITS.prompt), videoPrompt: str(r.videoPrompt ?? r['动态视频提示词'], SCRIPT_LIMITS.prompt),
+  });
+}
+export function parseScriptReply(text: string): ScriptShot[] {
+  const data = extractJson(text);
+  let list: unknown = data;
+  if (data && typeof data === 'object' && !Array.isArray(data)) {
+    const o = data as Record<string, unknown>;
+    list = Array.isArray(o.shots) ? o.shots : Array.isArray(o.table) ? o.table : Array.isArray(o.rows) ? o.rows : null;
+  }
+  if (!Array.isArray(list) || !list.length) throw new ScriptReplyError('模型返回的镜头结构不完整：需要包含至少一个镜头的 shots 数组');
+  const shots = list.slice(0, SCRIPT_LIMITS.shots).map((x, i) => shotDraftFrom(x, i)).filter((x): x is ScriptShot => !!x);
+  if (!shots.length) throw new ScriptReplyError('模型返回的镜头都缺少画面描述，已保留当前草稿');
+  return shots;
+}
+export function parsePromptOptimizeReply(text: string, shots: ScriptShot[]): Record<string, { staticPrompt?: string; videoPrompt?: string }> {
+  const data = extractJson(text);
+  let list: unknown = Array.isArray(data) ? data : (data && typeof data === 'object' ? ((data as Record<string, unknown>).shots ?? (data as Record<string, unknown>).items ?? null) : null);
+  if (!Array.isArray(list) || !list.length) throw new ScriptReplyError('模型返回的优化结果结构不完整，未改动任何提示词');
+  const out: Record<string, { staticPrompt?: string; videoPrompt?: string }> = {};
+  list.slice(0, shots.length).forEach((raw, i) => {
+    if (!raw || typeof raw !== 'object') return;
+    const r = raw as Record<string, unknown>;
+    const id = typeof r.id === 'string' && shots.some((s) => s.id === r.id) ? r.id : typeof r.shotId === 'string' && shots.some((s) => s.id === r.shotId) ? r.shotId : shots[Math.min(shots.length - 1, Number.isFinite(Number(r.index)) ? Math.max(0, Number(r.index) - 1) : i)].id;
+    const sp = typeof r.staticPrompt === 'string' && r.staticPrompt.trim() ? r.staticPrompt.slice(0, SCRIPT_LIMITS.prompt) : undefined;
+    const vp = typeof r.videoPrompt === 'string' && r.videoPrompt.trim() ? r.videoPrompt.slice(0, SCRIPT_LIMITS.prompt) : undefined;
+    if (sp === undefined && vp === undefined) return;
+    out[id] = { ...(sp !== undefined ? { staticPrompt: sp } : {}), ...(vp !== undefined ? { videoPrompt: vp } : {}) };
+  });
+  if (!Object.keys(out).length) throw new ScriptReplyError('模型没有返回可用的提示词优化结果，未改动任何提示词');
+  return out;
+}
+export function suggestPrompts(script: ScriptGeneratorData, updates: Record<string, { staticPrompt?: string; videoPrompt?: string }>, model?: string): ScriptGeneratorData {
+  const t = now(); const suggestions = { ...script.suggestions };
+  for (const [shotId, up] of Object.entries(updates)) {
+    const shot = script.shots.find((s) => s.id === shotId); if (!shot) continue;
+    suggestions[shotId] = { shotId, ...up, base: promptSourceSignature(shot, script.assets), beforeStatic: shot.staticPrompt, beforeVideo: shot.videoPrompt, createdAt: t };
+  }
+  return { ...script, suggestions, aiRun: { status: 'done', shotIds: Object.keys(updates), ...(model ? { model } : {}), at: t }, updatedAt: t };
+}
+export function acceptSuggestion(script: ScriptGeneratorData, shotId: string, field: 'static' | 'video'): ScriptGeneratorData {
+  const sg = script.suggestions[shotId]; if (!sg) return script;
+  const next = patchShot(script, shotId, (s) => {
+    if (field === 'static') {
+      const text = sg.staticPrompt; if (text === undefined) return s;
+      return { ...s, staticPrompt: text, staticMeta: { source: 'ai', base: promptSourceSignature(s, script.assets, 'static'), updatedAt: now() } };
+    }
+    const text = sg.videoPrompt; if (text === undefined) return s;
+    return { ...s, videoPrompt: text, videoMeta: { source: 'ai', base: promptSourceSignature(s, script.assets, 'video'), updatedAt: now() } };
+  });
+  const remaining: PromptSuggestion = { ...sg };
+  if (field === 'static') delete remaining.staticPrompt; else delete remaining.videoPrompt;
+  const suggestions = { ...next.suggestions };
+  if (remaining.staticPrompt === undefined && remaining.videoPrompt === undefined) delete suggestions[shotId]; else suggestions[shotId] = remaining;
+  return { ...next, suggestions, updatedAt: now() };
+}
+export function dismissSuggestion(script: ScriptGeneratorData, shotId: string): ScriptGeneratorData {
+  if (!script.suggestions[shotId]) return script;
+  const suggestions = { ...script.suggestions }; delete suggestions[shotId];
+  return { ...script, suggestions, updatedAt: now() };
+}
+export function replaceShots(script: ScriptGeneratorData, shots: ScriptShot[], entry: ScriptEntry, sourceText?: string): ScriptGeneratorData {
+  const t = now(); let assets = script.assets.slice();
+  let character = script.character;
+  const normalized = shots.map((s) => newShot({ ...s, id: s.id || uid('shot') }));
+  if (entry === 'character') {
+    const hasInfo = !!character.description.trim() || !!character.image;
+    if (hasInfo) {
+      let asset = character.assetId ? assets.find((a) => a.id === character.assetId) : undefined;
+      if (!asset) {
+        asset = newAsset('character', { id: character.assetId || uid('asset'), name: character.name.trim() || '角色', description: character.description.trim(), image: character.image });
+        assets = [...assets, asset];
+      } else {
+        asset = { ...asset, name: character.name.trim() || asset.name, description: character.description.trim() || asset.description, image: character.image || asset.image, updatedAt: t };
+        assets = assets.map((a) => (a.id === asset!.id ? asset! : a));
+      }
+      character = { ...character, assetId: asset.id };
+      normalized.forEach((s) => { if (!s.assetIds.includes(asset!.id)) s.assetIds.push(asset!.id); });
+    }
+  }
+  const activeShotId = normalized.some((s) => s.id === script.activeShotId) ? script.activeShotId : (normalized[0]?.id || '');
+  return { ...script, entry, shots: normalized, assets, character, activeShotId, suggestions: {}, pendingReplace: null, split: { status: 'idle', entry }, updatedAt: t };
+}
+export function buildReplacePreview(script: ScriptGeneratorData, shots: ScriptShot[]): { oldCount: number; newCount: number; changed: number; kept: number; rows: Array<{ index: number; before: string; after: string; state: 'changed' | 'added' | 'same' }> } {
+  const rows = shots.map((s, i) => { const before = script.shots[i]?.description || ''; const after = s.description; return { index: i + 1, before, after, state: !before ? 'added' as const : before === after && script.shots[i]?.duration === s.duration && script.shots[i]?.camera === s.camera && script.shots[i]?.shotSize === s.shotSize ? 'same' as const : 'changed' as const }; });
+  return { oldCount: script.shots.length, newCount: shots.length, changed: rows.filter((r) => r.state !== 'same').length, kept: rows.filter((r) => r.state === 'same').length, rows };
+}
+/* ---------- 提示词构造（供 scriptAi 调用） ---------- */
+export function splitPrompt(script: ScriptGeneratorData, entry: ScriptEntry): string {
+  const source = entry === 'character' ? script.sourceScript.trim() : (script.sourceScript.trim() || script.requirement.trim());
+  const reqRaw = script.requirement.trim();
+  const req = reqRaw && reqRaw !== source ? reqRaw : '';
+  const charText = [script.character.name.trim() ? `角色名：${script.character.name.trim()}` : '', script.character.description.trim() ? `角色设定：${script.character.description.trim()}` : ''].filter(Boolean).join('\n');
+  const refs = entry === 'character' ? (script.character.image ? '已附角色参考图。' : script.character.useDescriptionOnly ? '当前仅使用角色文字描述，不依赖参考图。' : '') : script.refs.length ? `已附 ${script.refs.length} 张参考图，可用于保持主体与氛围一致。` : '';
+  const task = entry === 'character' ? '根据角色设定与故事要求拆分分镜脚本' : '把剧本或故事要求拆分成可拍摄的分镜脚本';
+  return [
+    `请${task}。只输出 JSON，不要解释，不要 Markdown。格式：{"shots":[{"duration":"5","description":"画面描述","shotSize":"中景","lighting":"光影氛围","dialogue":"对白或旁白","sound":"音效","camera":"运镜"}]}。`,
+    '每个镜头必须有具体画面描述（主体、动作、环境、构图），时长写正数秒；景别可用远景/全景/中景/近景/特写，运镜可用推/拉/摇/跟拍/俯拍/仰拍或自由描述。',
+    '对白或旁白、音效只写在对应字段，不要把整行文字堆进画面描述里。镜头数按内容合理拆分，不要漏掉关键动作。',
+    source ? `原始剧本 / 故事：\n${source}` : '原始剧本 / 故事：未提供，请根据下方故事要求创作。',
+    entry === 'character' ? `角色信息：\n${charText || '未提供角色文字设定'}` : '',
+    req ? `本次故事要求：\n${req}` : '', refs,
+  ].filter(Boolean).join('\n\n');
+}
+export function optimizePrompt(script: ScriptGeneratorData, shots: ScriptShot[], withImages: boolean): string {
+  const lines = shots.map((s, i) => {
+    const assets = script.assets.filter((a) => s.assetIds.includes(a.id)).map((a) => `${a.name}${a.description ? `（${a.description}）` : ''}`).join('、');
+    return [`镜头 ${i + 1}（id=${s.id}）`, `画面描述：${s.description}`, `景别：${s.shotSize}`, `光影：${s.lighting}`, `运镜：${s.camera}`, `对白/旁白：${s.dialogue}`, `音效：${s.sound}`, `时长：${s.duration}`, assets ? `关联素材：${assets}` : '', s.staticPrompt ? `现有静态提示词：${s.staticPrompt}` : '', s.videoPrompt ? `现有动态提示词：${s.videoPrompt}` : ''].filter(Boolean).join('\n');
+  }).join('\n\n');
+  return [
+    '请逐镜优化分镜提示词，只输出 JSON，不要解释，不要 Markdown。格式：{"shots":[{"id":"镜头 id","staticPrompt":"静态绘图提示词","videoPrompt":"动态视频提示词"}]}。',
+    '静态绘图提示词只写主体、构图、环境与光线，供图片生成；不要把对白、音效、时长整行拼进静态提示词。动态视频提示词补充动作、运镜与节奏，供视频生成。保持每个镜头原有意图与 id，不要合并或改顺序。',
+    withImages ? '已附相关参考图，可用于保持主体一致。' : '',
+    `待优化镜头：\n${lines}`,
+  ].filter(Boolean).join('\n\n');
+}
+
+export function quoteInputsForScript(script: ScriptGeneratorData): { prompt: string } {
+  return { prompt: script.sourceScript.trim() || script.requirement.trim() || '' };
+}

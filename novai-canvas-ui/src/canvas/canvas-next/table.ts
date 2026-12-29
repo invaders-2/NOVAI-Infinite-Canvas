@@ -17,6 +17,7 @@ import type { CanvasDoc, CanvasNode } from "../react-canvas/reactCanvasStore";
 import { groupLabel, isStack } from "./stack";
 import { durationTiers, genOf, inputsOf, isGenKind, outOf, srcOf, textOf, uid, type AnyParams, type GenKind, type InputRef, type ModelSpec, type VideoMode, type VideoParams } from "./model";
 import { unmentionedInputs } from "./mentions";
+import { isScriptGeneratorData, isScriptNode, scriptBatchRows, scriptOf, scriptTableOf, normalizeScriptGenerator } from "./scriptGenerator";
 
 export const TABLE_LIMITS = { cols: 200, rows: 5000, llmCols: 40, llmRows: 200, cell: 20000 };
 /** 智能列指令的长度上限＝单元格上限（指令本身就是一段文本） */
@@ -275,6 +276,11 @@ export function emptyTable(): TableData {
   return { kind: "table", version: 1, title: "多维表格", columns: ["字段 1", "字段 2", "字段 3"], rows: [["", "", ""], ["", "", ""], ["", "", ""]], rowIds: newRowIds(3) };
 }
 export function tableOf(node: CanvasNode): TableData {
+  const scriptRaw = node.data && typeof node.data === "object" ? (node.data as { scriptGenerator?: unknown }).scriptGenerator : undefined;
+  if (node.kind === "table" && isScriptGeneratorData(scriptRaw)) {
+    const script = normalizeScriptGenerator(scriptRaw);
+    if (script) return scriptTableOf(script);
+  }
   const raw = node.data && typeof node.data === "object" ? (node.data as { table?: unknown }).table : undefined;
   const t = normalizeTable(raw, false);
   if (t) return t;
@@ -283,6 +289,8 @@ export function tableOf(node: CanvasNode): TableData {
   return legacy || emptyTable();
 }
 export function withTable(node: CanvasNode, t: TableData): CanvasNode {
+  // 脚本节点的真源在 data.scriptGenerator；generic 表格写入不覆盖它的投影，避免两条状态分叉
+  if (isScriptNode(node)) return { ...node, text: scriptOf(node).title, data: { ...(node.data && typeof node.data === "object" ? node.data : {}), table: scriptTableOf(scriptOf(node)) } };
   // 没有有效 rowIds 的写入（旧格式 / 导入 / 重出表）一律换新身份，避免同尺寸换表沿用旧勾选与旧结果
   const next = rowIdsOf(t) ? t : { ...t, rowIds: newRowIds(t.rows.length) };
   return { ...node, text: next.title, data: { ...(node.data && typeof node.data === "object" ? node.data : {}), table: next } };
@@ -742,6 +750,10 @@ export type BatchRow = {
   row: number;
   /** 通用表格这一行的稳定身份（单表时由 rowIds 给出）：结果节点用它证明仍对应当前记录 */
   rowId?: string;
+  /** 脚本节点的稳定镜头 ID：删行 / 换序时批量结果按它认领，不按行号 */
+  shotId?: string;
+  /** 这一行冻结的输入版本（由提示词 / 素材 / 时长 / 比例派生） */
+  inputVersion?: string;
   /** 只含「提示词」用途的列（图片列里写的文字也算） */
   text: string;
   /** 输入列素材 + 图片列里的图 */
@@ -761,6 +773,17 @@ export type FillTarget = { table: string; col: number };
 export function batchRows(doc: CanvasDoc, genId: string, skip?: FillTarget | null): BatchRow[] {
   const tables = inputsOf(doc, genId).filter((x) => x.node.kind === "table").map((x) => x.node);
   if (!tables.length) return [];
+  // 独立脚本节点：按目标（图片 / 视频）从脚本真源派生的专属输入，不去改写整张表
+  const targetGen = doc.nodes.find((n) => n.id === genId);
+  if (targetGen && (targetGen.kind === "image" || targetGen.kind === "video") && tables.some((n) => isScriptNode(n))) {
+    const params = genOf(targetGen).params as { ratio?: string };
+    const out: BatchRow[] = [];
+    for (const tn of tables.filter((n) => isScriptNode(n))) {
+      const rows = scriptBatchRows(tn, scriptOf(tn), targetGen.kind as "image" | "video", params.ratio);
+      for (const row of rows) { out.push({ ...row, row: out.length + 1 }); }
+    }
+    return out;
+  }
   const n = Math.max(...tables.map((t) => tableOf(t).rows.length));
   const primaryIds = tables.length === 1 ? rowIdsOf(tableOf(tables[0])) : null;
   const out: BatchRow[] = [];
@@ -882,7 +905,14 @@ export function planRow(kind: GenKind, params: AnyParams, m: ModelSpec | undefin
   const imgs = row.media.filter((x) => x.kind === "image");
   row.media.filter((x) => x.kind !== "image").forEach((x) => add(x, x.kind === "video" ? "source_video" : x.kind === "audio" ? "driving_audio" : "context"));
   const done = (ownImages: boolean): RowPlan => ({ params: p as AnyParams, inputs: out, warnings, ownImages });
-  if (!imgs.length) return done(false);
+  if (!imgs.length) {
+    if (kind === "video") {
+      const allModes: VideoMode[] = m?.modes?.length ? m.modes : [p.mode as VideoMode];
+      if (allModes.includes("文生视频")) p.mode = "文生视频";
+      else warnings.push("缺少首帧：当前模型不支持文生视频，请先选择首帧或换用支持文生视频的模型");
+    }
+    return done(false);
+  }
   if (kind !== "video") {
     const totalCap = kind === "image" ? (m ? (m.i2i ? m.maxRefs ?? 0 : 0) : imgs.length) : imgs.length;
     // 生成节点自身连的参考图先占名额，行素材只能用剩下的（reserved 超过上限时夹到上限，绝不让总数超 maxRefs）
@@ -942,13 +972,15 @@ export type BatchSettings = {
   /** 从通用表格勾选写入时的原行身份；结构变化后对不上就必须重新核对，不能静默按新行号跑 */
   selectedRowIds?: string[];
   selectedTableId?: string;
+  /** 脚本节点下游：按稳定镜头 ID 选范围（换序后仍指向同一镜） */
+  shotIds?: string[];
   /** 图片批量：结果填回表格的哪一列。undefined = 自动（第一次运行时定下来并记住），null = 不回填 */
   fill?: FillTarget | null;
   /** 视频批量：镜头串联（上一行视频的最后一帧作为下一行的首帧；按顺序逐行生成） */
   chain?: boolean;
 };
 export const DEFAULT_BATCH: BatchSettings = { concurrency: 3, startRow: 1, manual: false, selected: [], failure: "continue" };
-export type BatchJournal = { runId: string; rows: Array<{ row: number; status: "pending" | "running" | "completed" | "failed"; nodeId?: string; error?: string; /** 开跑前算出的这一行提醒（截断 / 降级等），批量面板可复查 */ warn?: string; /** 这一行提交给后端的任务 id（限流重试时只留最后一次），助手 / 排查都靠它定位 */ taskId?: string; /** 这一行因为上游限流重试过几次（0 / 缺省 = 没重试） */ retry?: number }> };
+export type BatchJournal = { runId: string; rows: Array<{ row: number; shotId?: string; inputVersion?: string; status: "pending" | "running" | "completed" | "failed"; nodeId?: string; error?: string; /** 开跑前算出的这一行提醒（截断 / 降级等），批量面板可复查 */ warn?: string; /** 这一行提交给后端的任务 id（限流重试时只留最后一次），助手 / 排查都靠它定位 */ taskId?: string; /** 这一行因为上游限流重试过几次（0 / 缺省 = 没重试） */ retry?: number }> };
 export function batchOf(node: CanvasNode): { settings: BatchSettings; journal: BatchJournal | null } {
   const raw = node.data && typeof node.data === "object" ? (node.data as { batch?: any }).batch : undefined;
   const s = { ...DEFAULT_BATCH, ...(raw?.settings || {}) } as BatchSettings;
@@ -956,6 +988,7 @@ export function batchOf(node: CanvasNode): { settings: BatchSettings; journal: B
   s.startRow = Math.max(1, Math.round(Number(s.startRow) || 1));
   if (s.fill !== undefined && s.fill !== null && !(typeof s.fill === "object" && typeof s.fill.table === "string" && Number.isInteger(s.fill.col))) delete s.fill;
   s.chain = !!s.chain;
+  if (Array.isArray(s.shotIds)) s.shotIds = [...new Set(s.shotIds.filter((x): x is string => typeof x === "string" && !!x))]; else delete s.shotIds;
   return { settings: s, journal: raw?.journal && Array.isArray(raw.journal.rows) ? raw.journal : null };
 }
 export function withBatch(node: CanvasNode, patch: { settings?: Partial<BatchSettings>; journal?: BatchJournal | null }): CanvasNode {
@@ -965,7 +998,7 @@ export function withBatch(node: CanvasNode, patch: { settings?: Partial<BatchSet
 }
 /** 可以回填的列：上游表格里所有图片用途的列 */
 export function fillCandidates(doc: CanvasDoc, genId: string): Array<FillTarget & { name: string; role: ColRole }> {
-  return inputsOf(doc, genId).filter((x) => x.node.kind === "table").flatMap((x) => { const t = tableOf(x.node); return rolesOf(t).map((r, col) => ({ table: x.node.id, col, name: t.columns[col], role: r.role })).filter((c) => ROLE_META[c.role].media); });
+  return inputsOf(doc, genId).filter((x) => x.node.kind === "table" && !isScriptNode(x.node)).flatMap((x) => { const t = tableOf(x.node); return rolesOf(t).map((r, col) => ({ table: x.node.id, col, name: t.columns[col], role: r.role })).filter((c) => ROLE_META[c.role].media); });
 }
 /**
  * 图片批量的回填列：显式设置优先（列还在、还是图片用途才算）；
@@ -973,6 +1006,7 @@ export function fillCandidates(doc: CanvasDoc, genId: string): Array<FillTarget 
  */
 export function fillTargetOf(doc: CanvasDoc, genId: string, s: BatchSettings): FillTarget | null {
   const gen = doc.nodes.find((n) => n.id === genId); if (!gen || gen.kind !== "image" || s.fill === null) return null;
+  if (inputsOf(doc, genId).some((x) => isScriptNode(x.node))) return null;
   const cands = fillCandidates(doc, genId);
   if (s.fill) return cands.find((c) => c.table === s.fill!.table && c.col === s.fill!.col) ? { table: s.fill.table, col: s.fill.col } : null;
   for (const c of cands) {
@@ -985,6 +1019,7 @@ export function fillTargetOf(doc: CanvasDoc, genId: string, s: BatchSettings): F
 /** 本次要跑的行（DX OS bl）：手动模式 = 已选行；批量模式 = 起始行之后；都要有内容 */
 export function rowsToRun(rows: BatchRow[], s: BatchSettings): BatchRow[] {
   const has = (r: BatchRow) => r.media.length > 0 || !!r.text.trim();
+  if (Array.isArray(s.shotIds) && rows.some((r) => r.shotId)) return rows.filter((r) => !!r.shotId && s.shotIds!.includes(r.shotId) && has(r));
   return s.manual ? rows.filter((r) => s.selected.includes(r.row) && has(r)) : rows.filter((r) => r.row >= s.startRow && has(r));
 }
 export function emptyRunHint(rows: BatchRow[], s: BatchSettings): string {

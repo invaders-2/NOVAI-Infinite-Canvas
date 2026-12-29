@@ -11,6 +11,8 @@ import { bgColor, clampTrim, formatClock, genOf, isGenKind, outOf, resTierLabel,
 import type { RunState } from "../store";
 import { Icon } from "./Icon";
 import { TableNodeBody } from "./TableNode";
+import { ScriptNodeBody } from "./ScriptNode";
+import { isScriptNode } from "../scriptGenerator";
 import { SegRetakeSource, segRetakeOf } from "./SegRetake";
 import { StackBody } from "./StackNode";
 import { isStack, takeFlyOut } from "../stack";
@@ -111,6 +113,11 @@ export const NodeView = memo(function NodeView(p: NodeViewProps) {
     const dy = from.y + from.h / 2 - (node.y + node.h / 2);
     el.animate([{ transform: `translate(${dx}px,${dy}px) scale(${scale})` }, { transform: "none" }], { duration: DISSOLVE_MS, easing: "cubic-bezier(.2,0,0,1)" });
   }, [node, lm]);
+  if (isScriptNode(node)) return (
+    <div ref={ref} className={cls + " scriptnode-wrap"} data-id={node.id} style={style}>
+      <ScriptNodeBody node={node} sel={p.sel} />
+    </div>
+  );
   if (node.kind === "table") return (
     <div ref={ref} className={cls + " tnode-wrap"} data-id={node.id} style={style}>
       <TableNodeBody node={node} sel={p.sel} />

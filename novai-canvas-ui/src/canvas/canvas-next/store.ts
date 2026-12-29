@@ -20,6 +20,7 @@ import { nodeSnapshotForRestore } from "./restore";
 import { refitNodeBox } from "./mediaFit";
 import { declaredRatio, wantedRatio } from "./originalRatio";
 import { ensureRowIds, rowIdsOf, tableOf, withTable } from "./table";
+import { isScriptNode } from "./scriptGenerator";
 
 export type View = { x: number; y: number; k: number };
 export type RunState = {
@@ -257,7 +258,7 @@ export class CanvasStore {
     this.set({ doc: loaded.doc, version: loaded.version, loaded: true, models });
     this.markBase(loaded.doc);
     this.watchModelDirectory();
-    // 旧画布：通用表格补稳定行身份（一次性、幂等，不提示、不进撤销）
+    // 旧画布：通用表格补稳定行身份（一次性、幂等，不提示、不进撤销）；脚本节点用自己的镜头身份
     this.migrateTableRowIds();
     // 旧画布：模型列表到了之后，把缺 model / model 失效的节点一次性写死（不提示、不进撤销）
     this.migrateMissingModelIds();
@@ -272,12 +273,12 @@ export class CanvasStore {
     // 生成中删掉、上游后来才出片的结果：打开画布补回一次，之后每隔一会儿看一眼（关掉画布下次打开再补）
     this.restorePollOff?.(); this.restorePollOff = watchDeletedRestores(this);
   }
-  /** 旧画布通用表格补 rowIds；已有 / 形状不对的不动。 */
+  /** 旧画布通用表格补 rowIds；已有 / 脚本节点 / 形状不对的不动。 */
   migrateTableRowIds(): boolean {
     if (this.disposed || !this.state.loaded) return false;
     let changed = false;
     const nodes = this.state.doc.nodes.map((n) => {
-      if (n.kind !== "table") return n;
+      if (n.kind !== "table" || isScriptNode(n)) return n;
       const t = tableOf(n);
       if (rowIdsOf(t)) return n;
       changed = true;
@@ -516,7 +517,7 @@ export class CanvasStore {
   node = (id: string | null | undefined) => (id ? this.state.doc.nodes.find((n) => n.id === id) : undefined);
   updateNode(id: string, fn: (n: CanvasNode) => CanvasNode, opts: { history?: boolean } = {}) {
     const normalized = (n: CanvasNode): CanvasNode => {
-      if (n.kind !== "table") return n;
+      if (n.kind !== "table" || isScriptNode(n)) return n;
       const t = tableOf(n);
       return rowIdsOf(t) ? n : withTable(n, ensureRowIds(t));
     };
@@ -527,7 +528,7 @@ export class CanvasStore {
   }
   /** 新加入画布的节点：参数深拷贝 + 模型写死（缺模型时用当前类型的默认模型，只影响这一次创建） */
   private isolatedNode(n: CanvasNode): CanvasNode {
-    if (n.kind === "table") {
+    if (n.kind === "table" && !isScriptNode(n)) {
       const t = tableOf(n);
       if (!rowIdsOf(t)) return withTable(n, ensureRowIds(t));
       return n;

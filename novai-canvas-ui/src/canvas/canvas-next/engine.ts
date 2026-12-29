@@ -24,6 +24,7 @@ import { applyLayerAlphaToResult, applyLayerReshapeResult, layerMetaOf, splitPla
 import { restoredNodeFromSnapshot, stopGate } from "./restore";
 import { fixedSeedOf, randomSeedInt, reusedSeedOf, seedEligible, videoGenKey, videoParamKey, withVideoSeedMeta } from "./videoSeed";
 import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, ensureRowIds, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, rowIdsOf, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
+import { applyScriptBatchResult, isScriptNode, scriptOf, withScriptGenerator } from "./scriptGenerator";
 import { downstreamGens, rowRequestKey } from "./tableWorkflow";
 
 /* ---------- 请求组装 ---------- */
@@ -1146,9 +1147,10 @@ export async function runTextToTable(store: CanvasStore, id: string): Promise<bo
  * succeeded / running / queued → 交给 adopt（写回 / 接上，不新建任务）；failed 或后端查不到 → 清掉 taskId 重跑。
  * 批量行不往节点上写 taskId，resumeCanvasTasks 认不到它们，所以同一个任务只会在这一处被接。
  */
+const sameBatchTask = (r: BatchJournal["rows"][number], t: BatchRow) => (r.shotId && t.shotId ? r.shotId === t.shotId : r.row === t.row);
 async function adoptableRows(store: CanvasStore, jr: BatchJournal, scope: BatchRow[]): Promise<Map<number, CanvasTask>> {
   const adopt = new Map<number, CanvasTask>();
-  const rows = jr.rows.filter((r) => r.taskId && r.status !== "completed" && scope.some((t) => t.row === r.row));
+  const rows = jr.rows.filter((r) => r.taskId && r.status !== "completed" && scope.some((t) => sameBatchTask(r, t)));
   if (!rows.length) return adopt;
   const backend = store.backend;
   if (!backend.listCanvasTasks || !backend.resumeTask) return adopt;   // 老后端查不到任务：照旧重跑
@@ -1168,40 +1170,50 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
   // 图片批量回填（分镜「首帧图」）：自动选中的列第一次运行时记下来，重跑仍填同一列
   const fill = fillTargetOf(store.state.doc, id, settings);
   if (fill && settings.fill === undefined) store.updateNode(id, (n) => withBatch(n, { settings: { fill } }));
-  // 通用表格首次运行前确保每行都有稳定身份并落盘
+  // 通用表格首次运行前确保每行都有稳定身份并落盘（脚本节点用 shotId，不参与）
   for (const up of inputsOf(store.state.doc, id)) {
-    if (up.node.kind !== "table") continue;
-    if (!rowIdsOf(tableOf(up.node))) store.updateNode(up.node.id, (n) => withTable(n, ensureRowIds(tableOf(n))));
+    if (up.node.kind !== "table" || isScriptNode(up.node)) continue;
+    if (!rowIdsOf(tableOf(up.node))) store.updateNode(up.node.id, (n) => isScriptNode(n) ? n : withTable(n, ensureRowIds(tableOf(n))));
   }
   const rows = batchRows(store.state.doc, id, fill);
   const todo = rowsToRun(rows, settings);
   if (!todo.length) { store.toast(emptyRunHint(rows, settings)); return false; }
   const chain = gen.kind === "video" && !!settings.chain;
+  const hasScriptRows = rows.some((r) => !!r.shotId && !!r.tableId && isScriptNode(store.node(r.tableId)));
   // 通用表格 manual/selected 若记录了原行身份，结构变化后对不上就要求重新核对，绝不静默按新行号跑
-  if (settings.manual && settings.selected.length && Array.isArray(settings.selectedRowIds) && settings.selectedTableId) {
+  if (!hasScriptRows && settings.manual && settings.selected.length && Array.isArray(settings.selectedRowIds) && settings.selectedTableId) {
     const tnode = store.node(settings.selectedTableId);
-    const ids = tnode && tnode.kind === "table" ? rowIdsOf(tableOf(tnode)) : null;
+    const ids = tnode && tnode.kind === "table" && !isScriptNode(tnode) ? rowIdsOf(tableOf(tnode)) : null;
     const mismatch = !ids || settings.selectedRowIds.length !== settings.selected.length || settings.selected.some((row, i) => ids[row - 1] !== settings.selectedRowIds![i]);
     if (mismatch) { store.toast("表格结构已变化，之前勾选的行已无法对应，请重新核对运行范围（运行记录保留）", 5600); return false; }
   }
+  // 脚本节点：续跑 journal 按稳定镜头 ID 重新对齐当前顺序；镜头已删除的旧行不再参与；输入版本变了的行回到待跑。
+  const priorJournal = journal && hasScriptRows
+    ? { ...journal, rows: todo.map((match) => {
+      const jr = journal.rows.find((r) => sameBatchTask(r, match));
+      if (!jr) return { row: match.row, ...(match.shotId ? { shotId: match.shotId } : {}), ...(match.inputVersion ? { inputVersion: match.inputVersion } : {}), status: "pending" as const };
+      const changed = !!jr.inputVersion && !!match.inputVersion && jr.inputVersion !== match.inputVersion;
+      return { ...jr, row: match.row, ...(match.shotId ? { shotId: match.shotId } : {}), ...(match.inputVersion ? { inputVersion: match.inputVersion } : {}), ...(changed ? { status: "pending" as const, taskId: undefined, error: undefined } : {}) };
+    }) }
+    : journal;
   // 续跑：上次 journal 里没完成的行（且仍在本次范围内）
-  const resumable = journal && journal.rows.some((r) => r.status !== "completed") ? journal : null;
+  const resumable = priorJournal && priorJournal.rows.some((r) => r.status !== "completed") ? priorJournal : null;
   // 上次整表已经全部跑完、这次又点了生成（resumable == null 且有旧 journal 全 completed）：
   // 以前是静默清空 journal 全量重跑，误触就会把整张表重新扣一遍费。这里先中文确认，
   // 取消直接返回 false 且不发任何请求；确认（或调用方显式传 allowFullRerun）才继续。
   // 有未完成 / 失败行时走续跑，照旧自动接上，不弹确认。
-  if (!resumable && journal && journal.rows.length && journal.rows.every((r) => r.status === "completed") && !opts.allowFullRerun) {
+  if (!resumable && priorJournal && priorJournal.rows.length && priorJournal.rows.every((r) => r.status === "completed") && !opts.allowFullRerun) {
     const ok = await store.confirmAction(`这 ${todo.length} 行已全部生成完成，重新生成将消耗对应积分，是否全部重跑？`);
     if (!ok) { store.toast("已取消：没有重新生成，积分未消耗"); return false; }
   }
   // 每行复制一份再改：下面按 taskId 对账要改 status / taskId，不能改到文档里那份 journal
   const jr: BatchJournal = resumable
     ? { ...resumable, rows: resumable.rows.map((r) => ({ ...r, status: r.status === "running" ? "pending" : r.status })) }
-    : { runId: uid("b"), rows: todo.map((r) => ({ row: r.row, status: "pending" })) };
+    : { runId: uid("b"), rows: todo.map((r) => ({ row: r.row, ...(r.shotId ? { shotId: r.shotId } : {}), ...(r.inputVersion ? { inputVersion: r.inputVersion } : {}), status: "pending" })) };
   // 续跑对账：带 taskId 的行上次已经建过后端任务——成功的直接写回、还在跑的接上，失败的才重跑。
   // 不新建任务就不会重复扣费（以前重进画布会把这些行整行重新生成一遍）。
   const adopt = await adoptableRows(store, jr, todo);
-  const pending = jr.rows.filter((r) => r.status !== "completed" && todo.some((t) => t.row === r.row)).sort((a, b) => a.row - b.row);
+  const pending = jr.rows.filter((r) => r.status !== "completed" && todo.some((t) => sameBatchTask(r, t))).sort((a, b) => a.row - b.row);
   if (!pending.length) { store.updateNode(id, (n) => withBatch(n, { journal: null })); return runTableBatch(store, id); }
   const conc = chain ? 1 : Math.min(settings.concurrency, pending.length);
   // 每行的参数（时长 / 比例 / 方式）和要提醒的地方，开跑前算一遍
@@ -1221,11 +1233,12 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
   // 按（这一行的）比例预估出图后的尺寸来排行间距（出图后节点会按比例长高，按原高度排会互相压住）
   const boxOf = (ratio: unknown) => (gen.kind === "image" || gen.kind === "video") ? fitMediaBox(gen.w, ratioOf(ratio) ?? 0, 1) : null;
   for (const r of pending) {
-    const row = todo.find((t) => t.row === r.row)!;
-    // 已有结果节点就复用：通用表必须 tableRowId 与当前行身份一致，旧结果缺身份不覆盖也不顶替
+    const row = todo.find((t) => sameBatchTask(r, t))!;
+    // 已有结果节点就复用：脚本按 shotId；通用表必须 tableRowId 与当前行身份一致，旧结果缺身份不覆盖也不顶替
     const matchesRow = (n: CanvasNode) => {
-      const d = (n.data || {}) as { batchOf?: unknown; tableRow?: unknown; tableId?: unknown; tableRowId?: unknown };
+      const d = (n.data || {}) as { batchOf?: unknown; tableRow?: unknown; tableId?: unknown; tableRowId?: unknown; scriptOf?: { shotId?: unknown } };
       if (d.batchOf !== id) return false;
+      if (r.shotId) return d.scriptOf?.shotId === r.shotId;
       return Number(d.tableRow) === r.row && !!row.rowId && d.tableRowId === row.rowId && d.tableId === row.tableId;
     };
     let reused = r.nodeId ? store.node(r.nodeId) : undefined;
@@ -1235,8 +1248,8 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     const params = plans.get(row.row)?.params || g.params; const box = boxOf((params as { ratio?: string }).ratio);
     const rowW = box ? box.w : gen.w; const rowH = box ? box.h : gen.h;
     const rowPlanWarn = plans.get(row.row)?.warnings;
-    const rowSig = rowRequestKey(store.state.doc, id, row);
-    const c = withGen({ id: uid("n"), kind: gen.kind, x: colX, y, w: rowW, h: rowH, text: "", data: { batchOf: id, tableRow: r.row, tableId: row.tableId, ...(row.rowId ? { tableRowId: row.rowId } : {}), ...(rowSig ? { rowSig } : {}), ...(row.text ? { rowText: row.text } : {}), ...(rowPlanWarn && rowPlanWarn.length ? { rowWarn: rowPlanWarn.join("；") } : {}) } }, { title: `${g.title} · ${row.label || "行" + r.row}`, prompt: g.prompt, params: JSON.parse(JSON.stringify(params)), hist: [], hi: 0, order: [] });
+    const rowSig = r.shotId ? "" : rowRequestKey(store.state.doc, id, row);
+    const c = withGen({ id: uid("n"), kind: gen.kind, x: colX, y, w: rowW, h: rowH, text: "", data: { batchOf: id, tableRow: r.row, ...(r.shotId ? { scriptOf: { tableId: row.tableId, shotId: r.shotId, inputVersion: r.inputVersion, runId: jr.runId } } : { tableId: row.tableId, ...(row.rowId ? { tableRowId: row.rowId } : {}), ...(rowSig ? { rowSig } : {}) }), ...(row.text ? { rowText: row.text } : {}), ...(rowPlanWarn && rowPlanWarn.length ? { rowWarn: rowPlanWarn.join("；") } : {}) } }, { title: `${g.title} · ${row.label || "行" + r.row}`, prompt: g.prompt, params: JSON.parse(JSON.stringify(params)), hist: [], hi: 0, order: [] });
     y += rowH + 24 + 40; r.nodeId = c.id; created.push(c); edges.push({ id: uid("e"), from: id, to: c.id });
   }
   if (created.length) store.addNodes(created, edges);
@@ -1295,18 +1308,30 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
    * 这一行永远停在 running，重进画布又按 running 重新生成一遍＝白花积分）。
    */
   const runRow = async (jrow: BatchJournal["rows"][number]): Promise<string | undefined> => {
-    const found = todo.find((t) => t.row === jrow.row);
+    const found = todo.find((t) => sameBatchTask(jrow, t));
     const target = jrow.nodeId ? store.node(jrow.nodeId) : undefined;
     if (!found || !target) return "这一行的结果节点已被删除";
     let row: BatchRow = found;
-    await pace();
-    setRow(jrow.row, { status: "running" });
-    // 续跑：这一行上次已经建过后端任务 → 先接任务，绝不重新生成
+    const scriptRowValid = () => {
+      if (!found.shotId) return { ok: true, row: found };
+      const nowRows = batchRows(store.state.doc, id);
+      const cur = nowRows.find((t) => t.shotId === found.shotId);
+      return cur && cur.inputVersion === found.inputVersion ? { ok: true, row: cur } : { ok: false, row: null };
+    };
     const genericRowValid = () => {
+      if (found.shotId) return true;
       const tn = store.node(found.tableId);
       const ids = tn ? rowIdsOf(tableOf(tn)) : null;
       return !!found.rowId && !!ids && ids[found.row - 1] === found.rowId;
     };
+    if (found.shotId) {
+      const valid = scriptRowValid();
+      if (!valid.ok) return "镜头已删除或输入已变更，本次未生成";
+    }
+    const histLenBefore = target ? genOf(target).hist.length : 0;
+    await pace();
+    setRow(jrow.row, { status: "running" });
+    // 续跑：这一行上次已经建过后端任务 → 先接任务，绝不重新生成
     const next = adopt.get(jrow.row);
     if (next) return adoptRow(target, next);
     // 通用表：发新请求前核对当前表同一位置仍是原行身份，结构变了就不发这次请求
@@ -1321,8 +1346,8 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     }
     const req = buildRequest(store, gen, row, { excludeSelfRefs: opts.excludeSelfRefs }); if (!req) return "无法组装请求";
     const rowReq = { ...req, nodeId: target.id };
-    const rowSig = rowRequestKey(store.state.doc, id, row);
-    store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), frozen: rowReq, tableId: found.tableId, ...(found.rowId ? { tableRowId: found.rowId } : {}), ...(rowSig ? { rowSig } : {}) } }));
+    const rowSig = found.shotId ? "" : rowRequestKey(store.state.doc, id, row);
+    store.updateNode(target.id, (n) => ({ ...n, data: { ...(n.data as object), frozen: rowReq, ...(found.shotId ? {} : { tableId: found.tableId, ...(found.rowId ? { tableRowId: found.rowId } : {}), ...(rowSig ? { rowSig } : {}) }) } }));
     const onParentAbort = () => store.stopRun(target.id); abort.signal.addEventListener("abort", onParentAbort);
     try {
       const runOne = () => execute(store, store.node(target.id)!, rowReq, `${g.title} · ${row.label || "行" + jrow.row}`,
@@ -1338,8 +1363,22 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
         ok = await runOne();
       }
       if (ok) {
+        // 脚本镜头：迟到 / 换序 / 删行后按稳定 shotId + 输入版本核对；不匹配就绝不写回当前稿
+        if (found.shotId) {
+          const valid = scriptRowValid();
+          if (!valid.ok) return "镜头已删除或输入已变更，本次结果未写回当前稿";
+          const after = store.node(target.id);
+          if (after) {
+            const freshOuts = genOf(after).hist.slice(histLenBefore);
+            const urls = freshOuts.map((o) => (gen.kind === "video" ? (o.frame || o.url || "") : (o.url || ""))).filter(Boolean);
+            const tableNode = store.node(found.tableId);
+            if (urls.length && tableNode && isScriptNode(tableNode)) {
+              store.updateNode(found.tableId, (n) => withScriptGenerator(n, applyScriptBatchResult(scriptOf(n), { shotId: found.shotId!, kind: gen.kind as "image" | "video", inputVersion: found.inputVersion || "", nodeId: target.id, runId: jr.runId, ...(jrow.taskId ? { taskId: jrow.taskId } : {}), urls, at: Date.now() })));
+            }
+          }
+        }
         // 通用表：迟到结果写回前再核一次行身份；结构已变只保留在画布结果节点，不污染当前表格
-        if (!genericRowValid()) {
+        if (!found.shotId && !genericRowValid()) {
           setRow(jrow.row, { warn: "表格结构已变化，结果只保留在画布结果节点，未回填当前表格" });
           return undefined;
         }
@@ -1364,7 +1403,7 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
       if (!rowError) {
         setRow(jrow.row, { status: "completed", error: undefined });
         if (fill && jrow.nodeId) {
-          const tr = todo.find((t) => t.row === jrow.row);
+          const tr = todo.find((t) => sameBatchTask(jrow, t));
           const filled = fillBack(store, fill, jrow.row, jrow.nodeId, tr?.rowId);
           const tnNow = store.node(fill.table);
           const idsNow = tnNow ? rowIdsOf(tableOf(tnNow)) : null;

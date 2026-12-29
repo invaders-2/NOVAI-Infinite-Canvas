@@ -5,6 +5,7 @@
  */
 import type { CanvasDoc, CanvasNode } from "../react-canvas/reactCanvasStore";
 import { genOf, outOf, type GenKind, type ImageParams, type ModelSpec, type TextParams } from "./model";
+import { isScriptNode } from "./scriptGenerator";
 import {
   batchOf, batchRows, channelItemsForRow, fillTargetOf, mediaRefsIn, planRow, rolesOf, ROLE_META,
   rowIdsOf, rowsToRun, tableChannels, tableOf, type BatchJournal, type BatchRow, type BatchSettings,
@@ -14,6 +15,7 @@ import {
 /* ---------- 分镜表 / 通用表：只看可靠证据 ---------- */
 export function isStoryboardTable(doc: CanvasDoc, node: CanvasNode): boolean {
   if (node.kind !== "table") return false;
+  if (isScriptNode(node)) return true; // 独立脚本生成器：显式版本标记，不靠标题 / 列名
   const data = (node.data && typeof node.data === "object" ? node.data : {}) as { parseJob?: unknown };
   if (data.parseJob) return true; // 视频解析落下的分镜表（中断 / 进行中也认）
   const t = tableOf(node);
@@ -101,8 +103,9 @@ export function rowRequestKey(doc: CanvasDoc, genId: string, row: BatchRow | und
 export function resultSourcesOf(doc: CanvasDoc, tableId: string): ResultSource[] {
   const out: ResultSource[] = [];
   const tableNode = doc.nodes.find((n) => n.id === tableId && n.kind === "table");
+  const scriptTable = !!tableNode && isScriptNode(tableNode);
   // 通用表：当前有效 rowIds 才可能证明身份；缺失 / 长度不符时一律不逐行映射
-  const currentIds = tableNode ? rowIdsOf(tableOf(tableNode)) : null;
+  const currentIds = !scriptTable && tableNode ? rowIdsOf(tableOf(tableNode)) : null;
   for (const gen of downstreamGens(doc, tableId)) {
     const { settings, journal } = batchOf(gen);
     if (!journal || !journal.rows || !journal.rows.length) continue;
@@ -116,18 +119,24 @@ export function resultSourcesOf(doc: CanvasDoc, tableId: string): ResultSource[]
       const nd = (node?.data || {}) as { batchOf?: unknown; tableRow?: unknown; tableId?: unknown; tableRowId?: unknown; rowText?: unknown; rowSig?: unknown };
       const reliable = !!node && nd.batchOf === gen.id && Number(nd.tableRow) === jr.row;
       if (!reliable) continue; // 缺可信关联 / 结果节点已删除：不映射
-      // 原行号 + 旧 journal 相符不能证明当前表仍是同一条记录：必须 tableId + rowId 都对上
-      const currentRowId = currentIds?.[jr.row - 1];
-      const sameRecord = !!currentRowId && nd.tableId === tableId && typeof nd.tableRowId === "string" && nd.tableRowId === currentRowId;
-      if (!sameRecord) { unreliable = true; unreliableRows.push(jr.row); continue; }
+      if (!scriptTable) {
+        // 原行号 + 旧 journal 相符不能证明当前表仍是同一条记录：必须 tableId + rowId 都对上
+        const currentRowId = currentIds?.[jr.row - 1];
+        const sameRecord = !!currentRowId && nd.tableId === tableId && typeof nd.tableRowId === "string" && nd.tableRowId === currentRowId;
+        if (!sameRecord) { unreliable = true; unreliableRows.push(jr.row); continue; }
+      }
       const outs = genOf(node!).hist || [];
       const urls = outs.map((o) => (gen.kind === "video" ? (o.frame || o.url || "") : (o.url || ""))).filter(Boolean);
       const runText = String(nd.rowText ?? "");
       const currentRow = currentRows.find((r) => r.row === jr.row);
       const curText = currentRow?.text;
-      // 身份相同但比例 / 素材 / 通道 / 有效提示变了，或没有快照可对账：只能算上次结果
-      const curSig = currentRow ? rowRequestKey(doc, gen.id, currentRow) : "";
-      const stale = !currentRow || !nd.rowSig || String(nd.rowSig) !== curSig || (!!curText && runText !== "" && curText !== runText);
+      let stale: boolean;
+      if (scriptTable) stale = !!curText && runText !== "" && curText !== runText;
+      else {
+        // 身份相同但比例 / 素材 / 通道 / 有效提示变了，或没有快照可对账：只能算上次结果
+        const curSig = currentRow ? rowRequestKey(doc, gen.id, currentRow) : "";
+        stale = !currentRow || !nd.rowSig || String(nd.rowSig) !== curSig || (!!curText && runText !== "" && curText !== runText);
+      }
       rows.set(jr.row, {
         genId: gen.id, genTitle: genOf(gen).title, kind: gen.kind as GenKind,
         row: jr.row, status: jr.status, nodeId: node!.id, urls,

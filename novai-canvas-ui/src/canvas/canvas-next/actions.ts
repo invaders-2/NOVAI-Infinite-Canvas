@@ -6,6 +6,7 @@ import { sourceBoxForNode, sourceSizeForTier } from "./originalRatio";
 import type { CanvasStore } from "./store";
 import { appendMention } from "./mentions";
 import { tableAutoSize, tableChannels, tableOf } from "./table";
+import { isScriptNode } from "./scriptGenerator";
 import { hiddenIds, isStack } from "./stack";
 import { keyHint } from "./ui/shortcuts";
 import { computeFlowLayout, computeGridLayout, type LayoutMode } from "./autoLayout";
@@ -61,7 +62,7 @@ export function afterInputsChanged(store: CanvasStore, id: string) {
   if (n.kind === "video") { const m = store.modelOf(n); if (m) { const mode = autoVideoMode(store.state.doc, id, m); if (mode && mode !== (genOf(n).params as VideoParams).mode) store.patchGen(id, (g) => ({ params: { ...(g.params as VideoParams), mode } })); } }
   // 文本节点连进分组：输出还是「文本」时切到「多维表格」，出表按提示词区分图片 / 视频任务
   if (n.kind === "text" && inputsOf(store.state.doc, id).some((x) => x.node.kind === "group")) { const tp = genOf(n).params as TextParams; if (!tp.output || tp.output === "text") { store.patchGen(id, (g) => ({ params: { ...(g.params as TextParams), output: "table" } })); store.toast("已把输出切到「多维表格」：出表时按提示词区分图片 / 视频任务，每个分组 / 堆叠各占一列「输入 N」"); } }
-  if (n.kind === "table") { const s = tableAutoSize(tableOf(n), tableChannels(store.state.doc, id).length); if (s.w > n.w) store.updateNode(id, (x) => ({ ...x, w: s.w })); }
+  if (n.kind === "table" && !isScriptNode(n)) { const s = tableAutoSize(tableOf(n), tableChannels(store.state.doc, id).length); if (s.w > n.w) store.updateNode(id, (x) => ({ ...x, w: s.w })); }
   syncSourceRatio(store, n);
 }
 
@@ -83,7 +84,18 @@ function withStackMembers(store: CanvasStore, ids: string[]): string[] {
 }
 
 let clip: { nodes: CanvasNode[]; edges: CanvasEdge[] } | null = null;
-export const hasClip = () => !!clip;
+const CLIP_STORE_KEY = "novai-canvas-nodes-clip:v1";
+/** 内存剪贴板刷新 / 跨画布会丢：写一份到本机存储，粘贴时如果没有内存记录再读回（脚本节点跨画布复制可用） */
+function storedClip(): { nodes: CanvasNode[]; edges: CanvasEdge[] } | null {
+  try {
+    const raw = localStorage.getItem(CLIP_STORE_KEY); if (!raw || raw.length > 8_000_000) return null;
+    const data = JSON.parse(raw) as { nodes?: unknown; edges?: unknown };
+    if (!Array.isArray(data.nodes) || !Array.isArray(data.edges)) return null;
+    return { nodes: data.nodes as CanvasNode[], edges: data.edges as CanvasEdge[] };
+  } catch { return null; }
+}
+export const hasClip = () => !!clip || !!storedClip();
+function ensureClip(): boolean { if (!clip) clip = storedClip(); return !!clip; }
 /**
  * 复制节点时往系统剪贴板写一个标记：之后 ⌘V 时剪贴板里还是这个标记 → 粘贴节点；
  * 已经换成别处复制的文字 → 新建文本节点（不再误贴上一次复制的节点）。写剪贴板失败时退回旧行为。
@@ -98,6 +110,7 @@ export function copySelection(store: CanvasStore, quiet = false, toSystem = true
   const sel = new Set(withStackMembers(store, [...store.state.ui.sel]));
   const nodes = store.state.doc.nodes.filter((n) => sel.has(n.id)); const edges = store.state.doc.edges.filter((e) => sel.has(e.from) && sel.has(e.to));
   clip = JSON.parse(JSON.stringify({ nodes, edges }));
+  try { localStorage.setItem(CLIP_STORE_KEY, JSON.stringify(clip)); } catch { /* 配额不足时仍可用内存剪贴板 */ }
   if (toSystem) {
     try { localStorage.removeItem(ASSET_INBOX); } catch { /* 存储不可用时仍允许复制节点 */ }
     clipMarkSynced = false;
@@ -169,7 +182,7 @@ export function pasteFromSystem(store: CanvasStore, text: string, at: { x: numbe
   store.toast("已把剪贴板文字贴成文本节点");
 }
 export function paste(store: CanvasStore, dx = 40) {
-  if (!clip) return; const map: Record<string, string> = {};
+  if (!ensureClip() || !clip) return; const map: Record<string, string> = {};
   const edges = clip.edges.map((e) => ({ id: uid("e"), from: "", to: "", _old: e }));
   const nodes = clip.nodes.map((n) => { const c: CanvasNode = JSON.parse(JSON.stringify(n)); c.id = uid("n"); map[n.id] = c.id; c.x += dx; c.y += dx; return c; });
   const realEdges = edges.map((e) => ({ id: e.id, from: map[e._old.from], to: map[e._old.to] }));

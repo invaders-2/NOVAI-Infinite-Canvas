@@ -7,6 +7,7 @@
  */
 import { TextDocLayer } from "./ui/TextDoc";
 import { TableDocLayer } from "./ui/TableNode";
+import { ScriptEditorLayer } from "./ui/ScriptEditor";
 import { TableReturnChip } from "./ui/tableReturn";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { addFiles, DOC_ACCEPT, pasteAssetInbox, pasteFromSystem } from "./actions";
@@ -284,6 +285,7 @@ export function CanvasApp({ backend, canvasId, name, host, onReady, winInset, ag
       <Lightbox />
       <TextDocLayer />
       <TableDocLayer />
+      <ScriptEditorLayer />
       <TableReturnChip />
       <OverlayHost />
       </Root>
