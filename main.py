@@ -60093,6 +60093,41 @@ def _agent_skill_gate_state(canvas_id, skill_id):
     return entry if isinstance(entry, dict) else {}
 
 
+def _agent_skill_gate_reset_for_new_use(canvas_id, skill_id):
+    """用户重新选了一个技能（新的一次使用）：清掉这张画布上其它技能的闸门，并重置本次技能
+    的旧进度（上次的 plan_at / asked_at / confirmed_at / anchors 都只属于上一次使用）。
+
+    例外：上一次还在等用户回答确认卡（asked_at 有、answered_at 没有）时，保留状态，
+    这样用户点「按方案做」的那一轮即使仍带着技能选择，也能被识别成回答而不是新任务。
+    """
+    canvas_id = str(canvas_id or "").strip()
+    skill_id = str(skill_id or "").strip()
+    if not canvas_id or not skill_id:
+        return
+    prefix = canvas_id + "::"
+    with _AGENT_SKILL_GATE_LOCK:
+        data = _agent_skill_gate_load()
+        target_key = prefix + skill_id
+        target = data.get(target_key) if isinstance(data.get(target_key), dict) else {}
+        if target.get("asked_at") and not target.get("answered_at"):
+            return
+        changed = False
+        for key in list(data):
+            if isinstance(key, str) and key.startswith(prefix) and key != target_key:
+                data.pop(key, None)
+                changed = True
+        if target_key in data:
+            data.pop(target_key, None)
+            changed = True
+        if not changed:
+            return
+        os.makedirs(os.path.dirname(_agent_skill_gate_path()), exist_ok=True)
+        tmp = _agent_skill_gate_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, _agent_skill_gate_path())
+
+
 def _agent_skill_gate_explicit(skill_id):
     return isinstance(AGENT_SKILL_GATES.get(str(skill_id or "").strip()), dict)
 
@@ -60159,6 +60194,12 @@ def _agent_skill_gate_run_begin(run_id, canvas_id, instruction, skill_id="", ski
     skill = _agent_skill_gate_run_key(skill_id, skill_name, skill_ref)
     selected_ok = bool(skill) and (_agent_skill_gate_explicit(skill)
                                    or _agent_skill_gate_autonomy_on(autonomy))
+    explicit = bool(str(skill_id or "").strip() or str(skill_ref or "").strip()
+                    or str(skill_name or "").strip())
+    if skill and selected_ok and explicit:
+        # 这次是用户重新选了技能：上一次使用留下的确认 / 方案状态不能直接复用，否则
+        # 第二次用同一技能会跳过方案确认、沿用旧方案节点；换技能时旧技能的闸门也会串进来。
+        _agent_skill_gate_reset_for_new_use(canvas_id, skill)
     if not selected_ok:
         # 这一轮没重新选（或选的技能不套闸门）：画布上挂过闸门的技能继续生效，
         # 与 legacy producer 的 _agent_skill_gate_begin 同口径。漏了这段，用户在确认卡上
@@ -60254,9 +60295,12 @@ def _agent_skill_gate_attached(canvas_id):
     for key, entry in _agent_skill_gate_load().items():
         if not isinstance(key, str) or not key.startswith(prefix) or not isinstance(entry, dict):
             continue
-        if entry.get("attached_at"):
-            found.append(key[len(prefix):])
-    return found
+        attached_at = entry.get("attached_at")
+        if attached_at:
+            found.append((float(attached_at or 0), key[len(prefix):]))
+    # 最近的在前：没重新选技能时回落到最近用过的那个，不能按 JSON 文件里的旧顺序乱挑。
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [skill for _at, skill in found]
 
 
 _AGENT_SKILL_GATE_PLAN_MARK = "方案"

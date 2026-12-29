@@ -69,7 +69,11 @@ def load_image_config():
 
 def http_json(url, payload=None, headers=None, method=None, timeout=300):
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    headers = dict(headers or {})
+    # 默认 Python-urllib 的 UA 会被 Cloudflare 1010 拦；所有接口请求统一带浏览器 UA。
+    headers.setdefault("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+    headers.setdefault("Accept", "application/json")
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 

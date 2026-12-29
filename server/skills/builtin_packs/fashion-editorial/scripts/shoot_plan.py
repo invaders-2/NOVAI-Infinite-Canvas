@@ -145,6 +145,9 @@ def call_llm(config, system_prompt, user_content, is_vision=False):
     }
     headers = {
         "Content-Type": "application/json",
+        "Accept": "application/json",
+        # Cloudflare 的 1010 会按默认 Python-urllib 指纹拦截；带常规浏览器 UA 才能过。
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
         "Authorization": "Bearer " + config["api_key"],
     }
     req = urllib.request.Request(
