@@ -75,6 +75,15 @@ class ChatTransientRetryTests(unittest.TestCase):
         self.assertEqual(main._AGENT_SUMMARY_TIMEOUT_SECONDS, 300.0)
         self.assertGreater(main._AGENT_SUMMARY_TIMEOUT_SECONDS, main._AGENT_CHAT_TIMEOUT_SECONDS)
 
+    def test_thinking_call_gets_longer_timeout_budget(self):
+        plain = main._agent_chat_effective_timeouts({"model": "gpt-4o", "think_level": ""})
+        thinking = main._agent_chat_effective_timeouts({"model": "gpt-6.2-sol", "think_level": "high"})
+        self.assertEqual(plain, (main._AGENT_CHAT_TOTAL_TIMEOUT_SECONDS, main._AGENT_CHAT_TIMEOUT_SECONDS))
+        self.assertEqual(thinking, (main._AGENT_CHAT_THINK_TOTAL_TIMEOUT_SECONDS,
+                                    main._AGENT_CHAT_THINK_TIMEOUT_SECONDS))
+        self.assertGreater(thinking[0], plain[0])
+        self.assertGreater(thinking[1], plain[1])
+
     def test_read_timeout_is_not_retried(self):
         calls = []
 

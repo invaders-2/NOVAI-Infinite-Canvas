@@ -67831,10 +67831,23 @@ def _agent_chat_timeout(read_seconds=None):
                          write=30.0, pool=15.0)
 
 
+def _agent_chat_effective_timeouts(chat, timeout_seconds=None):
+    """本次非流式调用（总预算, 读超时）：显式值 > 思考型放宽值 > 普通值。"""
+    if timeout_seconds:
+        seconds = float(timeout_seconds)
+        return seconds, seconds
+    if _agent_chat_thinks(chat):
+        return float(_AGENT_CHAT_THINK_TOTAL_TIMEOUT_SECONDS), float(_AGENT_CHAT_THINK_TIMEOUT_SECONDS)
+    return float(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS), float(_AGENT_CHAT_TIMEOUT_SECONDS)
+
+
 _AGENT_CHAT_TOTAL_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_CHAT_TOTAL_TIMEOUT", "120"))
 # 长对话的上下文 / 线程摘要是一次独立的长输出调用：真实耗时可到几分钟，不能套决策调用的 90/120 秒；
 # 否则摘要永远超时失败，长对话旧消息只能被静默丢掉（表现出来就是助手「忘了前面」「越聊越怪」）。
 _AGENT_SUMMARY_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_SUMMARY_TIMEOUT", "300"))
+# 思考型模型 / 选了思考档位的非流式调用：推理本身要更久，不能套 90/120 秒（流式已有思考放宽值）。
+_AGENT_CHAT_THINK_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_CHAT_THINK_TIMEOUT", "180"))
+_AGENT_CHAT_THINK_TOTAL_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_CHAT_THINK_TOTAL_TIMEOUT", "300"))
 # 网络抖动 / 连接被对端断开时，非流式决策调用在总预算内重试（0.5s、1.5s 退避 + 抖动）。
 # 只重试「连接层」错误（对端断开 / 读错误 / 连不上 / 连接超时），不重试 4xx/5xx、读超时与总超时。
 _AGENT_CHAT_TRANSIENT_RETRIES = 2
@@ -67905,7 +67918,7 @@ async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None,
 
     同一个 idempotency_key 贯穿几次尝试；云网关收到过一次完整结果后，重试直接拿回原结果，
     不再新开一单。4xx/5xx、读超时、总超时都不重试。"""
-    total_seconds = float(timeout_seconds) if timeout_seconds else float(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
+    total_seconds, read_seconds = _agent_chat_effective_timeouts(chat, timeout_seconds)
     deadline = time.monotonic() + total_seconds
     idempotency_key = secrets.token_hex(16)
     last_exc = None
@@ -67917,7 +67930,7 @@ async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None,
             return await asyncio.wait_for(
                 _agent_chat_http_once(chat, messages, think_fields, tools=tools,
                                       idempotency_key=idempotency_key,
-                                      timeout_seconds=timeout_seconds),
+                                      timeout_seconds=read_seconds),
                 timeout=remaining)
         except _AGENT_CHAT_TRANSIENT_EXCEPTIONS as exc:
             last_exc = exc
@@ -67941,8 +67954,7 @@ async def _agent_run_chat(chat, messages, timeout_seconds=None):
     timeout_seconds 缺省沿用决策调用的 90 秒读超时 / 120 秒总预算；上下文摘要这类长调用
     单独传更长的预算（见 _AGENT_SUMMARY_TIMEOUT_SECONDS）。"""
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
-    total_seconds = float(timeout_seconds) if timeout_seconds else float(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
-    read_seconds = float(timeout_seconds) if timeout_seconds else float(_AGENT_CHAT_TIMEOUT_SECONDS)
+    total_seconds, read_seconds = _agent_chat_effective_timeouts(chat, timeout_seconds)
     non_stream_started = time.monotonic()
     try:
         raw = await _agent_chat_http_with_retry(chat, messages, think_fields,
@@ -68087,18 +68099,19 @@ def _agent_native_tool_defs(tools=None):
 async def _agent_run_chat_raw(chat, messages, tools=None):
     """单次非流式对话调用，返回原始 JSON（带 tools 时可能是 tool_calls）。"""
     think_fields = chat_think_fields(chat.get("provider_cfg"), chat.get("model"), chat.get("think_level"))
+    total_seconds, read_seconds = _agent_chat_effective_timeouts(chat, None)
     non_stream_started = time.monotonic()
     try:
         raw = await _agent_chat_http_with_retry(chat, messages, think_fields, tools=tools)
     except asyncio.TimeoutError:
         _agent_decision_timeout_log("non_stream_total", _agent_chat_vision_key(chat),
-                                    _AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)
-        raise AgentRunError(f"模型 {int(_AGENT_CHAT_TOTAL_TIMEOUT_SECONDS)} 秒未返回"
+                                    total_seconds)
+        raise AgentRunError(f"模型 {int(total_seconds)} 秒未返回"
                             "（非流式总时长超时）", code="provider_timeout")
     except httpx.TimeoutException:
         _agent_decision_timeout_log("non_stream", _agent_chat_vision_key(chat),
-                                    _AGENT_CHAT_TIMEOUT_SECONDS)
-        raise AgentRunError(f"模型 {int(_AGENT_CHAT_TIMEOUT_SECONDS)} 秒未响应", code="provider_timeout")
+                                    read_seconds)
+        raise AgentRunError(f"模型 {int(read_seconds)} 秒未响应", code="provider_timeout")
     except httpx.HTTPStatusError as exc:
         raise AgentRunError(f"上游模型接口错误 {exc.response.text[:200]}", code="provider_http_error")
     except httpx.HTTPError as exc:

@@ -85,6 +85,8 @@ def responses_passthrough_enabled(provider: Any) -> bool:
 # or set reasoning_effort to 'none'」。没实测过的平台不按模型名猜，仍等平台声明 responses_api。
 RESPONSES_FUNCTION_TOOLS_FAMILIES = (
     (r"(?:^|[-_.:/])gpt-6(?:\.[0-9]+)?(?:$|[-_.:/])", ("apimart",)),
+    # APIMart 文档（qwen3.8-max 接入指南）：Responses 支持完整工具/内置工具，chat/completions 不支持内置工具。
+    (r"(?:^|[-_.:/])qwen3\.8(?:[.\-]|$)", ("apimart",)),
 )
 _FAMILY_RULES = tuple((re.compile(pattern), protocols)
                       for pattern, protocols in RESPONSES_FUNCTION_TOOLS_FAMILIES)

@@ -20,7 +20,7 @@ VISION_HINTS = (
     "claude", "gemini", "gemma-3", "vision", "qvq", "internvl", "minicpm-v",
     "glm-4v", "glm-4.5v", "glm-4.6v", "pixtral", "llava", "step-1v", "yi-vl",
     "doubao-seed", "doubao-vision", "doubao-1.5-vision", "seed-1.6", "seed-2.0",
-    "qwen-vl", "qwen2.5-vl", "qwen3-vl", "qwen4", "kimi-vl", "grok-4", "o3", "o4",
+    "qwen-vl", "qwen2.5-vl", "qwen3-vl", "qwen4", "kimi-vl", "grok-4", "o3", "o4", "omni",
     "-vl", "vl-",
 )
 

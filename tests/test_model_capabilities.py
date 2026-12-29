@@ -47,5 +47,16 @@ class SharedVisionCapabilityTests(unittest.TestCase):
         self.assertIs(rows["plain/gpt-6.2-astra"]["supports_vision"], True)
 
 
+class DocsCapabilityTests(unittest.TestCase):
+    def test_omni_capability_tag_counts_as_vision(self):
+        self.assertTrue(caps.vision_by_name("omni-chat"))
+        self.assertTrue(caps.model_supports_vision("omni-chat", {}))
+
+    def test_qwen38_on_apimart_uses_responses_passthrough(self):
+        from server.protocols import upstream_formats
+        self.assertTrue(upstream_formats.responses_passthrough_for({"protocol": "apimart"}, "qwen3.8-max"))
+        self.assertFalse(upstream_formats.responses_passthrough_for({"protocol": "openai"}, "qwen3.8-max"))
+
+
 if __name__ == "__main__":
     unittest.main()
