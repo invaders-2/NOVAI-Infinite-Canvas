@@ -68391,11 +68391,11 @@ def _agent_timing_log(stage, run_id="", round_no=0, elapsed_ms=0.0, model=""):
 
 # 两种「太长」都是确定性的：网关送审字数超限、模型上下文窗口超限。话术统一由
 # model_health.failure_sentence 出，别在这里另抄一份（抄了就会像以前那样把两者说反）。
-_AGENT_RUN_DETERMINISTIC_FAILURE_KINDS = ("gateway_prompt_too_long", "context_too_long")
+_AGENT_RUN_DETERMINISTIC_FAILURE_KINDS = ("gateway_prompt_too_long", "context_too_long", "platform")
 
 
 def _agent_run_deterministic_failure(exc):
-    """确定性失败（网关送审超限 / 模型上下文超限）返回 (类别, 人话)；不是这类就返回 ("", "")。
+    """确定性失败（网关送审超限 / 模型上下文超限 / 平台额度不足或欠费）返回 (类别, 人话)；不是这类就返回 ("", "")。
 
     「连续两轮」再停既白跑一轮，又会让用户看到「模型连续两轮不可用」——那句话留给真正的
     连续失败；类别判定复用 model_health，不另抄一份提示词。

@@ -57,6 +57,20 @@ class HealthStoreTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(model_health.classify_failure(400, text), want)
 
+    def test_apimart_preconsume_quota_is_platform_and_readable(self):
+        text = (
+            '模型连续两轮不可用，已停止：上游模型接口错误 {"error":{"message":'
+            '"failed to pre-consume quota (current balance: $1.863370, required: $6.303832) '
+            '(request id: 20261204162851407301080cvKsDUIS)","type":"apimart_error",'
+            '"param":"","code":"insufficient"}}'
+        )
+        self.assertEqual(model_health.classify_failure(None, text), "platform")
+        sentence = model_health.failure_sentence("platform")
+        self.assertIn("生成服务", sentence)
+        self.assertIn("额度", sentence)
+        self.assertNotIn("网络", sentence)
+        self.assertIn("不是你账户的余额问题", sentence, "要跟用户自己的余额区分开")
+
     def test_real_2026_12_02_failure_is_capability(self):
         """2026-12-02 两轮失败的真实报文（含 Codex 的 stream disconnected 前缀）。
 
@@ -586,6 +600,16 @@ class FailureArchiveTests(unittest.TestCase):
         self.assertTrue(payload.get("model_health"))
         self.assertNotIn("HTTP 400", str(payload.get("message")))
         self.assertIn("Function tools", str(payload.get("error_detail")))
+
+    def test_platform_quota_failure_stops_immediately_with_readable_message(self):
+        err = self.main.AgentRunError(
+            '上游模型接口错误 {"error":{"message":"failed to pre-consume quota "'
+            '"(current balance: $1.863370, required: $6.303832)","code":"insufficient"}}',
+            code="provider_http_error")
+        kind, sentence = self.main._agent_run_deterministic_failure(err)
+        self.assertEqual(kind, "platform", "上游额度不足不是模型不可用，不该再白跑一轮")
+        self.assertIn("生成服务", sentence)
+        self.assertNotIn("模型连续两轮不可用", sentence)
 
     def test_thread_archive_keeps_error_detail_and_model_health(self):
         canvas = "c-archive"
