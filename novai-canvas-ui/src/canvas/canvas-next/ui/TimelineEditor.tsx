@@ -647,6 +647,19 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   /** 批量改片段属性（多选时作用于全部选中） */
   const patchSel = (p: Partial<Clip>, history = false) => {
     const ids = new Set(selClips.filter((c) => !isLocked(c)).map((c) => c.id)); if (!ids.size) return;
+    // 调色联动：开启「主轨联动 → 调色」时，改主轨片段调色会顺带同步到同一时间段里的画中画
+    if (p.color !== undefined && linkOn && linkOpts.color && selClips.length === 1) {
+      const base = selClips[0]; const tr0 = trackOf(base);
+      if (tr0 === "video" || tr0 === "overlay") {
+        const p0 = place(clips, tr0).find((q) => q.clip.id === base.id);
+        if (p0) for (const c of clips) {
+          if (ids.has(c.id) || isLocked(c)) continue;
+          const tr = trackOf(c); if (tr !== "video" && tr !== "overlay") continue;
+          const q = place(clips, tr).find((x) => x.clip.id === c.id);
+          if (q && q.start < p0.end - 0.01 && q.end > p0.start + 0.01) ids.add(c.id);
+        }
+      }
+    }
     if (history) store.snapshot();
     store.updateNode(node.id, (n) => ({ ...n, clips: ((n.clips || []) as Clip[]).map((c) => (ids.has(c.id) ? { ...c, ...p } : c)) }));
   };
@@ -1487,7 +1500,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const timeAt = (clientX: number) => { const el = lanes.current!; const r = el.getBoundingClientRect(); return ((clientX - r.left) / scaleOf() + el.scrollLeft - LAB) / pps; };
   const fitPps = Math.max(0.001, Math.min(240, (viewWidth - LAB - 24) / Math.max(2, total)));
   /** 滚轮连续缩放时按帧合并：一帧只更新一次缩放，避免每个 wheel 事件都让整条时间线重渲染 */
-  const zoomRaf = useRef<number | null>(null);
+  const zoomTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const zoomJob = useRef<{ pps: number; left: number } | null>(null);
   const [zoomBusy, setZoomBusy] = useState(false);
   const zoomBusyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1496,7 +1509,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (zoomBusyTimer.current) clearTimeout(zoomBusyTimer.current);
     zoomBusyTimer.current = setTimeout(() => setZoomBusy(false), 180);
   };
-  useEffect(() => () => { if (zoomRaf.current != null) cancelAnimationFrame(zoomRaf.current); if (zoomBusyTimer.current) clearTimeout(zoomBusyTimer.current); }, []);
+  useEffect(() => () => { if (zoomTimer.current) clearTimeout(zoomTimer.current); if (zoomBusyTimer.current) clearTimeout(zoomBusyTimer.current); }, []);
   // 片段卡片用稳定的回调 + memo：拖动 / 选中变化时只重渲染真正变化的片段
   const dragRef = useRef<(e: React.PointerEvent, id: string, mode: Drag["mode"]) => void>(() => {});
   const menuRef = useRef<(e: React.MouseEvent, id: string) => void>(() => {});
@@ -1519,11 +1532,12 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       setPps(next); requestAnimationFrame(() => { el.scrollLeft = left; }); return;
     }
     zoomJob.current = { pps: next, left };
-    if (zoomRaf.current == null) zoomRaf.current = requestAnimationFrame(() => {
-      zoomRaf.current = null; const job = zoomJob.current; zoomJob.current = null; if (!job) return;
+    // 连续滚轮最多约 35 次/秒更新：合并同一小段时间内的多次缩放，把主线程让给绘制
+    if (zoomTimer.current == null) zoomTimer.current = setTimeout(() => {
+      zoomTimer.current = null; const job = zoomJob.current; zoomJob.current = null; if (!job) return;
       setPps(job.pps);
       requestAnimationFrame(() => { if (lanes.current) lanes.current.scrollLeft = job.left; });
-    });
+    }, 28);
   };
   const zoomFit = () => { const el = lanes.current; if (!el) return; setPps(fitPps); requestAnimationFrame(() => { el.scrollLeft = 0; }); };
   const startPan = (e: React.PointerEvent) => {
@@ -2232,7 +2246,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   };
 
   /** 可视区域渲染：视野外（含 260px 缓冲）的片段不进 DOM，缩放时大量片段也不会整条重排 */
-  const inView = (p: Placed) => p.end * pps >= lanesX - 260 && p.start * pps <= lanesX + viewWidth + 260;
+  // 连续缩放期间保持已挂载片段不增删（避免反复卸载/挂载缩略图与波形），停手后再按可视区域裁剪
+  const inView = (p: Placed) => zoomBusy || (p.end * pps >= lanesX - 260 && p.start * pps <= lanesX + viewWidth + 260);
   const timelineLanes = <div className="tle-lanes" ref={lanes} data-tl="lanes" data-wheel="own" onWheel={onLanesWheel} onScroll={(e) => setLanesX(e.currentTarget.scrollLeft)} onPointerDown={(e) => { if (e.altKey || e.button === 1) startPan(e); }}>
       <div className="tle-inner" style={{ width: width + LAB }}>
         <div className="tle-ruler" data-tl="ruler" onPointerDown={scrub}>
@@ -2539,9 +2554,9 @@ const ClipBlock = memo(function ClipBlock({ p, prev, pps, selected, dx, wave, pa
   const orphan = !!c.sourceNodeId && !store.node(c.sourceNodeId);
   const tip = `${fmt(p.start)} – ${fmt(p.end)} · ${lenOf(c).toFixed(1)}s${k !== 1 ? ` · ${k}×` : ""}${orphan ? " · 来源节点已删除" : ""}`;
   return <div className={"tle-clip k-" + t + (isImg ? " k-image" : "") + (selected ? " on" : "") + (dx ? " drag" : "") + (!textTrack && volOf(c) === 0 ? " muted" : "")} data-clip={c.id} title={tip}
-    style={{ left: LAB + p.start * pps, width, transform: dx ? `translateX(${dx}px)` : undefined, backgroundImage: !strip && thumb ? `url("${thumb}")` : undefined }}
+    style={{ left: LAB + p.start * pps, width, transform: dx ? `translateX(${dx}px)` : undefined, backgroundImage: ((!strip || paused) && thumb) ? `url("${thumb}")` : undefined }}
     onPointerDown={(e) => { if (e.button === 2) { e.stopPropagation(); return; } onDown(e, c.id, "move"); }} onContextMenu={(e) => onMenu(e, c.id)}>
-    {strip && cells.length ? <span className="tle-fs">{cells.map((src, i) => <i key={i} style={src ? { backgroundImage: `url("${src}")` } : undefined} />)}</span> : null}
+    {strip && cells.length && !paused ? <span className="tle-fs">{cells.map((src, i) => <i key={i} style={src ? { backgroundImage: `url("${src}")` } : undefined} />)}</span> : null}
     {wavePeaks && !textTrack ? <span className={"tle-wavewrap" + (t === "audio" ? " tall" : "")}><WaveStrip peaks={wavePeaks} from={c.inPoint} to={c.outPoint} width={Math.round(Math.min(2400, width))} height={t === "audio" ? 20 : 13} color={wave} dim={t === "audio" ? 0 : undefined} /></span> : null}
     {tr && tr.kind !== "none" ? <span className="tle-tr" title={tr.kind === "fade" ? "黑场淡入" : "交叉溶解"} style={{ width: Math.max(6, tr.sec * pps) }} /> : null}
     {!textTrack && fd.in > 0 ? <span className="tle-fade l" style={{ width: Math.min(width / 2, fd.in * pps) }} /> : null}
