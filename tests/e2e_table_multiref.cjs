@@ -26,14 +26,13 @@ const TABLE = JSON.stringify({ kind: 'table', version: 1,
   rows: [[ROW(1), '人物外观保持一致'], [ROW(2), '人物外观保持一致'], [ROW(3), '人物外观保持一致']],
 });
 
-const calls = { llm: [], image: [] };
+const calls = { llm: [], llmMeta: [], image: [], imagePolls: [] };
+const unexpected = [];
 const results = [];
 const check = (name, ok, detail) => {
   results.push({ name, ok: !!ok, detail });
   console.log((ok ? 'PASS  ' : 'FAIL  ') + name + (ok || detail === undefined ? '' : '  ' + JSON.stringify(detail)));
 };
-const sse = (text) => 'data: ' + JSON.stringify({ type: 'delta', delta: text }) + '\n\n' +
-  'data: ' + JSON.stringify({ type: 'done', text }) + '\n\n';
 
 (async () => {
   const api = await request.newContext({ baseURL: H.BASE });
@@ -53,20 +52,42 @@ const sse = (text) => 'data: ' + JSON.stringify({ type: 'delta', delta: text }) 
           ratios: ['1:1'], resolutions: ['1K'], qualities: [] }];
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items }) });
       });
-      await page.route(/\/api\/canvas-llm\/stream$/, async (route) => {
-        const body = route.request().postDataJSON();
+      // 未预期的模型 / 付费请求：先记录，再返回 500 让客户端报错，并在结尾用断言失败（绝不悄悄放行）
+      const guard = async (route) => {
+        const req = route.request();
+        const entry = { method: req.method(), url: req.url(), body: (() => { try { return req.postDataJSON(); } catch { return req.postData(); } })() };
+        unexpected.push(entry);
+        console.log('UNEXPECTED  ' + entry.method + ' ' + entry.url);
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'UNEXPECTED_PAID_OR_MODEL_REQUEST_BLOCKED: ' + entry.method + ' ' + entry.url }) }).catch(() => null);
+      };
+      // 先注册兜底，后注册具体 mock；Playwright 反向匹配 = 具体路由优先，未命中的付费 / 模型路径落到 guard
+      await page.route(/\/api\/(?:canvas-llm|canvas-image-tasks|canvas-video|canvas-audio|canvas-tts|image\/|video\/|tasks(?:\/|$|\?))/, guard);
+      // 表格 AI 的真实契约（tableLlm.ts / novaiBackend.ts 结构化出表）：POST /api/canvas-llm，非流式 JSON { text }
+      await page.route(/\/api\/canvas-llm$/, async (route) => {
+        const req = route.request();
+        if (req.method() !== 'POST') {
+          unexpected.push({ method: req.method(), url: req.url(), reason: 'canvas-llm 只接受 POST' });
+          await route.fulfill({ status: 405, contentType: 'application/json', body: JSON.stringify({ detail: 'METHOD_NOT_ALLOWED' }) });
+          return;
+        }
+        const body = req.postDataJSON();
         calls.llm.push(body);
+        calls.llmMeta.push({ method: req.method(), url: req.url() });
         const msg = String(body && body.message || '');
         const reply = /任务规划|inputGroups/.test(msg) && !/"kind"\s*:\s*"table"/.test(msg) ? PLAN : TABLE;
-        await route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' }, body: sse(reply) });
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ text: reply }) });
       });
       await page.route(/\/api\/canvas-image-tasks(?:\/[^/]+)?$/, async (route) => {
         const req = route.request();
         if (req.method() === 'POST') {
           calls.image.push(req.postDataJSON());
           await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ task_id: 'mock_task_' + calls.image.length }) });
-        } else {
+        } else if (req.method() === 'GET') {
+          calls.imagePolls.push(req.url());
           await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'succeeded', result: { images: [{ url: '/assets/output/mock_result.png', width: 200, height: 200 }] } }) });
+        } else {
+          unexpected.push({ method: req.method(), url: req.url(), reason: 'image task 不支持的方法' });
+          await route.fulfill({ status: 405, contentType: 'application/json', body: JSON.stringify({ detail: 'METHOD_NOT_ALLOWED' }) });
         }
       });
     } });
@@ -116,6 +137,13 @@ const sse = (text) => 'data: ' + JSON.stringify({ type: 'delta', delta: text }) 
     const genBody = calls.llm.find((b) => /"kind"\s*:\s*"table"/.test(String(b.message || '')));
     check('规划提示词列出真实的 4 个输入组', !!planBody && ['第 1 组（输入 1）「场景参考」3 张', '第 2 组（输入 2）「人物三视图」3 张', '第 3 组（输入 3）「模特姿势」1 张', '第 4 组（输入 4）「产品多角度」4 张'].every((x) => String(planBody.message).includes(x)), planBody && String(planBody.message).slice(0, 200));
     check('出表提示词不再写死「必须正好 N 行」', !!genBody && !String(genBody.message).includes('必须正好') && String(genBody.message).includes('不增加行数'));
+    check('LLM 请求走真实契约：2 次 POST /api/canvas-llm（先规划后出表，非流式 JSON）',
+      calls.llm.length === 2 && calls.llmMeta.every((x) => x.method === 'POST' && /\/api\/canvas-llm$/.test(x.url)) &&
+      calls.llm.indexOf(planBody) === 0 && calls.llm.indexOf(genBody) === 1, { count: calls.llm.length, meta: calls.llmMeta });
+    check('LLM 请求体保留表格结构化出表字段（no_prompt_intelligence / 模型 / 系统提示词；规划遍只发文字）',
+      calls.llm.every((b) => b.no_prompt_intelligence === true && b.model === 'mock-text' && typeof b.provider === 'string' && typeof b.system_prompt === 'string' && Array.isArray(b.images)) &&
+      (calls.llm[0].images || []).length === 0,
+      calls.llm.map((b) => ({ model: b.model, provider: b.provider, no_prompt_intelligence: b.no_prompt_intelligence, images: (b.images || []).length })));
 
     /* ---------- 3. 表格 UI 检查 ---------- */
     await page.evaluate((id) => {
@@ -184,6 +212,9 @@ const sse = (text) => 'data: ' + JSON.stringify({ type: 'delta', delta: text }) 
     check('清单把图号映射回输入列（图1=输入1 第1张 / 图2-4=输入2 整组 / 图6-9=输入4）',
       p1.includes('图1=输入1「场景参考」第1张') && p1.includes('图2-4=输入2「人物三视图」整组') && p1.includes('图6-9=输入4「产品多角度」整组'), p1.slice(-600));
     check('图片实际顺序与清单一致（第 1 张 = 场景1）', refsOf(calls.image[0])[0].endsWith('/sc0.png') && p1.includes('图1=输入1「场景参考」第1张'));
+    check('出图走真实任务契约：3 次 POST 建任务 + 轮询 /api/canvas-image-tasks/:id',
+      calls.image.length === 3 && calls.imagePolls.length >= 3 && calls.imagePolls.every((u) => /\/api\/canvas-image-tasks\/mock_task_\d+$/.test(u)),
+      { posts: calls.image.length, polls: calls.imagePolls.length });
 
     /* ---------- 5. 截图 ---------- */
     await page.evaluate(({ tid, bid }) => {
@@ -201,12 +232,15 @@ const sse = (text) => 'data: ' + JSON.stringify({ type: 'delta', delta: text }) 
     console.log('SHOT  ' + shot);
     console.log('SHOT  ' + path.join(OUT_DIR, 'table-node.png'));
 
+    check('没有未预期的付费 / 模型请求被拦截', unexpected.length === 0, unexpected);
     const failed = results.filter((r) => !r.ok);
-    const report = { canvasId, table: tableInfo, ui, batch: batchInfo, llmCalls: calls.llm.length, imageCalls: calls.image.length, failed: failed.length, results };
+    const report = { canvasId, table: tableInfo, ui, batch: batchInfo, llmCalls: calls.llm.length, llmMeta: calls.llmMeta, imageCalls: calls.image.length, imagePolls: calls.imagePolls.length, unexpected, failed: failed.length, results };
     fs.writeFileSync(path.join(OUT_DIR, 'report.json'), JSON.stringify(report, null, 2));
     console.log('');
     console.log('[' + (failed.length ? 'FAIL' : 'PASS') + '] 多维表格多参考图 E2E：' + (failed.length ? failed.length + ' 条失败' : results.length + ' 条全部通过'));
+    console.log('ASSERTIONS  ' + results.length + ' (failed ' + failed.length + ')  LLM ' + calls.llm.length + '  IMAGE_POST ' + calls.image.length + '  IMAGE_POLL ' + calls.imagePolls.length + '  UNEXPECTED ' + unexpected.length);
     process.exitCode = failed.length ? 1 : 0;
+    console.log('EXIT  ' + process.exitCode);
   } finally {
     await browser.close().catch(() => null);
     await H.deleteCanvas(api, canvasId).catch(() => null);
