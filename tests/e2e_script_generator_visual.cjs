@@ -191,9 +191,7 @@ async function hitInfo(page, selector) {
 async function assertEmptyLayout(page, label) {
   const g = await layoutInfo(page);
   check(label + '：节点与输入面板都在舞台 / 视口内且互不遮挡', g.nodeVisible && g.inStage && g.aboveBottomControls && !g.overlap && !g.titleOverlap && g.panel && g.panel.width >= 600 && g.panel.width <= 640 && g.panel.height >= 150 && g.panel.height <= 190, g);
-  if (!g.docked) {
-    check(label + '：面板默认位于节点下方并留 12–16px', g.panel.top - g.node.bottom >= 12 && g.panel.top - g.node.bottom <= 16, { gap: g.panel.top - g.node.bottom, mode: g.mode });
-  }
+  check(label + '：面板固定在节点正下方并留 12–16px，水平居中偏差 ≤ 2px', !g.docked && g.mode === 'below' && g.panel.top - g.node.bottom >= 12 && g.panel.top - g.node.bottom <= 16 && Math.abs((g.panel.left + g.panel.right) / 2 - (g.node.left + g.node.right) / 2) <= 2, { gap: g.panel.top - g.node.bottom, mode: g.mode, centerDiff: (g.panel.left + g.panel.right) / 2 - (g.node.left + g.node.right) / 2 });
   const hits = await Promise.all([
     hitInfo(page, '.sn-entry[data-script-entry]'),
     hitInfo(page, '[data-script-input]'),
@@ -493,9 +491,9 @@ async function openScriptPanel(page, id) {
       await page.waitForTimeout(420);
       const g = await layoutInfo(page);
       const n0 = await page.evaluate((sid) => { const n = window.__cn.node(sid); return { x: n.x, y: n.y }; }, id);
-      check('拖动节点到右下边缘：节点坐标改变，面板避让到有空间的一侧且不压节点、提交可达', n0.x !== 0 && g.inStage && !g.overlap && !g.titleOverlap && ['above', 'side-left', 'side-right', 'dock'].includes(g.mode), { n0, g });
+      check('拖动节点到右下边缘：节点坐标改变，面板仍在节点正下方 / 居中且不压节点（不再侧放或停靠）', n0.x !== 0 && g.inStage && !g.overlap && !g.titleOverlap && g.mode === 'below' && !g.docked && g.panel.top - g.node.bottom >= 12 && g.panel.top - g.node.bottom <= 16 && Math.abs((g.panel.left + g.panel.right) / 2 - (g.node.left + g.node.right) / 2) <= 2, { n0, g });
       const submitHit = await page.evaluate(() => { const b = document.querySelector('[data-script-submit]'); const r = b.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!hit && (hit === b || b.contains(hit)); });
-      check('拖动到边缘后提交按钮仍可真实命中', submitHit, g);
+      check('拖动到边缘后（必要时最小平移视口）提交按钮仍可真实命中', submitHit, g);
       await shot(page, 'dark/edge-avoid');
       summary.screenshots.push('dark/edge-avoid.png');
       await page.close();
@@ -512,9 +510,9 @@ async function openScriptPanel(page, id) {
       const g = await layoutInfo(page);
       const closeVisible = await page.locator('[data-script-panel-close]').isVisible().catch(() => false);
       const footerHit = await page.evaluate(() => { const b = document.querySelector('[data-script-submit]'); const r = b.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); const body = document.querySelector('#gp > .gp-mid'); return { ok: !!hit && (hit === b || b.contains(hit)), bottom: r.bottom, inView: r.top >= 0 && r.bottom <= innerHeight, bodyOverflowY: body ? getComputedStyle(body).overflowY : '', maxH: document.querySelector('#gp.sn-gp').style.maxHeight }; });
-      check('空间不足时使用可关闭的停靠面板：正文可滚、底部操作始终可达', g.docked && closeVisible && footerHit.ok && footerHit.inView && footerHit.bodyOverflowY === 'auto' && !!footerHit.maxH, { g, closeVisible, footerHit });
-      await shot(page, 'dark/docked-panel');
-      summary.screenshots.push('dark/docked-panel.png');
+      check('空间不足（1024×700 + 125% + 侧栏）：仍固定在节点正下方并居中，正文内部滚动、底部操作始终可达（不再停靠窗口边缘）', !g.docked && g.mode === 'below' && g.inStage && g.aboveBottomControls && footerHit.ok && footerHit.inView && footerHit.bodyOverflowY === 'auto' && !!footerHit.maxH && g.gapBelow >= 12 && g.gapBelow <= 16 && Math.abs((g.panel.left + g.panel.right) / 2 - (g.node.left + g.node.right) / 2) <= 2, { g, closeVisible, footerHit });
+      await shot(page, 'dark/narrow-inline-scroll');
+      summary.screenshots.push('dark/narrow-inline-scroll.png');
       if (closeVisible) {
         await page.locator('[data-script-panel-close]').click();
         await page.waitForTimeout(220);
@@ -522,7 +520,7 @@ async function openScriptPanel(page, id) {
         await page.locator('.sn-entry[data-script-entry="script"]').click();
         await page.waitForTimeout(220);
         const reopened = await page.locator('[data-script-panel]').count();
-        check('停靠面板可关闭，点入口后可重新打开', closed === 0 && reopened === 1, { closed, reopened });
+        check('面板可关闭，点入口后可重新打开', closed === 0 && reopened === 1, { closed, reopened });
       }
       await page.close();
     }

@@ -203,11 +203,16 @@ async function pickScriptModel(page, modelId) {
     await page.locator('[data-script-batch-preview="video"]').waitFor({ state: 'visible', timeout: 5000 });
     const vprev = await page.locator('#gp').innerText();
     check('视频任务预览只计划所选 1 镜，并展示首帧 / 动态词 / 时长 / 比例', vprev.includes('分镜视频任务') && vprev.includes('已选 1/3 镜') && vprev.includes('首帧 / 尾帧'), vprev.slice(0, 500));
-    // 文生视频路径提示：临时把无首帧的镜头 1 选入，看到缺帧提示；不提交请求
+    // 文生视频路径提示：未选镜头默认折叠在「查看全部」里，先展开再临时把无首帧的镜头 1 选入，看到缺帧提示；不提交请求
+    await page.waitForTimeout(200);
+    const flowShowAll = page.locator('[data-batch-show-all]');
+    if (await flowShowAll.count()) { await flowShowAll.click(); await page.waitForTimeout(180); }
     await page.locator(`[data-script-pick="${s1}"]`).check(); await page.waitForTimeout(250);
     const hintText = await page.locator('[data-script-missing-frames]').innerText().catch(() => '');
     check('支持文生视频的模型对无首帧镜头提示走无图路径，缺图不自动生图', hintText.includes('文生视频') && hintText.includes('不会自动生图') && calls.image.length === 3, hintText);
     await page.locator(`[data-script-pick="${s1}"]`).uncheck(); await page.waitForTimeout(200);
+    const flowShowAllBack = page.locator('[data-batch-show-all]');
+    if (await flowShowAllBack.count() && (await flowShowAllBack.innerText()).includes('只看本次')) { await flowShowAllBack.click(); await page.waitForTimeout(150); }
     await page.locator('#gp [data-p="send"]').click();
     await page.waitForFunction((id) => { const n = window.__cn.node(id); const j = n && n.data && n.data.batch && n.data.batch.journal; return j && j.rows.length === 1 && j.rows.every((r) => r.status === 'completed') && !window.__cn.state.runtime[id]; }, videoId, { timeout: 30000 }).catch(() => null);
     await page.waitForTimeout(500);

@@ -31,6 +31,9 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
   const [aspectMode, setAspectMode] = useState<'source' | 'target'>('source');
   const [measuredRatios, setMeasuredRatios] = useState<Record<string, string>>({});
   const listRef = useRef<HTMLDivElement>(null);
+  /** 未参与本次生成的镜头默认折叠；查看全部时只做中性展示，不显示无关错误 */
+  const [showAllRows, setShowAllRows] = useState(false);
+  useEffect(() => { setShowAllRows(false); }, [node.id, kind, scriptNode?.id]);
   // 异步结果回来时只改内容，不抢焦点；收起状态由用户控制，不因状态变化自动展开/折叠
   const liveRunningRef = useRef(false);
   useEffect(() => { liveRunningRef.current = !!runtime; }, [runtime]);
@@ -110,6 +113,15 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
     store.toast(`镜头 ${idx + 1} 目标画幅已匹配首帧比例 ${label}`, 3000);
   };
   const matchableMismatches = videoMismatches.filter((x) => supportsRatio(x.src));
+  // 本次运行范围：有 journal 时以本次真实跑过的镜头为准，否则用当前勾选范围；未参与的镜头默认折叠
+  const journalShotIds = new Set<string>();
+  for (const jr of journal?.rows || []) {
+    if (jr.shotId && shotIds.has(jr.shotId)) journalShotIds.add(jr.shotId);
+    else if (!jr.shotId) { const s = script.shots[(jr.row || 0) - 1]; if (s && rows.some((r) => r.shotId === s.id && r.row === jr.row)) journalShotIds.add(s.id); }
+  }
+  const runScope = journal && journalShotIds.size ? journalShotIds : new Set([...todo].filter((id) => shotIds.has(id)));
+  const foldedCount = Math.max(0, script.shots.length - runScope.size);
+  const showAllRowsNow = showAllRows || runScope.size === 0;
 
   // 每一镜 → 面板状态输入（结果、输入版本、真实任务记录、运行态）
   const inputs: BatchRowInput[] = script.shots.map((shot, i) => {
@@ -178,8 +190,8 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
     const msg = `重新生成${r.label}（共 1 镜${plannedOne != null ? ` · 计划 ${plannedOne} 张` : ''}）？\n已有 ${count} 个候选保留为历史版本，当前候选会更新为新结果；不会删除画布结果节点，也不会自动更换已选首帧。`;
     await runWithKeys([r.key], { message: msg, allowFullRerun: true });
   };
-  const openCandidateViewer = (shot: ScriptShot, index: number) => {
-    const urls = (kind === 'image' ? shot.imageResult?.urls : shot.videoResult?.urls) || [];
+  const openCandidateViewer = (shot: ScriptShot, index: number, list?: string[]) => {
+    const urls = list || shot.imageResult?.urls || [];
     const items: ViewItem[] = urls.map((u, k) => ({ src: u, title: `镜头 ${script.shots.indexOf(shot) + 1} · 候选 ${k + 1}` }));
     if (items.length) setView({ items, start: Math.max(0, Math.min(items.length - 1, index)) });
   };
@@ -220,9 +232,12 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
           const v = viewByKey.get(shot.id);
           const entry = rowByKey.get(shot.id);
           if (!v || !entry) return null;
+          // 未参与本次生成的镜头默认折叠；点「查看全部」后只做中性展示，不显示无关错误 / 重跑入口
+          const inThisRun = runScope.has(shot.id);
+          if (!showAllRowsNow && !inThisRun) return null;
           const row = entry.row; const jr = entry.jr; const pl = entry.pl;
           const on = selected.includes(shot.id);
-          const warnings = [...new Set([...(pl?.warnings || []), ...(row ? [durationWarningOf(shot, m)].filter(Boolean) : [])])];
+          const warnings = inThisRun ? [...new Set([...(pl?.warnings || []), ...(row ? [durationWarningOf(shot, m)].filter(Boolean) : [])])] : [];
           const prm = (pl?.params || {}) as { ratio?: string; mode?: string; dur?: number; res?: string; sound?: boolean };
           const showRatio = kind === 'image' ? (row?.ratio || (params as { ratio?: string }).ratio || prm.ratio || '1:1') : (row?.ratio || prm.ratio || (params as { ratio?: string }).ratio || '默认');
           const srcRatio = kind === 'video' ? sourceRatioOf(shot) : null;
@@ -233,7 +248,7 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
           const stale = v.historyStale;
           const urls = v.resultUrls;
           const candidateOk = !!shot.imageResult && !!row && shot.imageResult.inputVersion === row.inputVersion;
-          const statusLabel = v.status === 'running' ? '生成中' : v.status === 'completed' ? '已完成' : v.status === 'failed' ? '失败' : v.status === 'stale' ? '输入已变更' : (runtime && jr ? '排队' : '待生成');
+          const statusLabel = !inThisRun ? '未参与本次' : v.status === 'running' ? '生成中' : v.status === 'completed' ? '已完成' : v.status === 'failed' ? '失败' : v.status === 'stale' ? '输入已变更' : (runtime && jr ? '排队' : '待生成');
           const plannedOne = plan && plan.candidatesKnown ? (row ? (plan.rows.find((x) => x.originalRow === row.row)?.candidates ?? 1) : 1) : null;
           const resultNodeId = v.resultNodeId;
           const showCandidates = kind === 'image' && (urls.length > 0 || stale) && panel.phase !== 'running';
@@ -262,7 +277,7 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
               </div></div> : null}
             </div>
           </div>;
-          const mm = mismatchByShot.get(shot.id);
+          const mm = inThisRun ? mismatchByShot.get(shot.id) : undefined;
           const aspectBlock = mm ? <div className="bp-aspect" data-script-aspect-mismatch={shot.id}>
             <div className="bp-aspect-line"><Icon name="alert" size="xs" /><span>画幅不同，生成后构图可能变化 · 原图 {mm.src} → 目标 {mm.target || showRatio}</span><span className="sp" /><button type="button" className="linkbtn" data-script-aspect-toggle={shot.id} onClick={() => setAspectMode((x) => x === 'source' ? 'target' : 'source')}>切换到{aspectMode === 'source' ? '目标' : '原图'}画幅示意</button></div>
             <div className="bp-aspect-preview">
@@ -271,7 +286,7 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
               {supportsRatio(mm.src) ? <button type="button" className="linkbtn" data-script-match-first={shot.id} onClick={() => matchFirst(shot.id, mm.src)}><Icon name="frame" size="xs" />匹配首帧比例</button> : <span className="bp-note">当前模型不支持 {mm.src} 画幅，请换模型或保持目标画幅</span>}
             </div>
           </div> : null;
-          const audioRetryBlock = kind === 'video' && v.status === 'failed' && !!v.journalError && /音频|audio|版权|音乐/i.test(v.journalError) ? <div className="bp-audio-recover" data-script-audio-recover={shot.id}>
+          const audioRetryBlock = inThisRun && kind === 'video' && v.status === 'failed' && !!v.journalError && /音频|audio|版权|音乐/i.test(v.journalError) ? <div className="bp-audio-recover" data-script-audio-recover={shot.id}>
             <span>音频生成失败：核对旧任务终态后，可明确关闭音频只重试这一镜；不会自动重试，结算与退款以实际记录为准。</span>
             <button type="button" className="linkbtn" data-video-audio-retry={shot.id} disabled={!!runtime} onClick={() => void retryVideoWithoutAudio(shot.id, v, plannedOne)}><Icon name="audio" size="xs" />关闭音频并重试此镜</button>
           </div> : null;
@@ -306,11 +321,11 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
           const frameCandidates = kind === 'video' && shot.imageResult?.urls.length ? <div className="sn-frame-candidates" data-script-frame-candidates={shot.id}>
             <span className="sn-label">首帧候选</span>
             <div className="sn-candidate-list compact">{shot.imageResult.urls.slice(0, 8).map((u, k) => <div key={u + k} className={'sn-candidate mini' + (shot.firstFrame === u ? ' selected' : '')} data-script-candidate={k + 1}>
-              <button type="button" className="sn-candidate-img" onClick={() => openCandidateViewer(shot, k)} aria-label={`放大 镜头 ${i + 1} 候选 ${k + 1}`}><ScriptThumb url={u} title={`候选 ${k + 1}`} size={88} /></button>
+              <button type="button" className="sn-candidate-img" onClick={() => openCandidateViewer(shot, k, shot.imageResult?.urls)} aria-label={`放大 镜头 ${i + 1} 候选 ${k + 1}`}><ScriptThumb url={u} title={`候选 ${k + 1}`} size={88} /></button>
               <div className="sn-candidate-foot"><span className="tnum">{k + 1}</span>{shot.firstFrame === u ? <span className="sn-state done">当前首帧</span> : <><button type="button" className="linkbtn" data-script-set-first={shot.id + ':' + (k + 1)} onClick={() => void setFrame(shot.id, u)}>首帧</button>{candidateOk ? <button type="button" className="linkbtn" data-script-set-last={shot.id + ':' + (k + 1)} onClick={() => void setFrame(shot.id, u, 'last')}>尾帧</button> : null}</>}</div>
             </div>)}</div>
           </div> : null;
-          return <div key={shot.id} className={'sn-brow' + (on ? ' on' : '') + (row && !todo.has(shot.id) ? ' skip' : '')} data-script-batch-row={shot.id} data-shot-number={i + 1} data-row-status={v.status}>
+          return <div key={shot.id} className={'sn-brow' + (on ? ' on' : '') + (!inThisRun ? ' skip' : '')} data-script-batch-row={shot.id} data-shot-number={i + 1} data-row-status={v.status} data-row-in-run={inThisRun ? '1' : '0'}>
             <div className="sn-brow-head">
               <label className="sn-brow-pick" title={selectable ? '选择这一镜' : '已有运行记录或正在生成，沿用当前镜头范围'}><input type="checkbox" checked={on} disabled={!selectable} onChange={() => toggleShot(shot.id)} data-script-pick={shot.id} /><span className="n tnum">{String(i + 1).padStart(2, '0')}</span></label>
               <span className="sn-brow-title">{shot.description || '（缺画面描述）'}</span>
@@ -322,12 +337,12 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
               {videoBlock}
               {frameCandidates}
               {aspectBlock}
-              {v.status === 'failed' && v.journalError ? <div className="sn-brow-warns" data-script-row-warnings><div><Icon name="alert" size="xs" /><span>{v.journalError}</span></div></div> : null}
+              {inThisRun && v.status === 'failed' && v.journalError ? <div className="sn-brow-warns" data-script-row-warnings><div><Icon name="alert" size="xs" /><span>{v.journalError}</span></div></div> : null}
               {audioRetryBlock}
               {warnings.length ? <div className="sn-brow-warns" data-script-row-warnings>{warnings.map((w) => <div key={w}><Icon name="alert" size="xs" /><span>{w}</span></div>)}</div> : null}
               <div className="sn-brow-actions">
-                {v.inRun && (v.status === 'completed' || v.status === 'stale' || v.status === 'failed') ? <button type="button" className="linkbtn" data-script-row-retry={shot.id} disabled={!!runtime} onClick={() => void retryOne(v, plannedOne)}><Icon name="refresh" size="xs" />{v.status === 'failed' ? '重试此镜' : '重跑此镜'}</button> : null}
-                {kind === 'image' && urls.length ? <button type="button" className="linkbtn" data-script-locate-shot={shot.id} onClick={() => openCandidateViewer(shot, 0)}><Icon name="zoomin" size="xs" />查看大图</button> : null}
+                {v.inRun && inThisRun && (v.status === 'completed' || v.status === 'stale' || v.status === 'failed') && (v.status === 'failed' || panel.runTotal > 1) ? <button type="button" className="linkbtn" data-script-row-retry={shot.id} disabled={!!runtime} onClick={() => void retryOne(v, plannedOne)}><Icon name="refresh" size="xs" />{v.status === 'failed' ? '重试此镜' : '重跑此镜'}</button> : null}
+                {kind === 'image' && urls.length ? <button type="button" className="linkbtn" data-script-locate-shot={shot.id} onClick={() => openCandidateViewer(shot, 0, urls)}><Icon name="zoomin" size="xs" />查看大图</button> : null}
                 <span className="sp" />
                 <button type="button" className="linkbtn bp-toggle-details" data-script-row-details aria-expanded={openDetails} onClick={() => setOpenDetails((x) => !x)}><Icon name={openDetails ? 'up' : 'down'} size="xs" />{openDetails ? '收起提示词' : '提示词与参数'}</button>
               </div>
@@ -335,13 +350,16 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
             </> : <>
               {promptAndFacts}
               {aspectBlock}
-              {v.status === 'failed' && v.journalError ? <div className="sn-brow-warns" data-script-row-warnings><div><Icon name="alert" size="xs" /><span>{v.journalError}</span></div></div> : null}
+              {inThisRun && v.status === 'failed' && v.journalError ? <div className="sn-brow-warns" data-script-row-warnings><div><Icon name="alert" size="xs" /><span>{v.journalError}</span></div></div> : null}
               {audioRetryBlock}
               {warnings.length ? <div className="sn-brow-warns" data-script-row-warnings>{warnings.map((w) => <div key={w}><Icon name="alert" size="xs" /><span>{w}</span></div>)}</div> : null}
-              {v.inRun && v.status === 'failed' && !runtime ? <div className="sn-brow-actions"><button type="button" className="linkbtn" data-script-row-retry={shot.id} onClick={() => void retryOne(v, plannedOne)}><Icon name="refresh" size="xs" />重试此镜</button></div> : null}
+              {v.inRun && inThisRun && v.status === 'failed' && !runtime ? <div className="sn-brow-actions"><button type="button" className="linkbtn" data-script-row-retry={shot.id} onClick={() => void retryOne(v, plannedOne)}><Icon name="refresh" size="xs" />重试此镜</button></div> : null}
             </>}
           </div>;
         })}
+        {runScope.size > 0 && foldedCount > 0 ? <div className="bp-scope-out" data-batch-scope-toggle>
+          <button type="button" className="linkbtn" data-batch-show-all={showAllRows ? '0' : '1'} aria-expanded={showAllRows} onClick={() => setShowAllRows((x) => !x)}><Icon name={showAllRows ? 'up' : 'down'} size="xs" />{showAllRows ? `只看本次生成（${runScope.size} 镜）` : `查看全部（${script.shots.length} 镜 · 另有 ${foldedCount} 镜未参与本次）`}</button>
+        </div> : null}
         {!rows.length ? <div className="sn-hint bp-hint warn"><Icon name="alert" size="xs" /><span>当前脚本里没有可生成的镜头（请先填写画面描述或提示词）</span></div> : null}
       </div>
       <div className="bp-foot sn-batch-foot">
@@ -357,3 +375,4 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
     {view ? <ImageViewer items={view.items} start={view.start} onClose={() => setView(null)} /> : null}
   </div>;
 }
+

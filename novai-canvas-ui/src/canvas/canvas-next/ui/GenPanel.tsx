@@ -64,6 +64,8 @@ import { createSegRetake, replaceSourceWithTake, segRetakeOf, segRetakeReady, Se
 import type { CanvasStore } from "../store";
 import { openModelMenu } from "./ModelMenu";
 import { NodePanel, NodePanelTop, NodePanelPortal, PresetAction, SendAction } from "./NodePanel";
+import { layoutPanelBelow, PANEL_NATURAL_WIDTH } from "./panelLayout";
+import "./panel-fixed.css";
 
 /**
  * 停止窗口（10 秒）是按时间走的：生成中每秒重算一次按钮状态。
@@ -119,168 +121,74 @@ export function SelectionUI() {
    * 这样拖动画布时工具条和生成面板一个字节的 React 都不用跑。
    */
   const applyRef = useRef<() => void>(() => undefined);
-  /** 脚本输入面板：记录上一次「节点 + 面板形态」，只在首次创建 / 主动展开 / 切换入口时做一次最小平移。 */
-  const scriptPanRef = useRef<{ id: string; key: string } | null>(null);
+  /**
+   * 统一浮动编辑器定位：始终在当前选中节点正下方、水平居中。
+   * 不避让结果节点、不侧放/停靠/上移；面板宽度默认 640、窄屏按可用舞台收窄；
+   * 高度受安全底边限制（中间内容区内部滚动）；只有可用高度低于最小可读高度时才最小平移视口。
+   * 平移只写 view.x / view.y，不改节点坐标、不改缩放；平移后重算为 0，幂等不漂移。
+   */
   applyRef.current = () => {
     const tbEl = tbRef.current, gpEl = gpRef.current, srEl = srRef.current;
     if (!node || (!tbEl && !gpEl)) return;
     const sr = ctl.rect(); const a = ctl.toScreen(node.x, node.y), b = ctl.toScreen(node.x + node.w, node.y + 24 + node.h);
-    const cx = (a.x + b.x) / 2 - sr.left; let tb: { left: number; top: number } | null = null, gp: { left: number; top: number; width?: number } | null = null;
-    // 左侧竖排工具栏（#lb）所在的高度范围内，浮层不压到它上面：左边界让到工具栏右侧
-    const lb = (tbEl || gpEl)?.closest(".cn-root")?.querySelector("#lb")?.getBoundingClientRect();
-    const minLeft = (top: number, h: number) => (lb && lb.width && top < lb.bottom - sr.top && top + h > lb.top - sr.top ? Math.max(8, lb.right - sr.left + 8) : 8);
-    if (tbEl) { const tw = Number(tbEl.dataset.fmBaseW) || tbEl.offsetWidth, th = tbEl.offsetHeight; const ty = a.y - sr.top - 60; const top = Math.max(8, ty); tb = ty > sr.height - 60 || b.y < sr.top ? { left: -9999, top: -9999 } : { left: clamp(cx - tw / 2, minLeft(top, th), sr.width - tw - 8), top }; }
-    const srH = srEl ? srEl.offsetHeight + 10 : 0; let strip: { left: number; top: number; width: number } | null = null;
-    const gpHasContent = !!gpEl && (!!gpEl.firstElementChild || !isScriptNode(node));
+    const root = (tbEl || gpEl)?.closest(".cn-root") as HTMLElement | null;
+    const rectIn = (sel: string) => { const el = root?.querySelector(sel) as HTMLElement | null; if (!el) return null; const cs = getComputedStyle(el); if (cs.display === "none" || cs.visibility === "hidden") return null; const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 ? r : null; };
+    // 安全区：顶部工具栏、底部缩放/提示/助手按钮/时间线停靠、左侧竖排工具栏；助手侧栏已由 ctl.rect 扣除
+    let topSafe = 8;
+    for (const sel of ["#tl", "#tr"]) { const r = rectIn(sel); if (r) topSafe = Math.max(topSafe, r.bottom - sr.top + 10); }
+    let bottomEdge = sr.height - (root?.classList.contains("in-win") ? 76 : 16);
+    for (const sel of ["#zb", "#hint", "#orb", "[data-timeline-dock]"]) { const r = rectIn(sel); if (!r) continue; if (r.top > sr.top + sr.height * 0.5) bottomEdge = Math.min(bottomEdge, r.top - sr.top - 12); }
+    bottomEdge = Math.max(topSafe + 120, bottomEdge);
+    let leftSafe = 8;
+    const lb = root?.querySelector("#lb")?.getBoundingClientRect();
+    if (lb && lb.width > 1 && lb.height > 1 && lb.left >= sr.left - 1 && lb.left - sr.left < 80) leftSafe = Math.max(8, lb.right - sr.left + 8);
+    const nodeRect = { left: a.x - sr.left, top: a.y - sr.top, right: b.x - sr.left, bottom: b.y - sr.top };
+    const cx = (nodeRect.left + nodeRect.right) / 2;
+    const srH = srEl ? srEl.offsetHeight : 0;
+    // 节点工具条跟随节点（不是浮动编辑器，不参与下方布局）
+    let tbBox: { left: number; top: number } | null = null;
+    if (tbEl) {
+      const tw = Number(tbEl.dataset.fmBaseW) || tbEl.offsetWidth, th = tbEl.offsetHeight;
+      const ty = nodeRect.top - 60;
+      tbBox = ty > sr.height - 60 || nodeRect.bottom < 0
+        ? { left: -9999, top: -9999 }
+        : { left: clamp(cx - tw / 2, leftSafe, Math.max(leftSafe, sr.width - tw - 8)), top: Math.max(8, ty) };
+    }
+    let gpBox: { left: number; top: number; width?: number } | null = null;
+    let stripBox: { left: number; top: number; width?: number } | null = null;
+    const gpHasContent = !!gpEl && !!gpEl.firstElementChild;
     if (gpEl) {
-      if (!gpHasContent) { gpEl.style.maxHeight = ""; delete gpEl.dataset.docked; delete gpEl.dataset.panelMode; }
-      if (isScriptNode(node) && gpHasContent) {
-        // ---------- 脚本输入面板：按真实可用舞台定位，优先到节点下方，不盖住节点与三入口 ----------
-        const root = gpEl.closest(".cn-root");
-        const rectIn = (sel: string) => { const el = root?.querySelector(sel) as HTMLElement | null; if (!el) return null; const cs = getComputedStyle(el); if (cs.display === "none" || cs.visibility === "hidden") return null; const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 ? r : null; };
-        let topSafe = 8;
-        for (const sel of ["#tl", "#tr"]) { const r = rectIn(sel); if (r) topSafe = Math.max(topSafe, r.bottom - sr.top + 10); }
-        let bottomEdge = sr.height - (root?.classList.contains("in-win") ? 76 : 16);
-        for (const sel of ["#zb", "#hint", "#orb", "[data-timeline-dock]"]) { const r = rectIn(sel); if (!r) continue; if (r.top > sr.top + sr.height * 0.5) bottomEdge = Math.min(bottomEdge, r.top - sr.top - 12); }
-        bottomEdge = Math.max(topSafe + 120, bottomEdge);
-        // 先按建议宽度量真实高度，再决定放置形态
-        const naturalW = Math.min(640, Math.max(280, sr.width - 16));
-        const wantW = naturalW + "px";
-        if (gpEl.style.width !== wantW) gpEl.style.width = wantW;
-        gpEl.style.maxHeight = ""; delete gpEl.dataset.docked;
-        const gh = gpEl.offsetHeight || 168;
-        let width = naturalW;
-        const nodeTop0 = a.y - sr.top; const cardBottom0 = b.y - sr.top;
-        const panelEntry = gpEl.querySelector(".gp-in")?.getAttribute("data-entry") || "";
-        const panelExpanded = !!gpEl.querySelector(".sn-panel.expanded");
-        const panelKey = panelEntry + ":" + (panelExpanded ? "1" : "0") + ":" + Math.round(gh);
-        const allowPan = !scriptPanRef.current || scriptPanRef.current.id !== node.id || scriptPanRef.current.key !== panelKey;
-        if (allowPan) scriptPanRef.current = { id: node.id, key: panelKey };
-        const comboH = (cardBottom0 - nodeTop0) + 14 + gh;
-        const availH = bottomEdge - topSafe;
-        let shiftX = 0, shiftY = 0;
-        const nodeW = b.x - a.x; const nodeH = cardBottom0 - nodeTop0;
-        const minX = 8, maxX = sr.width - 8;
-        if (allowPan) {
-          // 首次创建 / 主动展开：只做最小幅度视口平移，让节点与面板（或至少节点）完整可见；不改节点坐标、不缩放
-          if (comboH <= availH && naturalW <= sr.width - 16) {
-            const comboLeft = cx - naturalW / 2, comboRight = cx + naturalW / 2;
-            if (comboLeft < minX) shiftX = minX - comboLeft;
-            else if (comboRight > maxX) shiftX = maxX - comboRight;
-            if (nodeTop0 < topSafe) shiftY = topSafe - nodeTop0;
-            else if (nodeTop0 + comboH > bottomEdge) shiftY = bottomEdge - (nodeTop0 + comboH);
-          } else {
-            if (nodeH <= availH) {
-              if (nodeTop0 < topSafe) shiftY = topSafe - nodeTop0;
-              else if (nodeTop0 + nodeH > bottomEdge) shiftY = bottomEdge - (nodeTop0 + nodeH);
-            }
-            if (nodeW <= sr.width - 16) {
-              const nl = a.x - sr.left, nr = b.x - sr.left;
-              if (nl < minX) shiftX = minX - nl;
-              else if (nr > maxX) shiftX = maxX - nr;
-            }
-          }
-          if (shiftX || shiftY) {
-            const v = store.state.view;
-            store.setView({ ...v, x: v.x + shiftX, y: v.y + shiftY });
-          }
+      if (!gpHasContent) {
+        gpEl.style.maxHeight = ""; gpEl.style.width = "";
+        delete gpEl.dataset.panelMode; delete gpEl.dataset.panelGap;
+        gpEl.classList.remove("gp-fixed");
+      } else {
+        gpEl.classList.add("gp-fixed");
+        const naturalW = Math.min(PANEL_NATURAL_WIDTH, Math.max(200, sr.width - leftSafe - 8));
+        // 展开的批量面板还需要给内部列表留出可滚动的高度；空间不足时同样走最小视口平移
+        const batchExpanded = !!gpEl.querySelector(".bp:not(.collapsed)");
+        const out = layoutPanelBelow({
+          stage: { width: sr.width, height: sr.height },
+          node: nodeRect,
+          safe: { top: topSafe, bottom: bottomEdge, left: leftSafe, right: 8 },
+          naturalWidth: naturalW,
+          minReadable: batchExpanded ? 340 : undefined,
+          gap: 14,
+          stripH: srH,
+        });
+        gpEl.style.width = out.width + "px";
+        gpEl.style.maxHeight = out.maxHeight + "px";
+        gpEl.dataset.panelMode = out.mode;
+        gpEl.dataset.panelGap = String(out.gap);
+        gpBox = { left: out.left, top: out.top, width: out.width };
+        if (srEl) stripBox = { left: out.left, top: out.top - out.gap - srH, width: out.width };
+        if (out.shiftX || out.shiftY) {
+          const v = store.state.view;
+          store.setView({ ...v, x: v.x + out.shiftX, y: v.y + out.shiftY });
         }
-        const nodeTop = nodeTop0 + shiftY, cardBottom = cardBottom0 + shiftY;
-        const cxAdj = cx + shiftX; const nodeLeft = a.x - sr.left + shiftX; const nodeRight = b.x - sr.left + shiftX;
-        const belowTop = cardBottom + 14; const aboveBottom = nodeTop - 14;
-        let mode: "below" | "above" | "side-right" | "side-left" | "dock" = "below";
-        let top = belowTop; let left = 0;
-        if (belowTop + gh <= bottomEdge && cardBottom + 14 >= topSafe) { mode = "below"; top = belowTop; }
-        else if (aboveBottom - gh >= topSafe) { mode = "above"; top = aboveBottom - gh; }
-        else {
-          // 用户把节点拖到边角：优先避让到有空间的一侧；两侧都放不下就用可关闭的停靠面板
-          const sideTop = clamp(nodeTop, topSafe, Math.max(topSafe, bottomEdge - gh));
-          const leftBound = minLeft(sideTop, gh);
-          const rightSpace = sr.width - 8 - (nodeRight + 14);
-          const leftSpace = nodeLeft - 14 - leftBound;
-          const minSideW = 360;
-          if (rightSpace >= minSideW) { mode = "side-right"; width = Math.min(naturalW, rightSpace); left = nodeRight + 14; top = sideTop; }
-          else if (leftSpace >= minSideW) { mode = "side-left"; width = Math.min(naturalW, leftSpace); left = nodeLeft - 14 - width; top = sideTop; }
-          else { mode = "dock"; width = Math.min(naturalW, Math.max(280, sr.width - 24)); left = sr.width - width - 12; top = topSafe; }
-        }
-        if (mode === "below" || mode === "above") {
-          left = clamp(cxAdj - width / 2, minLeft(top, gh), Math.max(minLeft(top, gh), sr.width - width - 8));
-          if (left + width > sr.width - 8) width = Math.max(240, sr.width - left - 8);
-        }
-        if (mode === "dock") {
-          gpEl.style.maxHeight = Math.max(140, bottomEdge - topSafe) + "px";
-          gpEl.dataset.docked = "1";
-        }
-        gpEl.dataset.panelMode = mode;
-        gp = { left, top, width };
-      } else if (gpHasContent) {
-        const gh = gpEl.offsetHeight;
-        gpEl.style.maxHeight = ""; delete gpEl.dataset.docked;
-        // 可用舞台：让开顶部标题条 / 底部缩放条 / 助手侧栏（ctl.rect 已按 #stage 右缘算过宽度）
-        const root = gpEl.closest(".cn-root");
-        const rectIn = (sel: string) => { const el = root?.querySelector(sel) as HTMLElement | null; if (!el) return null; const cs = getComputedStyle(el); if (cs.display === "none" || cs.visibility === "hidden") return null; const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 ? r : null; };
-        let topSafe = 8;
-        for (const sel of ["#tl", "#tr"]) { const r = rectIn(sel); if (r) topSafe = Math.max(topSafe, r.bottom - sr.top + 10); }
-        let bottomEdge = sr.height - (root?.classList.contains("in-win") ? 76 : 16);
-        for (const sel of ["#zb", "#hint", "#orb", "[data-timeline-dock]"]) { const r = rectIn(sel); if (!r) continue; if (r.top > sr.top + sr.height * 0.5) bottomEdge = Math.min(bottomEdge, r.top - sr.top - 12); }
-        bottomEdge = Math.max(topSafe + 120, bottomEdge);
-        const natural = Math.min(640, Math.max(280, sr.width - 16));
-        let width = natural;
-        const nodeLeft = a.x - sr.left, nodeRight = b.x - sr.left;
-        const nodeTop = a.y - sr.top, nodeBottom = b.y - sr.top + srH;
-        // 当前批次的结果节点：面板避开它们所在区域，生成完成后不遮挡结果；不改节点坐标、不移动画布
-        const resultRects = doc.nodes.filter((n) => n.id !== node.id && (n.data as { batchOf?: unknown } | undefined)?.batchOf === node.id).map((n) => {
-          const p0 = ctl.toScreen(n.x, n.y), p1 = ctl.toScreen(n.x + n.w, n.y + n.h);
-          return { left: p0.x - sr.left, top: p0.y - sr.top, right: p1.x - sr.left, bottom: p1.y - sr.top };
-        }).filter((r) => r.right > 0 && r.left < sr.width && r.bottom > 0 && r.top < sr.height);
-        const pad = 10;
-        const overlaps = (x: number, y: number, w: number, h: number) => resultRects.some((r) => x < r.right + pad && x + w > r.left - pad && y < r.bottom + pad && y + h > r.top - pad);
-        const fitsH = (y: number) => y >= topSafe && y + gh <= bottomEdge;
-        const place = (w: number): Array<{ mode: string; left: number; top: number; width: number }> => {
-          const belowTop = nodeBottom + 14; const aboveTop = nodeTop - 14 - gh;
-          const out: Array<{ mode: string; left: number; top: number; width: number }> = [];
-          const leftBound = (t: number) => minLeft(t, gh);
-          const centered = (t: number, ww: number) => clamp(cx - ww / 2, leftBound(t), Math.max(leftBound(t), sr.width - ww - 8));
-          out.push({ mode: "below", left: centered(belowTop, w), top: belowTop, width: w });
-          if (resultRects.length && belowTop + gh <= bottomEdge) {
-            // 结果在右侧时，把面板贴到结果左边，保持普通编辑器宽度优先
-            const resLeft = Math.min(...resultRects.map((r) => r.left));
-            const avail = resLeft - pad - leftBound(belowTop);
-            const ww = Math.min(w, Math.max(0, avail));
-            if (ww >= 300) out.push({ mode: "below", left: Math.max(leftBound(belowTop), resLeft - pad - ww), top: belowTop, width: ww });
-          }
-          out.push({ mode: "above", left: centered(aboveTop, w), top: aboveTop, width: w });
-          const leftBoundT = leftBound(nodeTop);
-          const leftSpace = nodeLeft - 14 - leftBoundT;
-          if (leftSpace >= 300) { const ww = Math.min(w, leftSpace); out.push({ mode: "side-left", left: nodeLeft - 14 - ww, top: clamp(nodeTop, topSafe, Math.max(topSafe, bottomEdge - gh)), width: ww }); }
-          if (!resultRects.length) {
-            const rightSpace = sr.width - 8 - (nodeRight + 14);
-            if (rightSpace >= 300) { const ww = Math.min(w, rightSpace); out.push({ mode: "side-right", left: nodeRight + 14, top: clamp(nodeTop, topSafe, Math.max(topSafe, bottomEdge - gh)), width: ww }); }
-          }
-          return out;
-        };
-        const candidates = place(natural);
-        const picked = candidates.find((c) => fitsH(c.top) && c.left >= 8 && c.left + c.width <= sr.width - 8 && !overlaps(c.left, c.top, c.width, gh));
-        let mode = "below";
-        let top = nodeBottom + 14;
-        let left = clamp(cx - width / 2, minLeft(top, gh), Math.max(minLeft(top, gh), sr.width - width - 8));
-        if (picked) { mode = picked.mode; left = picked.left; top = picked.top; width = picked.width; }
-        else {
-          // 放不下（或无论放哪都会压住结果）：贴左停靠 + 限高，面板内部滚动，用户可折叠为进度条
-          mode = "dock";
-          width = Math.min(natural, Math.max(300, Math.min(sr.width - 24, 440)));
-          top = topSafe;
-          left = Math.max(minLeft(topSafe, bottomEdge - topSafe), 8);
-          if (left + width > sr.width - 8) width = Math.max(260, sr.width - 8 - left);
-          gpEl.style.maxHeight = Math.max(160, bottomEdge - topSafe) + "px";
-          gpEl.dataset.docked = "1";
-        }
-        gpEl.dataset.panelMode = mode;
-        gp = { left, top, ...(width < natural ? { width } : {}) };
-        if (srEl) strip = { left, top: top - srH, width };
       }
     }
-    setBox(tbEl, tb); setBox(gpEl, gp); setBox(srEl, strip);
+    setBox(tbEl, tbBox); setBox(gpEl, gpBox); setBox(srEl, stripBox);
   };
   useLayoutEffect(() => { applyRef.current(); });
   useLayoutEffect(() => {
@@ -785,6 +693,13 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const [draft, setDraft] = useState(g.prompt); const lastId = useRef(node.id);
   /** 节点编辑器展开：同一份 UI 经 portal 进 .cn-root 的 PromptExpandShell，原 #gp 不再渲染表单 */
   const [expanded, setExpanded] = useState(false);
+  /** 批量任务结算后，空白的整批提示词区默认收起为一行入口（草稿不丢，点击可展开） */
+  const [promptOpen, setPromptOpen] = useState(false);
+  useEffect(() => { setPromptOpen(false); }, [node.id]);
+  const batchJournal = batchOf(node).journal;
+  const batchSettled = !run && !!tables.length && !!batchJournal && (batchJournal.rows.length === 0 || batchJournal.rows.every((r) => r.status === "completed" || r.status === "failed"));
+  const promptCollapsed = batchSettled && !draft.trim() && !promptOpen;
+  const collapsedPromptRow = <div className="gp-prompt-collapsed" data-prompt-collapsed><button type="button" className="linkbtn" data-prompt-expand onClick={() => setPromptOpen(true)}><Icon name="pencil" size="xs" />添加提示词</button><span>本次任务已按镜头 / 行内提示词生成，此处可追加整批补充说明</span></div>;
   const expandBtnRef = useRef<HTMLButtonElement>(null);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const copiedTimer = useRef(0);
@@ -1086,7 +1001,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         )}
       </div>
       <div className="gp-mid">
-        <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={() => send()} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
+        {promptCollapsed ? collapsedPromptRow : <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={() => send()} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />}
         {promptOnly ? <div className="gp-note" data-prompt-only role="note"><Icon name="brain" size="s" /><span>该模型只返回提示词，不产视频：需再把结果喂给 MiniMax-H3 生成视频。</span></div> : null}
         {mjVideo ? <div className="gp-note" data-mj-video-note role="note"><Icon name="image" size="s" /><span>{[
           "Midjourney 图生视频：首帧图必填（不支持文生视频），只收 1 张",
@@ -1247,7 +1162,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         peekView={peekView}
       />}
       mid={<>
-        <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={() => send()} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
+        {promptCollapsed ? collapsedPromptRow : <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={() => send()} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />}
       {tables.length ? (tables.some((x) => isScriptNode(x.node)) ? <ScriptBatchPanel node={node} onRun={(extra) => send(extra)} /> : <BatchPanel node={node} onRun={(extra) => send(extra)} />) : null}
       {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
       {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
@@ -1524,6 +1439,9 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
   const [collapsed, setCollapsed] = useState(false);
   const [view, setView] = useState<{ items: ViewItem[]; start: number } | null>(null);
   const [openDetails, setOpenDetails] = useState(false);
+  /** 未参与本次生成的行默认折叠；查看全部时做中性展示，不显示无关警告与重跑入口 */
+  const [showAllRows, setShowAllRows] = useState(false);
+  useEffect(() => { setShowAllRows(false); }, [node.id]);
   const listRef = useRef<HTMLDivElement>(null);
   const keyOfRow = (r: { rowId?: string; row: number }) => r.rowId || ("row:" + r.row);
   const journalByRow = new Map((journal?.rows || []).map((r) => [r.row, r]));
@@ -1548,6 +1466,12 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
   });
   const viewByKey = new Map(panel.rows.map((r) => [r.key, r]));
   const rowNoByKey = new Map(rows.map((r) => [keyOfRow(r), r.row]));
+  // 本次运行范围：有 journal 以真实跑过的行为准，否则用当前选择范围
+  const keyByNo = new Map(rows.map((r) => [r.row, keyOfRow(r)]));
+  const journalKeys = new Set((journal?.rows || []).map((jr) => keyByNo.get(jr.row)).filter((k): k is string => !!k));
+  const runScope = journalKeys.size ? journalKeys : new Set(rows.filter((r) => todo.has(r.row)).map(keyOfRow));
+  const foldedCount = Math.max(0, rows.length - runScope.size);
+  const showAllRowsNow = showAllRows || runScope.size === 0;
   const stop = stopGate(runtime);
   const actions = batchActionsOf(panel, { running: !!runtime, canStop: stop.allowed });
   const donePhase = panel.phase === "done" || panel.phase === "stale" || panel.phase === "partial";
@@ -1611,6 +1535,8 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
         <div className="blist">
           {rows.map((r) => {
             const v = viewByKey.get(keyOfRow(r))!;
+            const inThisRun = runScope.has(keyOfRow(r));
+            if (!showAllRowsNow && !inThisRun) return null;
             const j = journalByRow.get(r.row);
             const sel = s.manual ? s.selected.includes(r.row) : first.includes(r.row);
             const rr = source?.rows.get(r.row);
@@ -1618,7 +1544,7 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
             const pl = planRow(kind, g.params, m, r, reservedRefs);
             const pp = pl.params as { mode?: string; dur?: number; ratio?: string };
             const tags = [r.label, kind === "video" && pp.mode !== (g.params as { mode?: string }).mode ? pp.mode : null, r.dur != null && kind === "video" ? pp.dur + "s" : null, r.ratio ? pp.ratio : null].filter(Boolean);
-            const statusLabel = v.status === "running" ? "生成中" : v.status === "completed" ? "已完成" : v.status === "failed" ? "失败" : v.status === "stale" ? "输入已变更" : (runtime && j ? "排队" : (journal ? "待生成" : ""));
+            const statusLabel = !inThisRun ? "未参与本次" : v.status === "running" ? "生成中" : v.status === "completed" ? "已完成" : v.status === "failed" ? "失败" : v.status === "stale" ? "输入已变更" : (runtime && j ? "排队" : (journal ? "待生成" : ""));
             const toggleSel = () => { if (!s.manual || runtime) return; const selected = s.selected.includes(r.row) ? s.selected.filter((x) => x !== r.row) : [...s.selected, r.row].sort((a, b) => a - b); setS({ selected, selectedRowIds: undefined, selectedTableId: undefined }); };
             const plannedOne = plan && plan.candidatesKnown ? (plan.rows.find((x) => x.originalRow === r.row)?.candidates ?? 1) : null;
             return <div key={r.row} data-original-row={r.row} data-run-row={todo.has(r.row) ? "1" : "0"} data-row-status={v.status} role="button" tabIndex={0}
@@ -1628,14 +1554,14 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSel(); } }}>
               <span className="n tnum">{r.row}</span>
               <span className="md">{r.media.slice(0, 3).map((md) => <RowThumb key={md.nodeId} src={md.src} kind={md.kind} />)}</span>
-              <p>{tags.length ? <b className="btag">{tags.join(" · ")}</b> : null}{tags.length && r.text ? " · " : null}{r.text || (r.media.length ? "仅媒体输入" : "")}{pl.warnings.length ? <i className="bwarn" title={pl.warnings.join("\n")}> · {pl.warnings[0]}</i> : j?.warn ? <i className="bwarn" title={j.warn}> · {j.warn}</i> : null}</p>
+              <p>{tags.length ? <b className="btag">{tags.join(" · ")}</b> : null}{tags.length && r.text ? " · " : null}{r.text || (r.media.length ? "仅媒体输入" : "")}{inThisRun && pl.warnings.length ? <i className="bwarn" title={pl.warnings.join("\n")}> · {pl.warnings[0]}</i> : inThisRun && j?.warn ? <i className="bwarn" title={j.warn}> · {j.warn}</i> : null}</p>
               <span className={"st" + (v.status === "completed" ? " ok" : v.status === "failed" ? " bad" : v.status === "running" ? " run" : "")}>{statusLabel}</span>
               {urls.length ? <div className="brow-results">{urls.slice(0, 6).map((u, k) => kind === "video"
                 ? <video key={u + k} className="bp-thumb video" src={u} controls preload="metadata" playsInline onClick={(e) => e.stopPropagation()} />
                 : <button key={u + k} type="button" className="bp-thumb" data-row-result={k + 1} aria-label={`放大 第 ${r.row} 行 候选 ${k + 1}`} onClick={(e) => { e.stopPropagation(); openViewer(r.row, urls, k, false); }}><img src={previewThumbUrl(u, 384)} alt={`第 ${r.row} 行 候选 ${k + 1}`} loading="lazy" /></button>)}</div> : null}
-              {v.status === "failed" && v.journalError ? <div className="brow-err">{v.journalError}</div> : null}
+              {inThisRun && v.status === "failed" && v.journalError ? <div className="brow-err">{v.journalError}</div> : null}
               {(donePhase || (v.inRun && !runtime)) ? <div className="brow-actions">
-                {v.inRun && !runtime && (v.status === "failed" || v.status === "completed" || v.status === "stale") ? <button type="button" className="linkbtn" data-row-retry={r.row} onClick={(e) => { e.stopPropagation(); void retryOne(v, plannedOne); }}><Icon name={v.status === "failed" ? "refresh" : "redo"} size="xs" />{v.status === "failed" ? "重试此行" : "重跑此行"}</button> : null}
+                {v.inRun && inThisRun && !runtime && (v.status === "failed" || v.status === "completed" || v.status === "stale") && (v.status === "failed" || panel.runTotal > 1) ? <button type="button" className="linkbtn" data-row-retry={r.row} onClick={(e) => { e.stopPropagation(); void retryOne(v, plannedOne); }}><Icon name={v.status === "failed" ? "refresh" : "redo"} size="xs" />{v.status === "failed" ? "重试此行" : "重跑此行"}</button> : null}
                 {v.resultNodeId && store.node(v.resultNodeId) ? <button type="button" className="linkbtn" data-row-locate={r.row} onClick={(e) => { e.stopPropagation(); ctl.focusNode(v.resultNodeId!); }}><Icon name="search" size="xs" />定位节点</button> : null}
                 <span className="sp" />
                 {donePhase ? <button type="button" className="linkbtn" data-row-details aria-expanded={openDetails} onClick={(e) => { e.stopPropagation(); setOpenDetails((x) => !x); }}><Icon name={openDetails ? "up" : "down"} size="xs" />{openDetails ? "收起" : "提示词与参数"}</button> : null}
@@ -1643,6 +1569,9 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
               {donePhase && openDetails ? <div className="brow-details">{r.text || "（无提示词）"}{pl.warnings.length ? "\n" + pl.warnings.join("\n") : ""}</div> : null}
             </div>;
           })}
+          {runScope.size > 0 && foldedCount > 0 ? <div className="bp-scope-out" data-batch-scope-toggle>
+            <button type="button" className="linkbtn" data-batch-show-all={showAllRows ? "0" : "1"} aria-expanded={showAllRows} onClick={(e) => { e.stopPropagation(); setShowAllRows((x) => !x); }}><Icon name={showAllRows ? "up" : "down"} size="xs" />{showAllRows ? `只看本次生成（${runScope.size} 行）` : `查看全部（${rows.length} 行 · 另有 ${foldedCount} 行未参与本次）`}</button>
+          </div> : null}
           {!rows.length ? <div className="row" style={{ color: "var(--fg3)", fontSize: 12 }}><span>上游表格还没有行</span></div> : null}
         </div>
       </div>

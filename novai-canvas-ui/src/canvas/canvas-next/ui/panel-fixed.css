@@ -1,0 +1,45 @@
+/* 浮动编辑器公共固定布局：顶部与底部固定，中间内容区唯一内部滚动；面板始终在节点正下方居中。
+   用 #gp.gp-fixed 提高优先级，覆盖 prompt-preview.css 的 #gp>.gp-mid{display:contents} 与 canvas-next.css 的 overflow-y:auto。 */
+.cn-root #gp.gp-fixed { overflow: hidden; }
+.cn-root #gp.gp-fixed > .gp-in,
+.cn-root #gp.gp-fixed > .vp-top,
+.cn-root #gp.gp-fixed > .gp-foot,
+.cn-root #gp.gp-fixed > .vp-foot { flex: 0 0 auto; }
+.cn-root #gp.gp-fixed > .gp-mid {
+  display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin;
+}
+/* 批量面板自己管理滚动（顶部摘要固定、仅列表滚动、底部操作固定），外层不再出现第二根滚动条 */
+.cn-root #gp.gp-fixed:has(.bp) > .gp-mid { overflow: hidden; }
+.cn-root #gp.gp-fixed > .gp-mid > .bp { flex: 1 1 auto; min-height: 0; }
+/* 批量面板里的空提示词区收起后的一行入口 */
+.cn-root .gp-prompt-collapsed {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 2px 14px 6px; font: 400 12px/18px var(--font); color: var(--fg3); flex: none;
+}
+.cn-root .gp-prompt-collapsed .linkbtn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border-radius: 8px; font: 500 12px/1 var(--font); color: var(--fg2); background: var(--sunken); }
+.cn-root .gp-prompt-collapsed .linkbtn:hover { background: var(--hover); color: var(--hi); }
+/* 候选图操作浮在图面上，不再在图片下方预留一行空白 */
+.cn-root .bp .sn-candidate:not(.mini) { position: relative; }
+.cn-root .bp .sn-candidate:not(.mini) .sn-candidate-foot {
+  position: absolute; left: 6px; right: 6px; bottom: 6px; z-index: 2;
+  min-height: 0; padding: 3px 5px; border-radius: 8px;
+  background: color-mix(in srgb, var(--sp-panel, var(--panel)) 86%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(160%); backdrop-filter: blur(14px) saturate(160%);
+}
+/* 未参与本次生成的镜头 / 行：仅查看全部时出现，用中性态标出，不显示红色警告 */
+.cn-root .bp .bp-scope-toggle { align-self: flex-start; }
+.cn-root .bp .bp-scope-out { justify-content: flex-start; padding: 2px 2px 0; }
+.cn-root .bp .bp-scope-out .linkbtn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border-radius: 8px; font: 500 12px/1 var(--font); color: var(--fg2); background: var(--sunken); }
+.cn-root .bp .bp-scope-out .linkbtn:hover { background: var(--hover); color: var(--hi); }
+/* 视频结果：真实视频 + 封面 poster；仅封面时给出明确的不可播放状态 */
+.cn-root .bp .sn-video-unavailable {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-radius: 10px;
+  background: var(--sp-fill-1, var(--sunken)); font: 400 12px/18px var(--font); color: var(--fg2);
+}
+.cn-root .bp .sn-video-unavailable img { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; flex: none; }
+.cn-root .bp .sn-video-unavailable .linkbtn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border-radius: 8px; color: var(--fg); background: var(--sp-fill-2, var(--sunken)); font-weight: 500; }
+.cn-root .bp .sn-video-note { font: 400 11px/16px var(--font); color: var(--fg3); }
+
+/* 脚本输入面板固定在节点下方后仍保留关闭按钮（此前只在旧停靠模式显示） */
+.cn-root #gp.sn-gp.gp-fixed .sn-dock-close { display: grid; }
