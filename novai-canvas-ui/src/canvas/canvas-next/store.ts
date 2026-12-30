@@ -562,8 +562,9 @@ export class CanvasStore {
             if (!from || from.kind !== "image") continue;
             const url = srcOf(from); if (!url) continue;
             const mode: "script" | "character" = s.entry === "character" ? "character" : "script";
-            s = addScriptImageLink(s, { mode, kind: "edge", url, edgeId: e.id, nodeId: from.id });
-            changed = true;
+            // 副本重映射后的新边已经在 imageLinks 里：沿用原归属模式，不按此刻入口重复绑定
+            const next = addScriptImageLink(s, { mode, kind: "edge", url, edgeId: e.id, nodeId: from.id });
+            if (next !== s) { s = next; changed = true; }
           }
           return changed ? withScriptGenerator(n, s) : n;
         });

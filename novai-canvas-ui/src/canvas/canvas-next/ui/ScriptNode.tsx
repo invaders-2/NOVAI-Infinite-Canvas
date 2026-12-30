@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
 import { genOf, inputsOf, srcOf } from '../model';
 import { creditsQuote, quoteModelOf } from '../cloudQuote';
-import { addScriptImageLink, addShotAt, buildReplacePreview, ensureScriptImageLinks, isScriptNode, removeScriptImageRef, scriptDurationSummary, scriptImageRefEdgeIds, scriptOf, scriptPromptStatusCounts, shotPromptStatus, withScriptGenerator, scriptVisibleDraft, SCRIPT_REF_LIMIT, type ScriptEntry, type ScriptGeneratorData } from '../scriptGenerator';
+import { addScriptImageLink, addShotAt, buildReplacePreview, cleanupScriptImageLinks, ensureScriptImageLinks, isScriptNode, removeScriptImageRef, scriptDurationSummary, scriptImageRefEdgeIds, scriptOf, scriptPromptStatusCounts, shotPromptStatus, withScriptGenerator, scriptVisibleDraft, SCRIPT_REF_LIMIT, type ScriptEntry, type ScriptGeneratorData } from '../scriptGenerator';
 import { cancelScriptReplace, confirmScriptReplace, requestScriptSplit, requestScriptDraftOptimize, scriptModelConfig } from '../scriptAi';
 import { connectScriptTarget, downstreamScriptGens, exportScriptCsv, scriptTextUpstream } from './scriptActions';
 import { openScriptImageSource, previewScriptImage, scriptImageUrl, ScriptThumb } from './scriptMedia';
@@ -161,7 +161,6 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
   const models = store.modelsOf('text');
   const modelId = script.model || models[0]?.id || '';
   const modelSpec = models.find((m) => m.id === modelId);
-  const quote = useTextQuote(modelId);
   const entry: ScriptEntry = script.entry === 'character' || script.entry === 'manual' ? script.entry : 'script';
   const mode: 'script' | 'character' = entry === 'character' ? 'character' : 'script';
   const [expanded, setExpanded] = useState(false);
@@ -198,21 +197,24 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
     if (!visible) return;
     const live = store.node(node.id); if (!live || !isScriptNode(live)) return;
     const s0 = scriptOf(live);
-    const linked = new Set(s0.imageLinks.filter((l) => l.kind === 'edge' && l.edgeId).map((l) => l.edgeId));
+    let next = ensureScriptImageLinks(s0);
+    let changed = next !== s0;
+    const linked = new Set(next.imageLinks.filter((l) => l.kind === 'edge' && l.edgeId).map((l) => l.edgeId));
     const pending = inputs.filter((x) => !linked.has(x.edgeId));
-    if (!pending.length) return;
-    const base = ensureScriptImageLinks(s0);
-    let next = base; let changed = base !== s0;
     for (const x of pending) {
-      const inRefs = base.refs.includes(x.url);
-      const inChar = !!base.character.image && base.character.image === x.url;
+      const inRefs = next.refs.includes(x.url);
+      const inChar = !!next.character.image && next.character.image === x.url;
       if (inRefs !== inChar) {
-        next = addScriptImageLink(next, { mode: inRefs ? 'script' : 'character', kind: 'edge', url: x.url, edgeId: x.edgeId, nodeId: x.nodeId });
-        changed = true;
+        const added = addScriptImageLink(next, { mode: inRefs ? 'script' : 'character', kind: 'edge', url: x.url, edgeId: x.edgeId, nodeId: x.nodeId });
+        if (added !== next) { next = added; changed = true; }
       }
     }
+    // 旧副本 / 旧画布里的失效边绑定：先按已明确来源补新边，再清掉失效 ID（唯一来源保留为独立素材）
+    const validEdgeIds = new Set(doc.edges.filter((e) => e.to === node.id).map((e) => e.id));
+    const cleaned = cleanupScriptImageLinks(next, validEdgeIds, new Set(doc.nodes.map((n) => n.id)));
+    if (cleaned !== next) { next = cleaned; changed = true; }
     if (changed) store.updateNode(node.id, (n) => withScriptGenerator(n, next), { history: false });
-  }, [visible, inputs, node.id, store, script.imageLinks, script.refs, script.character.image]);
+  }, [visible, inputs, node.id, store, doc, script.imageLinks, script.refs, script.character.image]);
   const linkedEdgeIds = useMemo(() => new Set(script.imageLinks.filter((l) => l.kind === 'edge' && l.edgeId).map((l) => l.edgeId as string)), [script.imageLinks]);
   const unassigned = useMemo(() => inputs.filter((x) => {
     if (linkedEdgeIds.has(x.edgeId)) return false;
@@ -390,8 +392,6 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
     <button key="seg-model" className="gp-seg model" data-p="model" data-script-model="" onClick={(e) => openModelMenu({ ctl, kind: 'text', anchor: e.currentTarget, getCurrentId: () => { const live = store.node(node.id); return live && isScriptNode(live) ? (scriptOf(live).model || models[0]?.id || '') : ''; }, onPick: (spec) => { setScript(store, node.id, (s) => ({ ...s, model: spec.id, updatedAt: Date.now() })); }, itemNote: (x) => x.vision === false ? ' · 不读图' : ' · 可看图' })}>{modelSpec?.name || (models.length ? '选择模型' : '未配置模型')}</button>,
     <span key="bar" className="gp-bar" />,
     <span key="mode" className="gp-seg" data-seg="script-mode">分镜</span>,
-    quote != null ? <i key="dot" className="gp-dot">·</i> : null,
-    quote != null ? <span key="quote" className="gp-seg tnum" data-script-quote>预计 {quote} 积分</span> : <span key="quote" className="gp-seg muted" data-script-quote>暂无报价</span>,
   ];
   const sendTitle = pending ? '还有待确认的替换稿：请先确认替换或取消' : busy ? '正在生成分镜…' : optimizing ? '正在优化当前草稿…' : `生成分镜（${keyHint('promptSend')}）`;
   const optimizeTitle = optimizing ? '正在优化当前草稿…' : '优化当前草稿';

@@ -6,7 +6,7 @@ import { sourceBoxForNode, sourceSizeForTier } from "./originalRatio";
 import type { CanvasStore } from "./store";
 import { appendMention } from "./mentions";
 import { tableAutoSize, tableChannels, tableOf } from "./table";
-import { isScriptNode } from "./scriptGenerator";
+import { isScriptNode, remapScriptInputsForCopy, scriptOf, withScriptGenerator } from "./scriptGenerator";
 import { hiddenIds, isStack } from "./stack";
 import { keyHint } from "./ui/shortcuts";
 import { computeFlowLayout, computeGridLayout, type LayoutMode } from "./autoLayout";
@@ -186,10 +186,16 @@ export function paste(store: CanvasStore, dx = 40) {
   const edges = clip.edges.map((e) => ({ id: uid("e"), from: "", to: "", _old: e }));
   const nodes = clip.nodes.map((n) => { const c: CanvasNode = JSON.parse(JSON.stringify(n)); c.id = uid("n"); map[n.id] = c.id; c.x += dx; c.y += dx; return c; });
   const realEdges = edges.map((e) => ({ id: e.id, from: map[e._old.from], to: map[e._old.to] }));
+  const nodeMap = new Map(Object.entries(map));
+  const edgeMap = new Map(edges.map((e) => [e._old.id, e.id]));
   // 输入顺序里的旧 edge id 换成新的
   // 分组 / 堆叠的成员 id 换成新节点；没一起复制的成员去掉
   const remapped = nodes.map((c) => (c.children ? { ...c, children: c.children.map((x) => map[x]).filter(Boolean) } : c));
-  const fixed = remapped.map((c) => (isGenKind(c.kind) ? withGen(c, { order: realEdges.filter((e) => e.to === c.id).map((e) => e.id) }) : c));
+  const fixed = remapped.map((c) => {
+    const out = isGenKind(c.kind) ? withGen(c, { order: realEdges.filter((e) => e.to === c.id).map((e) => e.id) }) : c;
+    // 脚本节点：图片来源里的边 / 上游节点按副本新 ID 重映射；没复制的上游保留为独立素材
+    return isScriptNode(out) ? withScriptGenerator(out, remapScriptInputsForCopy(scriptOf(out), nodeMap, edgeMap)) : out;
+  });
   store.mutate((d) => ({ ...d, nodes: [...d.nodes, ...fixed], edges: [...d.edges, ...realEdges] }), { history: true });
   const hidden = hiddenIds(fixed);
   store.setUI({ sel: new Set(fixed.filter((n) => !hidden.has(n.id)).map((n) => n.id)), edge: null });

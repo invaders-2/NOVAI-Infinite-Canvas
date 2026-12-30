@@ -29,6 +29,7 @@ import { bodyBox, snapToGuides, unionBox, type Box, type Guide } from "../snapGu
 import { edgePathD, edgeSideOf, inPoint, outPoint } from "../edgeGeometry";
 import { EDGE_PAN_SPEED, EDGE_PAN_ZONE, edgePanVelocity } from "../edgePan";
 import { edgePanUpdateLocked, edgePanZone, type EdgeZone } from "../edgePan";
+import { isScriptNode, remapScriptInputsForCopy, scriptOf, withScriptGenerator } from "../scriptGenerator";
 
 type Drag =
   | { kind: "pan"; sx: number; sy: number; vx: number; vy: number; moved: boolean }
@@ -112,12 +113,15 @@ function duplicateDrag(store: CanvasStore, orig: Array<{ id: string; x: number; 
   const src = doc.nodes.filter((n) => ids.has(n.id)); if (!src.length) return;
   const map = new Map<string, string>();
   const copies = src.map((n) => { const c: CanvasNode = JSON.parse(JSON.stringify(n)); c.id = uid("n"); map.set(n.id, c.id); const p = pos?.get(n.id); c.x = Math.round(p ? p.x : n.x + 20); c.y = Math.round(p ? p.y : n.y + 20); return c; });
-  const inner = doc.edges.filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => ({ id: uid("e"), from: map.get(e.from)!, to: map.get(e.to)! }));
-  const kept = keepInputs ? doc.edges.filter((e) => ids.has(e.to) && !ids.has(e.from)).map((e) => ({ id: uid("e"), from: e.from, to: map.get(e.to)! })) : [];
+  const edgeMap = new Map<string, string>();
+  const inner = doc.edges.filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => { const id = uid("e"); edgeMap.set(e.id, id); return { id, from: map.get(e.from)!, to: map.get(e.to)! }; });
+  const kept = keepInputs ? doc.edges.filter((e) => ids.has(e.to) && !ids.has(e.from)).map((e) => { const id = uid("e"); edgeMap.set(e.id, id); return { id, from: e.from, to: map.get(e.to)! }; }) : [];
   const edges = [...inner, ...kept];
   const fixed = copies.map((c) => {
     const own = edges.filter((e) => e.to === c.id).map((e) => e.id);
-    const q = isGenKind(c.kind) ? withGen(c, { order: own }) : c;
+    let q: CanvasNode = isGenKind(c.kind) ? withGen(c, { order: own }) : c;
+    // 脚本节点：图片来源映射到副本的新边 / 上游节点；沿用原归属模式，未复制的上游保留为独立素材
+    if (isScriptNode(q)) q = withScriptGenerator(q, remapScriptInputsForCopy(scriptOf(q), map, edgeMap));
     return q.children ? { ...q, children: q.children.map((x) => map.get(x)).filter((x): x is string => !!x) } : q;
   });
   // 拖动开始时已经存过撤销快照（onPointerMove 里），这里不再多存一步

@@ -569,6 +569,80 @@ export function scriptImageRefEdgeIds(script: ScriptGeneratorData, mode: 'script
   const s = ensureScriptImageLinks(script);
   return [...new Set(s.imageLinks.filter((l) => l.mode === mode && l.url === url && l.kind === 'edge' && l.edgeId).map((l) => l.edgeId as string))];
 }
+/** 复制脚本节点时重映射图片来源：边 / 上游节点随副本改 ID，沿用原归属模式；
+ *  上游没一起复制时保留为独立来源（不引用原边 / 原节点）；角色与资产的 sourceNodeId 一并处理。 */
+export function remapScriptInputsForCopy(script: ScriptGeneratorData, nodeIds: Map<string, string>, edgeIds: Map<string, string>): ScriptGeneratorData {
+  const s = ensureScriptImageLinks(script);
+  const mapNode = (id?: string): string | undefined => (id ? nodeIds.get(id) : undefined);
+  const links: ScriptImageLink[] = [];
+  for (const l of s.imageLinks) {
+    if (l.kind === 'edge' && l.edgeId) {
+      const mappedEdge = edgeIds.get(l.edgeId);
+      if (mappedEdge) {
+        // 边被一起复制：按新边归属；输入连线保留输入（duplicateDrag keepInputs）时源节点没复制，保留原上游节点 id
+        const mappedNode = mapNode(l.nodeId) || l.nodeId;
+        const next: ScriptImageLink = { ...l, id: `edge:${mappedEdge}`, edgeId: mappedEdge };
+        if (mappedNode) next.nodeId = mappedNode; else delete next.nodeId;
+        links.push(next);
+      } else {
+        // 上游边没一起复制：保留独立素材，移除对原边 / 原节点的引用
+        const mappedNode = mapNode(l.nodeId);
+        const next: ScriptImageLink = { ...l, id: uid('imglink'), kind: 'shared' };
+        delete next.edgeId;
+        if (mappedNode) next.nodeId = mappedNode; else delete next.nodeId;
+        links.push(next);
+      }
+    } else {
+      const mappedNode = mapNode(l.nodeId);
+      const next: ScriptImageLink = { ...l };
+      if (mappedNode) next.nodeId = mappedNode; else delete next.nodeId;
+      links.push(next);
+    }
+  }
+  const mapSource = (id?: string): string => (id ? (nodeIds.get(id) || '') : '');
+  const character: ScriptCharacter = { ...s.character };
+  const charSource = mapSource(s.character.sourceNodeId);
+  if (charSource) character.sourceNodeId = charSource; else delete character.sourceNodeId;
+  const pr = s.pendingReplace;
+  let pendingReplace = pr;
+  if (pr && pr.character) {
+    const pc: ScriptCharacter = { ...pr.character };
+    const ps = mapSource(pr.character.sourceNodeId);
+    if (ps) pc.sourceNodeId = ps; else delete pc.sourceNodeId;
+    pendingReplace = { ...pr, character: pc };
+  }
+  const assets = s.assets.map((a) => {
+    if (!a.sourceNodeId) return a;
+    const mapped = mapSource(a.sourceNodeId);
+    if (mapped) return { ...a, sourceNodeId: mapped };
+    const copy = { ...a }; delete copy.sourceNodeId; return copy;
+  });
+  return recomputeScriptImages({ ...s, imageLinks: links, character, assets, pendingReplace });
+}
+/** 旧副本 / 旧数据里失效的边绑定：边已不存在或不再属于本节点。
+ *  同一模式 + URL 还有其他有效来源时去掉失效绑定；否则转成独立来源（保留旧稿素材，不误删）。 */
+export function cleanupScriptImageLinks(script: ScriptGeneratorData, validEdgeIds: Set<string>, knownNodeIds?: Set<string>): ScriptGeneratorData {
+  const s = ensureScriptImageLinks(script);
+  const isDangling = (l: ScriptImageLink) => l.kind === 'edge' && !!l.edgeId && !validEdgeIds.has(l.edgeId);
+  const links: ScriptImageLink[] = [];
+  let changed = false;
+  for (const l of s.imageLinks) {
+    if (isDangling(l)) {
+      changed = true;
+      const otherValid = s.imageLinks.some((o) => o !== l && o.mode === l.mode && o.url === l.url && !isDangling(o));
+      if (otherValid) continue;
+      const next: ScriptImageLink = { ...l, id: uid('imglink'), kind: 'shared' };
+      delete next.edgeId;
+      if (next.nodeId && knownNodeIds && !knownNodeIds.has(next.nodeId)) delete next.nodeId;
+      links.push(next);
+    } else if (l.kind !== 'edge' && l.nodeId && knownNodeIds && !knownNodeIds.has(l.nodeId)) {
+      const next: ScriptImageLink = { ...l }; delete next.nodeId; links.push(next); changed = true;
+    } else {
+      links.push(l);
+    }
+  }
+  return changed ? recomputeScriptImages({ ...s, imageLinks: links }) : s;
+}
 export function replaceShots(script: ScriptGeneratorData, shots: ScriptShot[], entry: ScriptEntry, sourceText?: string, characterSnapshot?: ScriptCharacter, origin?: ScriptAdoptedOrigin | null): ScriptGeneratorData {
   const t = now(); let assets = script.assets.slice();
   // 结果来源用提交时快照（建 / 更角色资产），当前草稿保持用户后来写的内容，不被旧请求回滚

@@ -321,4 +321,47 @@ console.log('[12] 图片归属来源与原稿快照');
   ok(!noneLeft.origin, '镜头删空后清除旧稿来源，手写重建不冒用旧原文');
 }
 
+console.log('[13] 脚本副本图片来源重映射与悬空绑定清理');
+{
+  const s = { ...sg.emptyScriptGenerator(), refs: ['/assets/a.png'], imageLinks: [
+    { id: 'edge:e1', mode: 'script', kind: 'edge', url: '/assets/a.png', edgeId: 'e1', nodeId: 'img1' },
+    { id: 'm1', mode: 'character', kind: 'manual', url: '/assets/char.png', nodeId: 'img1' },
+  ], character: { name: '阿青', description: '短发', image: '/assets/char.png', sourceNodeId: 'img1' }, assets: [{ id: 'asset1', kind: 'character', name: '阿青', description: '短发', image: '/assets/char.png', sourceNodeId: 'img1' }] };
+  const copied = sg.remapScriptInputsForCopy(s, new Map([['img1', 'new-img'], ['sg', 'new-sg']]), new Map([['e1', 'new-e1']]));
+  eq(copied.imageLinks[0].edgeId, 'new-e1', '副本边链接换成新边');
+  eq(copied.imageLinks[0].nodeId, 'new-img', '副本上游节点换成新节点');
+  eq(copied.imageLinks[0].mode, 'script', '沿用原归属模式');
+  eq(copied.imageLinks[1].nodeId, 'new-img', '手动来源上游节点也重映射');
+  eq(copied.character.sourceNodeId, 'new-img', '角色 sourceNodeId 重映射');
+  eq(copied.assets[0].sourceNodeId, 'new-img', '资产 sourceNodeId 重映射');
+  eq(copied.refs, ['/assets/a.png'], 'refs 保持');
+  eq(copied.character.image, '/assets/char.png', '角色图保持');
+  const alone = sg.remapScriptInputsForCopy(s, new Map([['sg', 'new-sg']]), new Map());
+  eq(alone.imageLinks[0].kind, 'shared', '未复制的边转为独立来源');
+  eq(alone.imageLinks[0].edgeId, undefined, '独立来源不引用原边 ID');
+  eq(alone.imageLinks[0].nodeId, undefined, '独立来源不引用原节点 ID');
+  eq(alone.refs, ['/assets/a.png'], '旧稿参考保留');
+  eq(alone.imageLinks[1].nodeId, undefined, '手动来源去掉未复制节点 id');
+  eq(alone.character.sourceNodeId, undefined, '角色 sourceNodeId 未复制则清空');
+  eq(alone.character.image, '/assets/char.png', '角色图独立保留');
+  const stale = { ...sg.emptyScriptGenerator(), refs: ['/assets/a.png'], imageLinks: [
+    { id: 'stale', mode: 'script', kind: 'edge', url: '/assets/a.png', edgeId: 'old-edge', nodeId: 'img1' },
+    { id: 'edge:e1', mode: 'script', kind: 'edge', url: '/assets/a.png', edgeId: 'e1', nodeId: 'img1' },
+  ] };
+  const cleaned = sg.cleanupScriptImageLinks(stale, new Set(['e1']), new Set(['img1']));
+  eq(cleaned.imageLinks.length, 1, '同 URL 有其他有效来源时去掉失效绑定');
+  eq(cleaned.imageLinks[0].edgeId, 'e1', '保留有效边');
+  eq(cleaned.refs, ['/assets/a.png'], '参考不丢');
+  const onlyStale = { ...sg.emptyScriptGenerator(), refs: ['/assets/a.png'], imageLinks: [
+    { id: 'stale', mode: 'script', kind: 'edge', url: '/assets/a.png', edgeId: 'old-edge', nodeId: 'gone' },
+  ] };
+  const cleaned2 = sg.cleanupScriptImageLinks(onlyStale, new Set(), new Set(['sg']));
+  eq(cleaned2.imageLinks.length, 1, '唯一失效来源保留为独立素材');
+  eq(cleaned2.imageLinks[0].kind, 'shared', '转为独立来源');
+  eq(cleaned2.imageLinks[0].edgeId, undefined, '去掉失效边 ID');
+  eq(cleaned2.imageLinks[0].nodeId, undefined, '去掉不存在的节点 ID');
+  eq(cleaned2.refs, ['/assets/a.png'], '不误删旧稿素材');
+  eq(s.imageLinks[0].edgeId, 'e1', '重映射不修改原脚本数据');
+}
+
 console.log('\n[PASS] 独立脚本生成器纯函数回归：全部通过');
