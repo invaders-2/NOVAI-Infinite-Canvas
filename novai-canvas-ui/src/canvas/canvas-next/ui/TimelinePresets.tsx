@@ -40,6 +40,7 @@ function useSource(clip: Clip | null, index: number, active: boolean) {
         const from = index === 0 ? Math.max(start, stop - 2.4 * speed) : start;
         if (!(stop > from)) { if (source) setFailed(source); return; }
         el.playbackRate = speed;
+        el.loop = from === 0 && stop === el.duration && stop <= 2.45 * speed;
         el.currentTime = from;
         el.dataset.from = String(from);
         el.dataset.until = String(Math.min(stop, from + 2.4 * speed));
@@ -81,19 +82,51 @@ export function TimelinePresets({ transition, clip, previous, available, apply }
       return { ctx: canvas.getContext("2d")!, clips, at: 3 - (OVERLAP_TRANS.includes(trans) ? duration : 0) };
     });
     const videos = [before, after].filter((v): v is HTMLVideoElement => v instanceof HTMLVideoElement);
-    let raf = 0, last = -Infinity, start = performance.now();
+    // 大视频只在解码出新帧时缩小一次，六张卡片共用缓存。跳转期间保留上帧。
+    let dirty = true;
+    const buffers = [before, after].map(el => {
+      if (!el) return null;
+      const canvas = document.createElement("canvas");
+      canvas.width = 288; canvas.height = height;
+      const ctx = canvas.getContext("2d")!;
+      const video = el instanceof HTMLVideoElement ? el : null;
+      let pending = true, callback = 0;
+      const mark = () => {
+        pending = dirty = true;
+        if (video?.requestVideoFrameCallback) callback = video.requestVideoFrameCallback(mark);
+      };
+      mark();
+      return {
+        canvas,
+        update() {
+          if (!pending) return;
+          if (video && (video.seeking || video.readyState < 2)) return;
+          const w = video ? video.videoWidth : el.width;
+          const h = video ? video.videoHeight : el.height;
+          if (!w || !h) return;
+          const scale = Math.max(canvas.width / w, height / h);
+          ctx.drawImage(el, (canvas.width - w * scale) / 2, (height - h * scale) / 2, w * scale, h * scale);
+          pending = !!video && !video.requestVideoFrameCallback;
+        },
+        dispose() { if (callback) video?.cancelVideoFrameCallback(callback); },
+      };
+    });
+    const source = (c: Clip) => buffers[c.order]?.canvas;
+    const fallback = videos.some(v => !v.requestVideoFrameCallback);
+    let raf = 0, start = performance.now(), previousPhase = -1;
     const paint = (now: number) => {
       if (!paused && moving) raf = requestAnimationFrame(paint);
-      if (now - last < 50) return;
-      last = now;
       for (const v of videos) {
-        if (!v.seeking && v.currentTime >= Number(v.dataset.until)) v.currentTime = Number(v.dataset.from);
+        if (!v.loop && !v.seeking && v.currentTime >= Number(v.dataset.until)) v.currentTime = Number(v.dataset.from);
       }
-      // 统一演示时长，方便比较不同转场；暂停时展示转场中点。
-      const phase = paused ? duration / 2 : ((now - start) / 1000) % 2.4 - 0.65;
+      // 在转场期间按屏幕刷新率插值，前后停留阶段只响应新视频帧。
+      const phase = transition ? (paused ? duration / 2 : Math.max(-0.01, Math.min(duration, ((now - start) / 1000) % 2.4 - 0.65))) : 0;
+      if (phase === previousPhase && !dirty && !fallback) return;
+      previousPhase = phase;
+      dirty = false;
+      for (const buffer of buffers) buffer?.update();
       for (const { ctx, clips, at } of cards) {
-        composeFrame(ctx, ctx.canvas.width, ctx.canvas.height, at + (transition ? phase : 0),
-          clips, c => c.order === 0 ? before : after, "cover");
+        composeFrame(ctx, ctx.canvas.width, ctx.canvas.height, at + phase, clips, source, "cover");
       }
     };
     const sync = () => {
@@ -102,12 +135,13 @@ export function TimelinePresets({ transition, clip, previous, available, apply }
         if (paused || document.hidden) { delete v.dataset.running; v.pause(); }
         else { v.dataset.running = "1"; void v.play().catch(() => {}); }
       }
-      if (!document.hidden) { start = performance.now(); last = -Infinity; paint(start); }
+      if (!document.hidden) { start = performance.now(); dirty = true; paint(start); }
     };
     sync();
     document.addEventListener("visibilitychange", sync);
     return () => {
       document.removeEventListener("visibilitychange", sync);
+      for (const buffer of buffers) buffer?.dispose();
       cancelAnimationFrame(raf);
       for (const v of videos) { delete v.dataset.running; v.pause(); }
     };
