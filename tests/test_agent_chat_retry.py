@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -123,6 +123,78 @@ class ChatTransientRetryTests(unittest.TestCase):
             asyncio.run(main._agent_chat_http_once(
                 CHAT, [{"role": "user", "content": "hi"}], {}, idempotency_key="abc123"))
         self.assertEqual(captured["headers"].get("X-Novai-Idempotency-Key"), "abc123")
+
+    def _status_error(self, status):
+        request = httpx.Request("POST", "https://api.novai.club/v1/chat/completions")
+        response = httpx.Response(status, request=request, json={"error": {"message": "upstream"}})
+        return httpx.HTTPStatusError("upstream status", request=request, response=response)
+
+    def test_retryable_upstream_status_retries_and_reuses_key(self):
+        calls = []
+
+        async def fake_once(*args, **kwargs):
+            calls.append(kwargs.get("idempotency_key"))
+            if len(calls) <= 2:
+                raise self._status_error(502 if len(calls) == 1 else 503)
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        async def no_sleep(_seconds):
+            return None
+
+        with patch.object(main, "_agent_chat_http_once", new=fake_once), \
+                patch.object(main.asyncio, "sleep", new=no_sleep):
+            text = asyncio.run(main._agent_run_chat(CHAT, [{"role": "user", "content": "hi"}]))
+        self.assertEqual(text, "ok")
+        self.assertEqual(len(calls), 3, "502/503 上游临时错误应重试两次")
+        self.assertEqual(len(set(calls)), 1, "重试必须复用同一个幂等键")
+
+    def test_non_retryable_http_status_is_not_retried(self):
+        calls = []
+
+        async def fake_once(*args, **kwargs):
+            calls.append(1)
+            raise self._status_error(400)
+
+        with patch.object(main, "_agent_chat_http_once", new=fake_once):
+            with self.assertRaises(main.AgentRunError) as ctx:
+                asyncio.run(main._agent_run_chat(CHAT, [{"role": "user", "content": "hi"}]))
+        self.assertEqual(ctx.exception.code, "provider_http_error")
+        self.assertEqual(len(calls), 1, "400 参数错误不能重试")
+
+    def test_empty_exception_message_reports_exception_type(self):
+        async def fake_once(*args, **kwargs):
+            raise httpx.RemoteProtocolError("")
+
+        async def no_sleep(_seconds):
+            return None
+
+        with patch.object(main, "_agent_chat_http_once", new=fake_once), \
+                patch.object(main.asyncio, "sleep", new=no_sleep):
+            with self.assertRaises(main.AgentRunError) as ctx:
+                asyncio.run(main._agent_run_chat(CHAT, [{"role": "user", "content": "hi"}]))
+        self.assertEqual(ctx.exception.code, "provider_unreachable")
+        self.assertIn("RemoteProtocolError", ctx.exception.message,
+                      "异常文本为空时详情至少带上异常类型，不能只剩冒号")
+
+    def test_stream_connection_error_falls_back_to_nonstream(self):
+        async def stream_boom(chat, messages, tools=None):
+            raise main.AgentRunError("请求上游模型接口出错：RemoteProtocolError",
+                                     code="provider_unreachable")
+
+        raw = {"choices": [{"message": {"content": "ok"}}]}
+        main._AGENT_STREAM_DENY.clear()
+        main._AGENT_STREAM_FAILURES.clear()
+        main._AGENT_STREAM_OFF_RUNS.clear()
+
+        async def go():
+            with patch.dict(os.environ, {"NOVAI_AGENT_V2_STREAM": "1"}), \
+                    patch.object(main, "_agent_run_stream_chat", new=stream_boom), \
+                    patch.object(main, "_agent_run_chat_raw", new=AsyncMock(return_value=raw)):
+                return await main._agent_raw_with_stream(
+                    CHAT, [{"role": "user", "content": "hi"}], None)
+
+        self.assertEqual(asyncio.run(go()), raw,
+                         "流式连接被断开后应自动回退非流式重试，不把错误直接抛给用户")
 
 
 if __name__ == "__main__":

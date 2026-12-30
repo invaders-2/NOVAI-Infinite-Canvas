@@ -62508,7 +62508,7 @@ async def agent_generate_plan(canvas_id, instruction, context, provider="comfly"
             last_detail = f"上游模型接口错误 {exc.response.text[:200]}"
             continue
         except httpx.HTTPError as exc:
-            last_detail = f"请求上游模型接口出错：{exc}"
+            last_detail = f"请求上游模型接口出错：{_agent_http_error_detail(exc)}"
             continue
         text = text_from_chat_response(raw)
         plan = None
@@ -67860,11 +67860,18 @@ _AGENT_SUMMARY_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_SUMMARY_TIMEOUT", 
 # 思考型模型 / 选了思考档位的非流式调用：推理本身要更久，不能套 90/120 秒（流式已有思考放宽值）。
 _AGENT_CHAT_THINK_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_CHAT_THINK_TIMEOUT", "180"))
 _AGENT_CHAT_THINK_TOTAL_TIMEOUT_SECONDS = float(os.getenv("NOVAI_AGENT_CHAT_THINK_TOTAL_TIMEOUT", "300"))
-# 网络抖动 / 连接被对端断开时，非流式决策调用在总预算内重试（0.5s、1.5s 退避 + 抖动）。
-# 只重试「连接层」错误（对端断开 / 读错误 / 连不上 / 连接超时），不重试 4xx/5xx、读超时与总超时。
+# 网络抖动 / 连接被对端断开 / 上游临时 5xx 时，非流式决策调用在总预算内重试（0.5s、1.5s 退避 + 抖动）。
+# 只重试连接层错误与明确的瞬时状态码；4xx 参数/权限错误、读超时与总超时都不重试。
 _AGENT_CHAT_TRANSIENT_RETRIES = 2
 _AGENT_CHAT_TRANSIENT_EXCEPTIONS = (httpx.RemoteProtocolError, httpx.ReadError,
-                                    httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+                                    httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout,
+                                    httpx.WriteError, httpx.CloseError)
+_AGENT_CHAT_RETRYABLE_STATUS = (429, 500, 502, 503, 504)
+
+
+def _agent_http_error_detail(exc):
+    """httpx 连接异常的 str 可能是空串（对端无声断开）；详情不能只剩一个冒号，至少带上异常类型。"""
+    return str(exc).strip() or type(exc).__name__
 
 
 # 本次运行用户自己写的文字（初始指令 + 运行中插话）：网关按它审内容，所以只放用户原话。
@@ -67926,10 +67933,10 @@ async def _agent_chat_http_once(chat, messages, think_fields, tools=None, idempo
 
 async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None,
                                        timeout_seconds=None):
-    """非流式模型调用：连接被断开等连接层错误，在总时长预算内重试两次。
+    """非流式模型调用：连接被断开 / 上游临时 5xx 时，在总时长预算内重试两次。
 
     同一个 idempotency_key 贯穿几次尝试；云网关收到过一次完整结果后，重试直接拿回原结果，
-    不再新开一单。4xx/5xx、读超时、总超时都不重试。"""
+    不再新开一单。4xx 参数/权限错误、读超时、总超时都不重试。"""
     total_seconds, read_seconds = _agent_chat_effective_timeouts(chat, timeout_seconds)
     deadline = time.monotonic() + total_seconds
     idempotency_key = secrets.token_hex(16)
@@ -67953,7 +67960,20 @@ async def _agent_chat_http_with_retry(chat, messages, think_fields, tools=None,
                 raise
             delay = min(0.5 * (2 ** attempt) + random.uniform(0, 0.3),
                         max(0.0, remaining - 0.4))
-            print(f"[Agent] 请求上游模型接口连接被断开（{type(exc).__name__}），"
+            print(f"[Agent] 请求上游模型接口连接被断开（{type(exc).__name__}：{_agent_http_error_detail(exc)}），"
+                  f"{delay:.1f}s 后重试（第 {attempt + 1}/{_AGENT_CHAT_TRANSIENT_RETRIES} 次）"
+                  f" model={_agent_chat_vision_key(chat)}", flush=True)
+            await asyncio.sleep(delay)
+        except httpx.HTTPStatusError as exc:
+            status = int(getattr(exc.response, "status_code", 0) or 0)
+            if status not in _AGENT_CHAT_RETRYABLE_STATUS or attempt >= _AGENT_CHAT_TRANSIENT_RETRIES:
+                raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.8:
+                raise
+            delay = min(0.5 * (2 ** attempt) + random.uniform(0, 0.3),
+                        max(0.0, remaining - 0.4))
+            print(f"[Agent] 上游模型接口暂时不可用（HTTP {status}），"
                   f"{delay:.1f}s 后重试（第 {attempt + 1}/{_AGENT_CHAT_TRANSIENT_RETRIES} 次）"
                   f" model={_agent_chat_vision_key(chat)}", flush=True)
             await asyncio.sleep(delay)
@@ -67987,7 +68007,7 @@ async def _agent_run_chat(chat, messages, timeout_seconds=None):
         raise AgentRunError(f"上游模型接口错误 HTTP {status} {exc.response.text[:200]}",
                             code="provider_http_error")
     except httpx.HTTPError as exc:
-        raise AgentRunError(f"请求上游模型接口出错：{exc}", code="provider_unreachable")
+        raise AgentRunError(f"请求上游模型接口出错：{_agent_http_error_detail(exc)}", code="provider_unreachable")
     except Exception as exc:
         raise AgentRunError(f"{type(exc).__name__}: {exc}", code="provider_error")
     non_stream_elapsed = time.monotonic() - non_stream_started
@@ -68127,7 +68147,7 @@ async def _agent_run_chat_raw(chat, messages, tools=None):
     except httpx.HTTPStatusError as exc:
         raise AgentRunError(f"上游模型接口错误 {exc.response.text[:200]}", code="provider_http_error")
     except httpx.HTTPError as exc:
-        raise AgentRunError(f"请求上游模型接口出错：{exc}", code="provider_unreachable")
+        raise AgentRunError(f"请求上游模型接口出错：{_agent_http_error_detail(exc)}", code="provider_unreachable")
     except AgentRunError:
         raise
     except Exception as exc:
@@ -68810,7 +68830,7 @@ async def _agent_run_stream_chat(chat, messages, tools=None):
     except httpx.HTTPStatusError as exc:
         raise AgentRunError(f"上游模型接口错误 {exc.response.text[:200]}", code="provider_http_error")
     except httpx.HTTPError as exc:
-        raise AgentRunError(f"请求上游模型接口出错：{exc}", code="provider_unreachable")
+        raise AgentRunError(f"请求上游模型接口出错：{_agent_http_error_detail(exc)}", code="provider_unreachable")
     except Exception as exc:
         raise AgentRunError(f"{type(exc).__name__}: {exc}", code="provider_error")
     deltas = parser.finish()
@@ -68960,7 +68980,7 @@ async def _agent_run_stream_text(chat, messages):
     except httpx.HTTPStatusError as exc:
         raise AgentRunError(f"上游模型接口错误 {exc.response.text[:200]}", code="provider_http_error")
     except httpx.HTTPError as exc:
-        raise AgentRunError(f"请求上游模型接口出错：{exc}", code="provider_unreachable")
+        raise AgentRunError(f"请求上游模型接口出错：{_agent_http_error_detail(exc)}", code="provider_unreachable")
     except Exception as exc:
         raise AgentRunError(f"{type(exc).__name__}: {exc}", code="provider_error")
     for delta in parser.finish():
