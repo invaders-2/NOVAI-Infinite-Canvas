@@ -1,4 +1,4 @@
-/** 独立「脚本生成器」节点：画布紧凑卡片、选区下方输入面板、替换预览与下游配置弹窗。 */
+/** 独立「脚本生成器」节点：空态入口、共享输入面板、收起态摘要、替换预览与下游配置弹窗。 */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
 import { genOf } from '../model';
@@ -15,6 +15,17 @@ import { ModalHead, openModal, openPop } from './overlay';
 const setScript = (store: ReturnType<typeof useCtl>['store'], id: string, fn: (s: ScriptGeneratorData) => ScriptGeneratorData, history = false) => {
   store.updateNode(id, (n) => withScriptGenerator(n, fn(scriptOf(n))), { history });
 };
+
+/** 有稿节点默认只显示收起态；只有点「重新生成 / 编辑来源」才展开输入面板。 */
+const sourceEditOpen = new Set<string>();
+const openSourceEdit = (id: string) => { sourceEditOpen.add(id); window.dispatchEvent(new CustomEvent('cn:script-source-open', { detail: { id } })); };
+const closeSourceEdit = (id: string) => { sourceEditOpen.delete(id); };
+if (typeof window !== 'undefined') {
+  window.addEventListener('cn:script-focus', (e) => {
+    const d = (e as CustomEvent).detail as { id?: string } | undefined;
+    if (d && d.id) openSourceEdit(String(d.id));
+  });
+}
 
 function useTextQuote(modelId: string): number | null {
   const [quote, setQuote] = useState<number | null>(null);
@@ -34,7 +45,9 @@ export function ScriptNodeBody({ node, sel }: { node: CanvasNode; sel: boolean }
   const filled = script.shots.length > 0;
   const summary = useMemo(() => scriptDurationSummary(script), [script]);
   const statusCounts = useMemo(() => scriptPromptStatusCounts(script), [script]);
-  const stageReady = [summary.missingDescription.length === 0 && script.shots.length > 0, script.assets.length > 0 || script.shots.length === 0, script.shots.length > 0 && statusCounts.missing === 0 && statusCounts.stale === 0 && statusCounts.failed === 0];
+  const ready1 = summary.missingDescription.length === 0 && script.shots.length > 0;
+  const ready2 = script.assets.length > 0;
+  const ready3 = script.shots.length > 0 && statusCounts.missing === 0 && statusCounts.stale === 0 && statusCounts.failed === 0;
   const openEditor = () => { store.setUI({ sel: new Set([node.id]), edge: null }); window.dispatchEvent(new CustomEvent('cn:scriptdoc', { detail: { id: node.id } })); };
   const chooseEntry = (entry: ScriptEntry) => {
     store.setUI({ sel: new Set([node.id]), edge: null });
@@ -51,32 +64,53 @@ export function ScriptNodeBody({ node, sel }: { node: CanvasNode; sel: boolean }
     setScript(store, node.id, (s) => ({ ...s, entry, stage: 1, updatedAt: Date.now() }));
     window.setTimeout(() => window.dispatchEvent(new CustomEvent('cn:script-focus', { detail: { id: node.id, entry } })), 30);
   };
-  const steps: Array<[number, string, string]> = [[1, '确认镜头', summary.missingDescription.length ? `${summary.missingDescription.length} 镜缺描述` : `${script.shots.length} 镜已就绪`], [2, '准备资产', script.assets.length ? `${script.assets.length} 个资产` : '可跳过'], [3, '合成提示词', `${script.shots.length - statusCounts.missing}/${script.shots.length} 已合成`]];
+  const entry = script.entry === 'character' ? 'character' : 'script';
+  const entryOn = (k: ScriptEntry) => k !== 'manual' && entry === k;
+  const entries: Array<[ScriptEntry, string, IconName]> = [['script', '剧本生成分镜脚本', 'list'], ['character', '角色生成分镜脚本', 'user'], ['manual', '自己编写分镜脚本', 'pencil']];
+  const onEntriesKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowDown', 'ArrowRight', 'ArrowUp', 'ArrowLeft', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    const btns = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[data-script-entry]'));
+    if (!btns.length) return;
+    const cur = Math.max(0, btns.indexOf(document.activeElement as HTMLButtonElement));
+    const forward = e.key === 'ArrowDown' || e.key === 'ArrowRight';
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? btns.length - 1 : (cur + (forward ? 1 : -1) + btns.length) % btns.length;
+    btns[next].focus();
+  };
   return <>
-    <div className="nhead"><span className="nhead-in"><Icon name="list" size="xs" /><span className="t">{script.title || '脚本生成器'}</span>{filled ? <span className="tnum" style={{ color: 'var(--fg3)', fontSize: 11 }} data-script-card-meta>{script.shots.length} 个镜头 · {summary.total || 0}s</span> : null}</span></div>
+    <div className="nhead"><span className="nhead-in"><Icon name="list" size="xs" /><span className="t">{script.title || '脚本生成器'}</span></span></div>
     <div className={'nbody snbody' + (sel ? ' sel' : '')} style={{ height: node.h }}>
       {!filled ? <div className="sn-empty" data-script-empty>
-        <div className="sn-empty-icon"><Icon name="list" /></div>
-        <div className="sn-try">尝试：</div>
-        <div className="sn-entries">
-          <button type="button" className="sn-entry" data-script-entry="script" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); chooseEntry('script'); }}><Icon name="list" size="s" /><span>剧本生成分镜脚本</span></button>
-          <button type="button" className="sn-entry" data-script-entry="character" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); chooseEntry('character'); }}><Icon name="user" size="s" /><span>角色生成分镜脚本</span></button>
-          <button type="button" className="sn-entry" data-script-entry="manual" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); chooseEntry('manual'); }}><Icon name="pencil" size="s" /><span>自己编写分镜脚本</span></button>
+        <div className="sn-empty-art" aria-hidden="true"><Icon name="list" /></div>
+        <div className="sn-empty-kicker">从这里开始</div>
+        <div className="sn-entries" role="group" aria-label="脚本入口" onKeyDown={onEntriesKey}>
+          {entries.map(([k, label, ic]) => <button type="button" key={k} className={'sn-entry' + (entryOn(k) ? ' on' : '')} data-script-entry={k} aria-pressed={entryOn(k)} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); chooseEntry(k); }}>
+            <Icon name={ic} />
+            <span>{label}</span>
+            {entryOn(k) ? <i className="sn-entry-dot" aria-hidden="true" /> : null}
+          </button>)}
         </div>
       </div> : <div className="sn-filled" data-script-filled>
-        <div className="sn-steps" aria-label="脚本步骤" style={{ '--sn-step-i': Math.max(0, (script.stage || 1) - 1) } as React.CSSProperties}>
-          {steps.map(([n, label, hint], i) => { const active = script.stage === n; const done = stageReady[i]; return <div key={n} className={'sn-step' + (active ? ' active' : '') + (done ? ' done' : '')} data-script-step-circle={n}>
-            <span className="sn-step-dot">{done ? <Icon name="check" size="xs" /> : n}</span>
-            <span className="sn-step-label">{label}</span><span className="sn-step-hint">{hint}</span>
-            {i < steps.length - 1 ? <i className="sn-step-line" aria-hidden="true" /> : null}
-          </div>; })}
+        <div className="sn-filled-stats" data-script-summary>
+          <b>{script.shots.length} 个镜头</b><span>·</span><span>{summary.total || 0} 秒</span><span>·</span><span>{script.assets.length ? `${script.assets.length} 项资产` : '资产可跳过'}</span>
         </div>
-        <div className="sn-summary" data-script-summary>
-          <span>{script.shots.length} 个镜头</span><span>总时长 {summary.total || 0}s</span>
-          {summary.missingDescription.length ? <span className="warn">{summary.missingDescription.length} 镜缺描述</span> : null}
-          {statusCounts.stale ? <span className="warn">{statusCounts.stale} 镜待复核</span> : null}
+        <div className="sn-shot-lines" data-script-shot-snippets>
+          {script.shots.slice(0, 2).map((s, i) => <div className="sn-shot-line" key={s.id}>
+            <span className="sn-shot-no tnum">{String(i + 1).padStart(2, '0')}</span>
+            <span className={'sn-shot-desc' + (s.description.trim() ? '' : ' is-empty')}>{s.description.trim() || '待补充画面描述'}</span>
+            {s.firstFrame ? <ScriptThumb url={s.firstFrame} title={`镜头 ${i + 1} 已选首帧`} size={30} className="sn-shot-frame" onClick={(e) => previewScriptImage(e.currentTarget, s.firstFrame, `镜头 ${i + 1} 首帧`)} /> : null}
+          </div>)}
+          {script.shots.length > 2 ? <div className="sn-more-shots">还有 {script.shots.length - 2} 镜…</div> : null}
         </div>
-        <button type="button" className="sn-open" data-script-open onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); openEditor(); }}>打开脚本<span aria-hidden="true"> →</span></button>
+        <div className="sn-progress" data-script-progress>
+          <span className={'sn-prog-item' + (ready1 ? ' done' : ' todo')} data-script-step-circle="1"><i aria-hidden="true" />确认镜头</span>
+          <span className={'sn-prog-item' + (script.assets.length ? ' done' : ' skip')} data-script-step-circle="2"><i aria-hidden="true" />{script.assets.length ? `准备资产 ${script.assets.length}` : '准备资产 · 可跳过'}</span>
+          <span className={'sn-prog-item' + (ready3 ? ' done' : ' todo')} data-script-step-circle="3"><i aria-hidden="true" />提示词 {statusCounts.done}/{script.shots.length}</span>
+        </div>
+        <button type="button" className="sn-open" data-script-open onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); openEditor(); }}>
+          <span>继续编辑</span>
+          <span className="sn-open-meta">已合成 {statusCounts.done} / {script.shots.length}<Icon name="right" size="xs" /></span>
+        </button>
       </div>}
     </div>
   </>;
@@ -103,7 +137,10 @@ export function ScriptReplaceBanner({ node, script }: { node: CanvasNode; script
 export function ScriptInputPanel({ node }: { node: CanvasNode }) {
   const ctl = useCtl(); const store = ctl.store;
   const script = useMemo(() => scriptOf(node), [node]);
+  const filled = script.shots.length > 0;
   const [expanded, setExpanded] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(() => sourceEditOpen.has(node.id));
   const [localError, setLocalError] = useState('');
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -119,12 +156,42 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
   const busyAll = busy || script.split.status === 'running';
   const source = entry === 'character' ? script.requirement.trim() : script.sourceScript.trim();
   const missingSource = !source;
+  const visible = !hidden && (filled ? (sourceOpen || !!script.pendingReplace) : true);
   useEffect(() => { if (!script.model && models[0]) store.updateNode(node.id, (n) => withScriptGenerator(n, { ...scriptOf(n), model: models[0].id })); }, [script.model, models, node.id, store]);
+  useEffect(() => () => { closeSourceEdit(node.id); }, [node.id]);
   useEffect(() => {
-    const onFocus = (e: Event) => { const d = (e as CustomEvent).detail as { id?: string; entry?: ScriptEntry } | undefined; if (d?.id !== node.id) return; window.setTimeout(() => { const el = inputRef.current; if (el) { el.focus(); const end = el.value.length; try { el.setSelectionRange(end, end); } catch { /* ignore */ } } }, 20); };
-    window.addEventListener('cn:script-focus', onFocus); return () => window.removeEventListener('cn:script-focus', onFocus);
-  }, [node.id]);
-  const setEntry = (next: ScriptEntry) => { setLocalError(''); if (next === 'manual') { setScript(store, node.id, (s) => { let nxt: ScriptGeneratorData = { ...s, entry: 'manual', stage: 1 }; if (!nxt.shots.length) nxt = addShotAt(nxt, 0).script; if (!nxt.activeShotId) nxt.activeShotId = nxt.shots[0]?.id || ''; return nxt; }, true); window.dispatchEvent(new CustomEvent('cn:scriptdoc', { detail: { id: node.id, stage: 1 } })); return; } setScript(store, node.id, (s) => ({ ...s, entry: next, updatedAt: Date.now() })); window.setTimeout(() => inputRef.current?.focus(), 20); };
+    const focusInput = () => window.setTimeout(() => { const el = inputRef.current; if (el) { el.focus(); const end = el.value.length; try { el.setSelectionRange(end, end); } catch { /* ignore */ } } }, 30);
+    const onFocus = (e: Event) => {
+      const d = (e as CustomEvent).detail as { id?: string; entry?: ScriptEntry } | undefined;
+      if (d?.id !== node.id) return;
+      setHidden(false);
+      if (filled) { setSourceOpen(true); sourceEditOpen.add(node.id); } else setSourceOpen(false);
+      if (d?.entry === 'script' || d?.entry === 'character') {
+        if (script.entry !== d.entry) { setScript(store, node.id, (s) => ({ ...s, entry: d.entry!, updatedAt: Date.now() })); }
+      }
+      setLocalError('');
+      focusInput();
+    };
+    const onSourceOpen = (e: Event) => {
+      const d = (e as CustomEvent).detail as { id?: string } | undefined;
+      if (d?.id !== node.id) return;
+      setHidden(false); setSourceOpen(filled); setLocalError(''); focusInput();
+    };
+    window.addEventListener('cn:script-focus', onFocus);
+    window.addEventListener('cn:script-source-open', onSourceOpen);
+    return () => { window.removeEventListener('cn:script-focus', onFocus); window.removeEventListener('cn:script-source-open', onSourceOpen); };
+  }, [node.id, filled, script.entry, store]);
+  const setEntry = (next: ScriptEntry) => {
+    setLocalError('');
+    if (next === 'manual') {
+      setScript(store, node.id, (s) => { let nxt: ScriptGeneratorData = { ...s, entry: 'manual', stage: 1 }; if (!nxt.shots.length) nxt = addShotAt(nxt, 0).script; if (!nxt.activeShotId) nxt.activeShotId = nxt.shots[0]?.id || ''; return { ...nxt, updatedAt: Date.now() }; }, true);
+      setHidden(true); setSourceOpen(false); closeSourceEdit(node.id);
+      window.dispatchEvent(new CustomEvent('cn:scriptdoc', { detail: { id: node.id, stage: 1 } }));
+      return;
+    }
+    setScript(store, node.id, (s) => ({ ...s, entry: next, updatedAt: Date.now() }));
+    window.setTimeout(() => inputRef.current?.focus(), 20);
+  };
   const submit = async () => {
     if (busyAll) return; setLocalError('');
     if (entry === 'character' && noCharInfo) { setLocalError('请先填写角色描述，或添加角色参考图'); return; }
@@ -135,7 +202,7 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
       const res = await requestScriptSplit(store, node.id);
       if (!res.ok) { setLocalError(res.error); store.toast(res.error, 5200); return; }
       if (res.pending) store.toast(`已生成 ${res.shots} 个镜头：请查看替换预览，确认后才会替换原稿`, 5200);
-      else { store.toast(`已生成 ${res.shots} 个分镜镜头，打开脚本可逐镜修改`, 4200); }
+      else store.toast(`已生成 ${res.shots} 个分镜镜头，打开脚本可逐镜修改`, 4200);
     } finally { setBusy(false); }
   };
   const addRef = (url: string, sourceNodeId?: string) => {
@@ -143,8 +210,10 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
     else setScript(store, node.id, (s) => ({ ...s, refs: [...new Set([...s.refs, url])].slice(0, 8) }), true);
   };
   const refs = entry === 'character' ? (script.character.image ? [script.character.image] : []) : script.refs;
-  return <div className={'sn-panel' + (expanded ? ' expanded' : '')} data-script-panel={node.id} data-entry={entry} onPointerDown={(e) => e.stopPropagation()}>
-    <div className="sn-panel-head">
+  if (!visible) return null;
+  const closePanel = () => { setHidden(true); if (filled) { setSourceOpen(false); closeSourceEdit(node.id); } };
+  return <div className={'sn-panel' + (expanded ? ' expanded' : '') + (filled ? ' filled-edit' : '')} data-script-panel={node.id} data-entry={entry} onPointerDown={(e) => e.stopPropagation()}>
+    {filled ? <div className="sn-source-bar">
       <div className="sn-entry-tabs" role="tablist" aria-label="脚本入口" style={{ '--sn-tab-i': ['script', 'character', 'manual'].indexOf(entry) } as React.CSSProperties} onKeyDown={(e) => {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
         e.preventDefault();
@@ -156,36 +225,45 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
         {([['script', '剧本', 'list'], ['character', '角色', 'user'], ['manual', '手写', 'pencil']] as Array<[ScriptEntry, string, IconName]>).map(([k, label, ic]) => <button type="button" key={k} role="tab" aria-selected={entry === k} tabIndex={entry === k ? 0 : -1} className={'sn-tab' + (entry === k ? ' on' : '')} data-script-tab={k} onClick={() => setEntry(k)}><Icon name={ic} size="xs" />{label}</button>)}
       </div>
       <span className="sp" />
-      <span className="sn-save-hint" data-script-save>{script.split.status === 'running' ? '生成中…' : '草稿自动保存'}</span>
+      {script.split.status === 'running' ? <span className="sn-save-hint" data-script-save>生成中…</span> : null}
       <button type="button" className="sn-icon-btn" data-script-expand aria-label={expanded ? '收起输入面板' : '展开输入面板'} title={expanded ? '收起' : '展开'} onClick={() => setExpanded((v) => !v)}><Icon name="expand" size="s" /></button>
-    </div>
-    <ScriptReplaceBanner node={node} script={script} />
-    {entry === 'script' ? <div className="sn-ref-row">
-      {refs.map((u, i) => <span className="sn-ref-chip" key={u}><ScriptThumb url={u} title={`参考图 ${i + 1}`} size={30} onClick={(e) => previewScriptImage(e.currentTarget, u, `参考图 ${i + 1}`)} /><button type="button" aria-label="移除参考图" onClick={() => setScript(store, node.id, (s) => ({ ...s, refs: s.refs.filter((x) => x !== u) }), true)}><Icon name="x" size="xs" /></button></span>)}
-      <button type="button" className="sn-ghost-btn" data-script-add-ref onClick={(e) => openScriptImageSource(ctl, e.currentTarget, addRef, { title: '添加参考图' })}><Icon name="plus" size="xs" />参考图</button>
-      {upstreamText ? <button type="button" className="sn-ghost-btn" data-script-use-upstream onClick={() => { setScript(store, node.id, (s) => ({ ...s, sourceScript: upstreamText.slice(0, 20000) }), true); setLocalError(''); inputRef.current?.focus(); store.toast('已引用上游文本'); }}><Icon name="link" size="xs" />引用上游文本</button> : null}
+      <button type="button" className="sn-icon-btn sn-panel-close" data-script-panel-close aria-label="关闭重新生成面板" title="关闭" onClick={closePanel}><Icon name="x" size="s" /></button>
     </div> : null}
-    {entry === 'character' ? <div className="sn-character" data-script-character>
-      <div className="sn-char-row">
-        {script.character.image ? <span className="sn-ref-chip"><ScriptThumb url={script.character.image} title="角色参考图" size={40} onClick={(e) => previewScriptImage(e.currentTarget, script.character.image, '角色参考图')} /><button type="button" aria-label="移除角色图" onClick={() => setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, image: '' } }), true)}><Icon name="x" size="xs" /></button></span> : <span className="sn-char-ph"><Icon name="user" size="s" /></span>}
-        <button type="button" className="sn-ghost-btn" data-script-add-char-image onClick={(e) => openScriptImageSource(ctl, e.currentTarget, addRef, { title: '添加角色参考图' })}><Icon name="upload" size="xs" />{script.character.image ? '替换角色图' : '角色图'}</button>
+    <div className="sn-panel-top">
+      {entry === 'character' ? <>
+        {script.character.image
+          ? <span className="sn-ref-chip"><ScriptThumb url={script.character.image} title="角色参考图" size={26} onClick={(e) => previewScriptImage(e.currentTarget, script.character.image, '角色参考图')} /><button type="button" aria-label="移除角色图" onClick={() => setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, image: '' } }), true)}><Icon name="x" size="xs" /></button><button type="button" className="sn-ghost-btn" data-script-add-char-image onClick={(e) => openScriptImageSource(ctl, e.currentTarget, addRef, { title: '替换角色参考图' })}><Icon name="upload" size="xs" />替换角色图</button></span>
+          : <button type="button" className="sn-ghost-btn" data-script-add-char-image onClick={(e) => openScriptImageSource(ctl, e.currentTarget, addRef, { title: '添加角色参考图' })}><Icon name="plus" size="xs" />角色图</button>}
         <input className="sn-field sn-char-name" data-script-char-name placeholder="角色名（可选）" value={script.character.name} onChange={(e) => { const v = e.target.value; setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, name: v } })); }} />
-      </div>
-      <textarea className="sn-field" data-script-char-desc rows={2} placeholder="角色描述：外形、服装、稳定特征…（没有角色图时也可用文字描述）" value={script.character.description} onChange={(e) => { const v = e.target.value; setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, description: v } })); }} />
-      {noCharInfo ? <div className="sn-hint warn" data-char-hint><Icon name="alert" size="xs" /><span>还没有角色信息：请填写角色描述，或添加角色参考图</span></div> : null}
+      </> : <>
+        {refs.map((u, i) => <span className="sn-ref-chip" key={u}><ScriptThumb url={u} title={`参考图 ${i + 1}`} size={26} onClick={(e) => previewScriptImage(e.currentTarget, u, `参考图 ${i + 1}`)} /><button type="button" aria-label="移除参考图" onClick={() => setScript(store, node.id, (s) => ({ ...s, refs: s.refs.filter((x) => x !== u) }), true)}><Icon name="x" size="xs" /></button></span>)}
+        <button type="button" className="sn-ghost-btn" data-script-add-ref onClick={(e) => openScriptImageSource(ctl, e.currentTarget, addRef, { title: '添加参考图' })}><Icon name="plus" size="xs" />参考图</button>
+        {upstreamText ? <button type="button" className="sn-ghost-btn" data-script-use-upstream onClick={() => { setScript(store, node.id, (s) => ({ ...s, sourceScript: upstreamText.slice(0, 20000) }), true); setLocalError(''); inputRef.current?.focus(); store.toast('已引用上游文本'); }}><Icon name="link" size="xs" />引用上游文本</button> : null}
+      </>}
+      {!filled ? <>
+        <span className="sp" />
+        {script.split.status === 'running' ? <span className="sn-save-hint" data-script-save>生成中…</span> : null}
+        <button type="button" className="sn-icon-btn" data-script-expand aria-label={expanded ? '收起输入面板' : '展开输入面板'} title={expanded ? '收起' : '展开'} onClick={() => setExpanded((v) => !v)}><Icon name="expand" size="s" /></button>
+        <button type="button" className="sn-icon-btn sn-panel-close" data-script-panel-close aria-label="关闭输入面板" title="关闭" onClick={closePanel}><Icon name="x" size="s" /></button>
+      </> : null}
+    </div>
+    <div className="sn-panel-body">
+    <ScriptReplaceBanner node={node} script={script} />
+    {entry === 'script' ? <textarea ref={inputRef} className="sn-demand" data-script-input rows={expanded ? 8 : 3} placeholder="写下故事或粘贴剧本，生成分镜脚本" value={script.sourceScript} onChange={(e) => { const v = e.target.value; setScript(store, node.id, (s) => ({ ...s, sourceScript: v })); setLocalError(''); }} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }} /> : null}
+    {entry === 'character' ? <div className="sn-character" data-script-character>
+      <textarea className="sn-demand sn-char-desc" data-script-char-desc rows={expanded ? 4 : 2} placeholder="描述角色外观，或添加角色图" value={script.character.description} onChange={(e) => { const v = e.target.value; setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, description: v } })); setLocalError(''); }} />
+      <textarea ref={inputRef} className="sn-demand sn-char-req" data-script-input rows={expanded ? 5 : 2} placeholder="这个角色经历了什么？写下故事要求" value={script.requirement} onChange={(e) => { const v = e.target.value; setScript(store, node.id, (s) => ({ ...s, requirement: v })); setLocalError(''); }} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }} />
       {visionBlocked ? <div className="sn-hint warn" data-vision-hint><Icon name="alert" size="xs" /><span>当前模型不支持看图：可改用角色描述，或换支持看图的文本模型</span><button type="button" className="linkbtn" data-use-char-desc onClick={() => setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, useDescriptionOnly: true } }), true)}>改用描述</button></div> : null}
       {script.character.useDescriptionOnly && script.character.image ? <div className="sn-hint"><Icon name="check" size="xs" /><span>已改用角色文字描述，图片不会发送</span><button type="button" className="linkbtn" onClick={() => setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, useDescriptionOnly: false } }), true)}>恢复用图</button></div> : null}
     </div> : null}
-    {entry === 'manual' ? <div className="sn-manual-note" data-script-manual-note><Icon name="pencil" size="s" /><span>手写模式不调用模型，不需要参考图或余额。</span><button type="button" className="btn thin solid" data-script-open-manual onClick={() => window.dispatchEvent(new CustomEvent('cn:scriptdoc', { detail: { id: node.id, stage: 1 } }))}>打开手写编辑器</button></div> : null}
-    {entry === 'script' ? <textarea ref={inputRef} className="sn-demand" data-script-input rows={expanded ? 8 : 3} placeholder="描述剧情片段、故事，为你生成分镜脚本" value={script.sourceScript} onChange={(e) => { const v = e.target.value; setScript(store, node.id, (s) => ({ ...s, sourceScript: v })); setLocalError(''); }} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }} /> : null}
-    {entry === 'character' ? <textarea ref={inputRef} className="sn-demand" data-script-input rows={expanded ? 6 : 3} placeholder="故事要求：这个角色发生了什么、想要什么氛围和镜头节奏" value={script.requirement} onChange={(e) => { const v = e.target.value; setScript(store, node.id, (s) => ({ ...s, requirement: v })); setLocalError(''); }} onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }} /> : null}
-    {(localError || script.split.error) ? <div className="sn-err" data-script-error><Icon name="alert" size="xs" /><span>{localError || script.split.error}</span></div> : null}
-    <div className="sn-panel-foot">
+    {(localError || script.split.error) ? <div className="sn-err" data-script-error {...(entry === 'character' && localError ? { 'data-char-hint': '' } : {})}><Icon name="alert" size="xs" /><span>{localError || script.split.error}</span></div> : null}
+    </div>
+    {entry !== 'manual' ? <div className="sn-panel-foot">
       <label className="sn-model"><span>文本模型</span><select data-script-model value={modelId} onChange={(e) => { const v = e.target.value; setScript(store, node.id, (s) => ({ ...s, model: v })); }}>{!models.length ? <option value="">暂无可用文本模型</option> : null}{models.map((m) => <option key={m.id} value={m.id}>{m.name}{m.vision ? ' · 可看图' : ''}</option>)}</select></label>
       <span className="sn-price" data-script-quote>{quote != null ? `预计 ${quote} 积分` : '暂无报价'}</span>
       <span className="sp" />
-      <button type="button" className="sn-submit" data-script-submit disabled={busyAll || (entry === 'manual') || !!script.pendingReplace} onClick={() => void submit()}>{busyAll ? '生成中…' : script.pendingReplace ? '请先确认替换' : '生成分镜脚本'}</button>
-    </div>
+      <button type="button" className="sn-submit" data-script-submit disabled={busyAll || !!script.pendingReplace} onClick={() => void submit()}>{busyAll ? '生成中…' : script.pendingReplace ? '请先确认替换' : '生成分镜'}<Icon name="up" size="xs" /></button>
+    </div> : null}
   </div>;
 }
 

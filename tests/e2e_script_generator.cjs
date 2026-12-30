@@ -204,12 +204,15 @@ async function pickCanvasImage(page, anchorKey, nodeId) {
     check('空态节点三行入口与下方输入面板完整显示', await page.locator('.scriptnode-wrap [data-script-entry]').count() === 3 && await page.locator('[data-script-panel]').count() === 1, {});
     const design = await page.evaluate(() => { const body = document.querySelector('.scriptnode-wrap .snbody'); const panel = document.querySelector('#gp.sn-gp'); const entry = document.querySelector('.sn-entry'); const cs = (el) => (el ? getComputedStyle(el) : null); return { font: cs(entry)?.fontFamily || '', nodeBlur: cs(body)?.backdropFilter || cs(body)?.webkitBackdropFilter || '', panelBlur: cs(panel)?.backdropFilter || cs(panel)?.webkitBackdropFilter || '', nodeRadius: cs(body)?.borderRadius || '', entryHeight: cs(entry)?.height || '', entryRadius: cs(entry)?.borderRadius || '' }; });
     check('节点与输入面板采用 Shotpad Glass v2 材质、Geist 字体与统一圆角', /Geist/.test(design.font) && /blur\(/.test(design.nodeBlur) && /blur\(/.test(design.panelBlur) && design.nodeRadius === '16px' && design.entryHeight === '44px' && design.entryRadius === '12px', design);
-    await page.locator('[data-script-tab="script"]').focus();
-    await page.keyboard.press('ArrowRight'); await page.waitForTimeout(160);
+    await page.locator('[data-script-entry="script"]').focus();
+    await page.keyboard.press('ArrowDown'); await page.waitForTimeout(120);
+    const focusedEntry = await page.evaluate(() => (document.activeElement && document.activeElement.getAttribute && document.activeElement.getAttribute('data-script-entry')) || '');
+    await page.keyboard.press('Enter'); await page.waitForTimeout(220);
     const entryArrow = await page.evaluate((id) => window.__cn.node(id).data.scriptGenerator.entry, scriptId);
-    check('入口分段控件支持方向键切换（Shotpad 交互）', entryArrow === 'character', entryArrow);
-    await page.locator('[data-script-tab="character"]').focus();
-    await page.keyboard.press('ArrowLeft'); await page.waitForTimeout(160);
+    check('空态三入口支持方向键移动焦点、Enter 选择（不再有重复 tabs）', focusedEntry === 'character' && entryArrow === 'character' && (await page.locator('[data-script-panel] [data-script-tab]').count()) === 0, { focusedEntry, entryArrow });
+    await page.locator('[data-script-entry="character"]').focus();
+    await page.keyboard.press('ArrowUp'); await page.waitForTimeout(120);
+    await page.keyboard.press('Enter'); await page.waitForTimeout(220);
     check('方向键切回剧本入口后状态一致', await page.evaluate((id) => window.__cn.node(id).data.scriptGenerator.entry, scriptId) === 'script', {});
     // 截图：空态（面板与节点互不遮挡；1280 / 1920）
     await placeNode(page, scriptId, { left: 120, top: 150 });
@@ -301,7 +304,9 @@ async function pickCanvasImage(page, anchorKey, nodeId) {
     const promptState = await page.evaluate((id) => { const s = window.__cn.node(id).data.scriptGenerator; return s.shots.map((x) => ({ id: x.id, sp: x.staticPrompt, vp: x.videoPrompt, ss: x.staticMeta && x.staticMeta.source })); }, scriptId);
     check('本地组合无需模型即可生成静态 / 动态提示词，静态词不含对白音效时长', promptState.every((x) => x.sp && x.vp && x.ss === 'local') && !promptState[0].sp.includes('别走') && !promptState[0].sp.includes('雨声') && !promptState[0].sp.includes('5'), promptState);
     check('本地组合不产生模型请求', calls.llm.length === llmBeforeManual, calls.llm.length);
-    // 手动改静态词一，用于后续 AI 接受 / 放弃验证
+    // 手动改静态词一，用于后续 AI 接受 / 放弃验证（左侧目录切到当前编辑镜头）
+    await page.locator(`[data-script-shotlist-row="${shot1Id}"] .sn-shotrow-main`).click();
+    await page.waitForFunction((sid) => { const el = document.querySelector('[data-script-prompt-shot]'); return el && el.getAttribute('data-script-prompt-shot') === sid; }, shot1Id);
     const staticInput1 = page.locator(`[data-script-prompt-shot="${shot1Id}"] [data-script-static-input]`);
     await staticInput1.fill('手写静态词一：雨夜红伞');
     await staticInput1.evaluate((el) => el.blur()); await page.waitForTimeout(250);
@@ -310,14 +315,17 @@ async function pickCanvasImage(page, anchorKey, nodeId) {
     const optText = await page.locator('#modal [data-script-optimize-confirm]').innerText();
     check('AI 优化确认框先展示范围与现有报价', optText.includes('镜头 1') && optText.includes('镜头 2') && optText.includes('静态词 + 动态词') && optText.includes('预计 6 积分'), optText);
     await page.locator('[data-script-optimize-run]').click();
-    await page.locator('[data-script-suggestion="static"]').first().waitFor({ state: 'visible', timeout: 8000 });
+    await page.locator(`[data-script-prompt-shot="${shot1Id}"] [data-script-suggestion="static"]`).waitFor({ state: 'visible', timeout: 8000 });
     await page.waitForTimeout(300);
     const llmAfterOpt = calls.llm.length;
     check('AI 优化走现有文本通道且只请求一次', llmAfterOpt === llmBeforeManual + 1, calls.llm.length);
     // 接受第一镜静态建议
     await page.locator(`[data-script-prompt-shot="${shot1Id}"] [data-script-sugg-accept="static"]`).click();
     await page.waitForTimeout(200);
-    // 手动修改第二镜静态词，再放弃第二镜建议 -> 手改保留
+    // 切到第二镜：手动修改第二镜静态词，再放弃第二镜建议 -> 手改保留，切镜不丢草稿
+    await page.locator(`[data-script-shotlist-row="${shot2Id}"] .sn-shotrow-main`).click();
+    await page.waitForFunction((sid) => { const el = document.querySelector('[data-script-prompt-shot]'); return el && el.getAttribute('data-script-prompt-shot') === sid; }, shot2Id);
+    await page.waitForTimeout(160);
     const staticInput2 = page.locator(`[data-script-prompt-shot="${shot2Id}"] [data-script-static-input]`);
     await staticInput2.fill('手写静态词二：路灯倒影');
     await staticInput2.evaluate((el) => el.blur()); await page.waitForTimeout(250);
@@ -327,6 +335,8 @@ async function pickCanvasImage(page, anchorKey, nodeId) {
     const afterOpt = await page.evaluate((id) => { const s = window.__cn.node(id).data.scriptGenerator; return { s1: s.shots[0].staticPrompt, s2: s.shots[1].staticPrompt, sugg1: !!s.suggestions[s.shots[0].id], sugg2: !!s.suggestions[s.shots[1].id] }; }, scriptId);
     check('AI 建议逐行接受/放弃，接受才写入，放弃保留手改内容', afterOpt.s1.startsWith('AI 静态优化') && afterOpt.s2 === '手写静态词二：路灯倒影' && afterOpt.sugg2 === false, afterOpt);
     check('AI 优化过程没有产生图片/视频付费请求', calls.image.length === 0 && calls.video.length === 0, { image: calls.image.length, video: calls.video.length });
+    await page.locator(`[data-script-shotlist-row="${shot1Id}"] .sn-shotrow-main`).click();
+    await page.waitForTimeout(200);
     await shotBoth(page, '04-step3-prompts', async () => { const el = page.locator('[data-scriptdoc] [data-script-scroll]'); await el.evaluate((x) => { x.scrollTop = 0; }); });
 
     // 5. 保存、退出、收起状态、重开与重载

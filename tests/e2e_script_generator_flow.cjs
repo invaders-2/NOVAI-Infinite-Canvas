@@ -217,6 +217,9 @@ async function pickCanvasImage(page, anchorKey, nodeId) { await page.locator(anc
     check('导出复用 CSV：中文、多行、引号完整保留', csv.startsWith('\uFEFF镜号,时长,画面描述') && csv.includes('红伞') && csv.includes('"他说：""别走""\n然后转身"'), csv.slice(0, 260));
     // 剧本入口：成功后先预览差异再确认替换；取消 / 无效返回 / 失败 / 空返回均保留原稿
     await select(page, scriptId); await place(page, scriptId, 90, 130);
+    // 有稿后不再自动弹出重新生成面板：从工具栏「重新生成」进入来源编辑，再切换到剧本入口
+    await page.locator('#ntb [data-tb="script-regen"]').click();
+    await page.locator(`[data-script-panel="${scriptId}"]`).waitFor({ state: 'visible', timeout: 5000 });
     await page.locator('[data-script-panel] [data-script-tab="script"]').click(); await page.waitForTimeout(200);
     await page.locator('[data-script-input]').fill('新剧本：红伞在雨夜被风吹走');
     const llmStart = calls.llm.length; const beforeReplaceIds = await page.evaluate((id) => window.__cn.node(id).data.scriptGenerator.shots.map((x) => x.id), scriptId);
@@ -252,7 +255,9 @@ async function pickCanvasImage(page, anchorKey, nodeId) { await page.locator(anc
     const charScriptId = await page.evaluate(() => window.__cn.state.doc.nodes.filter((n) => n.data && n.data.scriptGenerator).slice(-1)[0].id);
     await place(page, charScriptId, 120, 100);
     await page.locator(`.scriptnode-wrap[data-id="${charScriptId}"] [data-script-entry="character"]`).click(); await page.waitForTimeout(300);
-    check('角色入口未提供角色信息时就地提示', await page.locator('[data-char-hint]').isVisible().catch(() => false), {});
+    const charHintBefore = await page.locator('[data-char-hint]').count();
+    await page.locator('[data-script-submit]').click(); await page.waitForTimeout(200);
+    check('角色入口空输入不提前报错，提交后才就地提示缺项', charHintBefore === 0 && await page.locator('[data-char-hint]').isVisible().catch(() => false), { charHintBefore });
     await page.locator('[data-script-char-name]').fill('阿青'); await page.locator('[data-script-char-desc]').fill('短发，穿深色风衣，随身带一把红伞');
     await page.locator('[data-script-input]').fill('雨夜街头，阿青遇见旧友');
     await page.waitForTimeout(150);
@@ -261,6 +266,9 @@ async function pickCanvasImage(page, anchorKey, nodeId) { await page.locator(anc
     await page.waitForFunction((id) => { const s = window.__cn.node(id).data.scriptGenerator; return s.shots.length === 3 && s.split.status !== 'running'; }, charScriptId, { timeout: 10000 });
     const charState = await page.evaluate((id) => { const s = window.__cn.node(id).data.scriptGenerator; const a = s.assets.find((x) => x.kind === 'character'); return { entry: s.entry, shots: s.shots.length, asset: a ? { id: a.id, name: a.name, desc: a.description } : null, shotAssets: s.shots.map((x) => x.assetIds), charAssetId: s.character.assetId }; }, charScriptId);
     check('角色入口无图有描述可生成，同一角色资产稳定关联多镜', charState.entry === 'character' && charState.shots === 3 && charState.asset && charState.asset.name === '阿青' && charState.charAssetId === charState.asset.id && charState.shotAssets.every((a) => a.includes(charState.asset.id)) && calls.llm.length === llmBeforeChar + 1, charState);
+    // 有稿后不再常驻重新生成面板：从工具栏「重新生成」回到角色来源编辑
+    await page.locator('#ntb [data-tb="script-regen"]').click();
+    await page.locator(`[data-script-panel="${charScriptId}"]`).waitFor({ state: 'visible', timeout: 5000 });
     // 上传角色图 -> 选无视觉模型 -> 提示并改用描述
     await page.locator('[data-script-add-char-image]').click(); await page.locator('[data-script-image-source]').waitFor({ state: 'visible', timeout: 5000 });
     await page.locator('[data-script-image-source] [data-script-file-input]').setInputFiles(path.join(DATA_DIR, 'assets/input/char.png'));

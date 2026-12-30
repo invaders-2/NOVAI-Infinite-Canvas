@@ -119,6 +119,8 @@ export function SelectionUI() {
    * 这样拖动画布时工具条和生成面板一个字节的 React 都不用跑。
    */
   const applyRef = useRef<() => void>(() => undefined);
+  /** 脚本输入面板：记录上一次「节点 + 面板形态」，只在首次创建 / 主动展开 / 切换入口时做一次最小平移。 */
+  const scriptPanRef = useRef<{ id: string; key: string } | null>(null);
   applyRef.current = () => {
     const tbEl = tbRef.current, gpEl = gpRef.current, srEl = srRef.current;
     if (!node || (!tbEl && !gpEl)) return;
@@ -127,29 +129,104 @@ export function SelectionUI() {
     // 左侧竖排工具栏（#lb）所在的高度范围内，浮层不压到它上面：左边界让到工具栏右侧
     const lb = (tbEl || gpEl)?.closest(".cn-root")?.querySelector("#lb")?.getBoundingClientRect();
     const minLeft = (top: number, h: number) => (lb && lb.width && top < lb.bottom - sr.top && top + h > lb.top - sr.top ? Math.max(8, lb.right - sr.left + 8) : 8);
-    // 宽度用 FloatMenuBar 记下的「折叠基准宽」：offsetWidth 在悬停展开时是展开宽，拿它算 left 会让
-    // store 更新 / 重渲染后整条突然左跳（原先是 17px 的已知 bug）。
     if (tbEl) { const tw = Number(tbEl.dataset.fmBaseW) || tbEl.offsetWidth, th = tbEl.offsetHeight; const ty = a.y - sr.top - 60; const top = Math.max(8, ty); tb = ty > sr.height - 60 || b.y < sr.top ? { left: -9999, top: -9999 } : { left: clamp(cx - tw / 2, minLeft(top, th), sr.width - tw - 8), top }; }
     const srH = srEl ? srEl.offsetHeight + 10 : 0; let strip: { left: number; top: number; width: number } | null = null;
+    const gpHasContent = !!gpEl && (!!gpEl.firstElementChild || !isScriptNode(node));
     if (gpEl) {
-      const gh = gpEl.offsetHeight;
-      // 宽度按容器（#stage）算：左侧竖排工具栏会让 left 至少让到它右边，居中后再把宽度收进剩余空间，
-      // 否则窄屏 / 助手面板打开时 right 会越出 #stage 被 overflow:hidden 裁掉，发送键点不到
-      const natural = Math.min(640, Math.max(280, sr.width - 16));
-      let width = natural;
-      let top = b.y - sr.top + 14 + srH;
-      const safeB = gpEl.closest(".cn-root.in-win") ? 76 : 8; /* 嵌在系统窗口里：底部给会弹出的 Dock 让位 */
-      if (isScriptNode(node)) {
-        // 脚本输入面板：优先放在节点下方；下方放不下就翻到节点上方，绝不盖住节点里正在输入 / 可点的入口
-        const below = top, above = a.y - sr.top - gh - 14;
-        if (below + gh <= sr.height - safeB) top = below;
-        else if (above >= 8) top = above;
-        else top = Math.max(8, Math.min(below, sr.height - gh - safeB));
-      } else if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB);
-      let left = clamp(cx - width / 2, minLeft(top, gh), Math.max(minLeft(top, gh), sr.width - width - 8));
-      if (left + width > sr.width - 8) width = Math.max(240, sr.width - left - 8);
-      gp = { left, top, ...(width < natural ? { width } : {}) };
-      if (srEl) strip = { left, top: top - srH, width };
+      if (!gpHasContent) { gpEl.style.maxHeight = ""; delete gpEl.dataset.docked; delete gpEl.dataset.panelMode; }
+      if (isScriptNode(node) && gpHasContent) {
+        // ---------- 脚本输入面板：按真实可用舞台定位，优先到节点下方，不盖住节点与三入口 ----------
+        const root = gpEl.closest(".cn-root");
+        const rectIn = (sel: string) => { const el = root?.querySelector(sel) as HTMLElement | null; if (!el) return null; const cs = getComputedStyle(el); if (cs.display === "none" || cs.visibility === "hidden") return null; const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 ? r : null; };
+        let topSafe = 8;
+        for (const sel of ["#tl", "#tr"]) { const r = rectIn(sel); if (r) topSafe = Math.max(topSafe, r.bottom - sr.top + 10); }
+        let bottomEdge = sr.height - (root?.classList.contains("in-win") ? 76 : 16);
+        for (const sel of ["#zb", "#hint", "#orb", "[data-timeline-dock]"]) { const r = rectIn(sel); if (!r) continue; if (r.top > sr.top + sr.height * 0.5) bottomEdge = Math.min(bottomEdge, r.top - sr.top - 12); }
+        bottomEdge = Math.max(topSafe + 120, bottomEdge);
+        // 先按建议宽度量真实高度，再决定放置形态
+        const naturalW = Math.min(624, Math.max(300, sr.width - 24));
+        const wantW = naturalW + "px";
+        if (gpEl.style.width !== wantW) gpEl.style.width = wantW;
+        gpEl.style.maxHeight = ""; delete gpEl.dataset.docked;
+        const gh = gpEl.offsetHeight || 168;
+        let width = naturalW;
+        const nodeTop0 = a.y - sr.top; const cardBottom0 = b.y - sr.top;
+        const panelEntry = gpEl.querySelector(".sn-panel")?.getAttribute("data-entry") || "";
+        const panelExpanded = !!gpEl.querySelector(".sn-panel.expanded");
+        const panelKey = panelEntry + ":" + (panelExpanded ? "1" : "0") + ":" + Math.round(gh);
+        const allowPan = !scriptPanRef.current || scriptPanRef.current.id !== node.id || scriptPanRef.current.key !== panelKey;
+        if (allowPan) scriptPanRef.current = { id: node.id, key: panelKey };
+        const comboH = (cardBottom0 - nodeTop0) + 14 + gh;
+        const availH = bottomEdge - topSafe;
+        let shiftX = 0, shiftY = 0;
+        const nodeW = b.x - a.x; const nodeH = cardBottom0 - nodeTop0;
+        const minX = 8, maxX = sr.width - 8;
+        if (allowPan) {
+          // 首次创建 / 主动展开：只做最小幅度视口平移，让节点与面板（或至少节点）完整可见；不改节点坐标、不缩放
+          if (comboH <= availH && naturalW <= sr.width - 16) {
+            const comboLeft = cx - naturalW / 2, comboRight = cx + naturalW / 2;
+            if (comboLeft < minX) shiftX = minX - comboLeft;
+            else if (comboRight > maxX) shiftX = maxX - comboRight;
+            if (nodeTop0 < topSafe) shiftY = topSafe - nodeTop0;
+            else if (nodeTop0 + comboH > bottomEdge) shiftY = bottomEdge - (nodeTop0 + comboH);
+          } else {
+            if (nodeH <= availH) {
+              if (nodeTop0 < topSafe) shiftY = topSafe - nodeTop0;
+              else if (nodeTop0 + nodeH > bottomEdge) shiftY = bottomEdge - (nodeTop0 + nodeH);
+            }
+            if (nodeW <= sr.width - 16) {
+              const nl = a.x - sr.left, nr = b.x - sr.left;
+              if (nl < minX) shiftX = minX - nl;
+              else if (nr > maxX) shiftX = maxX - nr;
+            }
+          }
+          if (shiftX || shiftY) {
+            const v = store.state.view;
+            store.setView({ ...v, x: v.x + shiftX, y: v.y + shiftY });
+          }
+        }
+        const nodeTop = nodeTop0 + shiftY, cardBottom = cardBottom0 + shiftY;
+        const cxAdj = cx + shiftX; const nodeLeft = a.x - sr.left + shiftX; const nodeRight = b.x - sr.left + shiftX;
+        const belowTop = cardBottom + 14; const aboveBottom = nodeTop - 14;
+        let mode: "below" | "above" | "side-right" | "side-left" | "dock" = "below";
+        let top = belowTop; let left = 0;
+        if (belowTop + gh <= bottomEdge && cardBottom + 14 >= topSafe) { mode = "below"; top = belowTop; }
+        else if (aboveBottom - gh >= topSafe) { mode = "above"; top = aboveBottom - gh; }
+        else {
+          // 用户把节点拖到边角：优先避让到有空间的一侧；两侧都放不下就用可关闭的停靠面板
+          const sideTop = clamp(nodeTop, topSafe, Math.max(topSafe, bottomEdge - gh));
+          const leftBound = minLeft(sideTop, gh);
+          const rightSpace = sr.width - 8 - (nodeRight + 14);
+          const leftSpace = nodeLeft - 14 - leftBound;
+          const minSideW = 360;
+          if (rightSpace >= minSideW) { mode = "side-right"; width = Math.min(naturalW, rightSpace); left = nodeRight + 14; top = sideTop; }
+          else if (leftSpace >= minSideW) { mode = "side-left"; width = Math.min(naturalW, leftSpace); left = nodeLeft - 14 - width; top = sideTop; }
+          else { mode = "dock"; width = Math.min(naturalW, Math.max(280, sr.width - 24)); left = sr.width - width - 12; top = topSafe; }
+        }
+        if (mode === "below" || mode === "above") {
+          left = clamp(cxAdj - width / 2, minLeft(top, gh), Math.max(minLeft(top, gh), sr.width - width - 8));
+          if (left + width > sr.width - 8) width = Math.max(240, sr.width - left - 8);
+        }
+        if (mode === "dock") {
+          gpEl.style.maxHeight = Math.max(140, bottomEdge - topSafe) + "px";
+          gpEl.dataset.docked = "1";
+        }
+        gpEl.dataset.panelMode = mode;
+        gp = { left, top, width };
+      } else if (gpHasContent) {
+        const gh = gpEl.offsetHeight;
+        // 宽度按容器（#stage）算：左侧竖排工具栏会让 left 至少让到它右边，居中后再把宽度收进剩余空间，
+        // 否则窄屏 / 助手面板打开时 right 会越出 #stage 被 overflow:hidden 裁掉，发送键点不到
+        const natural = Math.min(640, Math.max(280, sr.width - 16));
+        let width = natural;
+        let top = b.y - sr.top + 14 + srH;
+        const safeB = gpEl.closest(".cn-root.in-win") ? 76 : 8; /* 嵌在系统窗口里：底部给会弹出的 Dock 让位 */
+        if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB);
+        let left = clamp(cx - width / 2, minLeft(top, gh), Math.max(minLeft(top, gh), sr.width - width - 8));
+        if (left + width > sr.width - 8) width = Math.max(240, sr.width - left - 8);
+        gp = { left, top, ...(width < natural ? { width } : {}) };
+        if (srEl) strip = { left, top: top - srH, width };
+      }
     }
     setBox(tbEl, tb); setBox(gpEl, gp); setBox(srEl, strip);
   };
@@ -159,6 +236,17 @@ export function SelectionUI() {
     const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; applyRef.current(); }); });
     return () => { off(); if (raf) cancelAnimationFrame(raf); };
   }, [store]);
+  // 面板展开 / 切换入口 / 字体加载 / 窗口尺寸变化后重算位置；输入时只重算，不再平移视口
+  useEffect(() => {
+    const gp = gpRef.current; if (!gp) return;
+    let raf = 0; let alive = true;
+    const kick = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; applyRef.current(); }); };
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(kick) : null; ro?.observe(gp);
+    window.addEventListener("resize", kick);
+    const fonts = (document as Document & { fonts?: FontFaceSet }).fonts;
+    if (fonts && fonts.ready) void fonts.ready.then(() => { if (alive) kick(); });
+    return () => { alive = false; ro?.disconnect(); window.removeEventListener("resize", kick); if (raf) cancelAnimationFrame(raf); };
+  }, [node?.id]);
   // 选区级加号：只在多选（框选 / ⇧ 多选）时出现，位置是选中节点包围盒（含标题 24px）的右边 +64px、垂直居中。
   // 单选走原工程那套单击选中态（描边 + 工具条 + 面板），右侧不再挂这颗加号。
   const selNodes = chromeOn ? [...sel].map((x) => doc.nodes.find((n) => n.id === x)).filter((n): n is CanvasNode => !!n) : [];
@@ -524,13 +612,14 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 复制与导入走自定义事件交回 TableNodeBody，那里才有 CsvImportDialog 和 csvFromTable。
   else if (node.kind === "table" && isScriptNode(node)) {
     const script = scriptOf(node); const filled = script.shots.length > 0;
-    items = [
-      <FloatMenuButton key="script-edit" icon="expand" label={filled ? "编辑脚本" : "编辑"} title="打开全屏脚本编辑器（确认镜头 → 准备资产 → 合成提示词）" data={{ "data-tb": "script-edit", "data-tip": "编辑脚本" }} onClick={() => window.dispatchEvent(new CustomEvent("cn:scriptdoc", { detail: { id: node.id } }))} />,
+    // 空态只保留节点里的三个入口；出图 / 配置视频 / 导出等无内容可用的动作不出现
+    items = filled ? [
+      <FloatMenuButton key="script-edit" icon="expand" label="编辑脚本" title="打开全屏脚本编辑器（确认镜头 → 准备资产 → 合成提示词）" data={{ "data-tb": "script-edit", "data-tip": "编辑脚本" }} onClick={() => window.dispatchEvent(new CustomEvent("cn:scriptdoc", { detail: { id: node.id } }))} />,
       <FloatMenuButton key="script-regen" icon="redo" label="重新生成" title="打开输入面板重新生成分镜（旧稿先预览差异再确认替换；可选手写保留草稿）" data={{ "data-tb": "script-regen", "data-tip": "重新生成" }} onClick={() => { store.setUI({ sel: new Set([node.id]) }); window.setTimeout(() => window.dispatchEvent(new CustomEvent("cn:script-focus", { detail: { id: node.id, entry: script.entry === "character" ? "character" : "script" } })), 40); }} />,
-      <FloatMenuButton key="script-image" icon="image" label="配置分镜图" title="选择镜头并连接 / 复用图片节点，先看任务预览；不提交模型请求" disabled={!filled} data={{ "data-tb": "script-image", "data-tip": "配置分镜图" }} onClick={() => openScriptConfigure(ctl, node.id, "image", script.shots.map((s) => s.id))} />,
-      <FloatMenuButton key="script-video" icon="video" label="配置视频" title="选择镜头并连接 / 复用视频节点，核对首帧、动态词、时长与比例" disabled={!filled} data={{ "data-tb": "script-video", "data-tip": "配置视频" }} onClick={() => openScriptConfigure(ctl, node.id, "video", script.shots.map((s) => s.id))} />,
-      <FloatMenuButton key="script-export" icon="download" label="导出脚本" title="导出为 CSV（复用现有 CSV 规则，保留中文、多行与引号）" disabled={!filled} data={{ "data-tb": "script-export", "data-tip": "导出脚本" }} onClick={() => exportScriptCsv(store, node.id)} />,
-    ];
+      <FloatMenuButton key="script-image" icon="image" label="配置分镜图" title="选择镜头并连接 / 复用图片节点，先看任务预览；不提交模型请求" data={{ "data-tb": "script-image", "data-tip": "配置分镜图" }} onClick={() => openScriptConfigure(ctl, node.id, "image", script.shots.map((s) => s.id))} />,
+      <FloatMenuButton key="script-video" icon="video" label="配置视频" title="选择镜头并连接 / 复用视频节点，核对首帧、动态词、时长与比例" data={{ "data-tb": "script-video", "data-tip": "配置视频" }} onClick={() => openScriptConfigure(ctl, node.id, "video", script.shots.map((s) => s.id))} />,
+      <FloatMenuButton key="script-export" icon="download" label="导出脚本" title="导出为 CSV（复用现有 CSV 规则，保留中文、多行与引号）" data={{ "data-tb": "script-export", "data-tip": "导出脚本" }} onClick={() => exportScriptCsv(store, node.id)} />,
+    ] : [];
   }
   else if (node.kind === "table") {
     const gens = downstreamGens(store.state.doc, node.id);
