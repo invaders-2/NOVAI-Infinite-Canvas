@@ -157,7 +157,7 @@ function ensureAssets() {
         if ((await magnetBtn.getAttribute('aria-pressed')) !== 'false') { await magnetBtn.click(); await sleep(300); }
         await lock('text');
         const beforeMove = await clipsOf(tlId);
-        await dragClip('B', 70);
+        await dragClip('B', Math.round((await clipBox('B')).w / 4 * 1.0)); // 按当前自动适配缩放拖动 1 秒（默认缩放已随内容自适应，不再用固定像素）
         const afterMove = await clipsOf(tlId);
         const b0 = beforeMove.find((c) => c.id === 'B'); const b1 = afterMove.find((c) => c.id === 'B');
         const t0 = beforeMove.find((c) => c.id === 'T1'); const t1 = afterMove.find((c) => c.id === 'T1');
@@ -225,10 +225,10 @@ function ensureAssets() {
         await page.locator('[data-tl=link-settings]').click(); await sleep(250);
         const linkColorDisabled = await page.locator('.tle-linkmenu [data-linkopt=color]').isDisabled().catch(() => false);
         const linkColorText = await page.locator('.tle-linkmenu [data-linkopt=color]').innerText().catch(() => '');
-        check('⑧ 联动设置：调色轨明确禁用标注 P1 未实现', linkColorDisabled && /P1|未实现/.test(linkColorText), { linkColorDisabled, linkColorText: linkColorText.replace(/\s+/g, ' ').slice(0, 40) });
-        await page.locator('.tle-linkmenu [data-linkopt=subtitle]').click(); await sleep(250);
+        check('⑧ 联动设置：调色轨禁用并简洁标注即将上线', linkColorDisabled && /即将上线|暂不可用/.test(linkColorText), { linkColorDisabled, linkColorText: linkColorText.replace(/\s+/g, ' ').slice(0, 40) });
+        await page.locator('.tle-linkmenu [data-linkopt=subtitle]').click(); await sleep(120); await page.locator('[data-linkopt-ok]').click(); await sleep(250);
         const prePart = await clipsOf(tlId);
-        await dragClip('B', 60);
+        await dragClip('B', Math.round((await clipBox('B')).w / 4 * 0.8)); // 按当前自动适配缩放拖动 0.8 秒
         const postPart = await clipsOf(tlId);
         const s2p0 = prePart.find((c) => c.id === 'S2'); const s2p1 = postPart.find((c) => c.id === 'S2');
         const bgmp0 = prePart.find((c) => c.id === 'BGM2'); const bgmp1 = postPart.find((c) => c.id === 'BGM2');
@@ -237,7 +237,7 @@ function ensureAssets() {
         await undo();
         // 重新打开字幕联动
         await page.locator('[data-tl=link-settings]').click(); await sleep(200);
-        await page.locator('.tle-linkmenu [data-linkopt=subtitle]').click(); await sleep(200);
+        await page.locator('.tle-linkmenu [data-linkopt=subtitle]').click(); await sleep(120); await page.locator('[data-linkopt-ok]').click(); await sleep(200);
         if ((await magnetBtn.getAttribute('aria-pressed')) !== 'true') { await magnetBtn.click(); await sleep(300); }
 
         // ⑨ 跨镜头长音频 + 跨镜头画中画：移动/删除主轨后都保留（不误删、不强行跟随）

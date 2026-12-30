@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const { chromium, request } = require('playwright');
+const { execFileSync } = require('child_process');
 const BASE = (process.env.NOVAI_BASE || 'http://127.0.0.1:3951').replace(/\/$/, '');
 if (/:3000(\D|$)/.test(BASE)) { console.error('拒绝使用 3000 正式端口'); process.exit(2); }
 const OUT = process.env.P0_OUT || path.join(__dirname, '..', '_verify', 'timeline-p0-3951');
@@ -47,6 +48,10 @@ async function fitNode(page, id, k) {
 }
 (async () => {
     const api = await request.newContext({ baseURL: BASE });
+    // 真实独立音频（非静音）：ffmpeg 生成 8s 正弦 WAV，data URL 交给音频节点与音频轨；不再用静音视频冒充音频
+    const wavPath = '/tmp/p0r3-verify-' + Date.now() + '.wav';
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=8', '-c:a', 'pcm_s16le', wavPath]);
+    const wavDataUrl = 'data:audio/wav;base64,' + fs.readFileSync(wavPath).toString('base64');
     const created = await api.post('/api/canvases', { data: { title: 'P0-TIMELINE-' + Date.now(), kind: 'classic' } });
     if (created.status() !== 200) throw new Error('创建临时画布失败：' + created.status());
     const canvasId = (await created.json()).canvas.id;
@@ -60,22 +65,22 @@ async function fitNode(page, id, k) {
         await page.waitForFunction(() => !!(window.__cn && window.__cn.state && window.__cn.state.doc), null, { timeout: 30000 });
         await sleep(700);
         // 注入真实静态素材节点 + 剪辑时间线节点
-        const ids = await page.evaluate(() => {
+        const ids = await page.evaluate((wavDataUrl) => {
             const st = window.__cn;
-            const img = st.newNode('image', 30, 40, { title: '官网静帧', uploaded: true, hist: [{ url: '/static/images/timeline/glasses.mp4', w: 1280, h: 720 }] });
+            const img = st.newNode('image', 30, 40, { title: '人物剧照', uploaded: true, hist: [{ url: '/static/images/templates/char-three.jpg', w: 1280, h: 720 }] });
             const vid = st.newNode('video', 30, 300, { title: '官网样片', uploaded: true, hist: [{ url: '/static/images/templates/product-video.mp4', dur: 6, w: 1280, h: 720 }] });
             const vid2 = st.newNode('video', 30, 520, { title: '空镜', uploaded: true, hist: [{ url: '/static/images/market/showcase-kling.mp4', dur: 5, w: 1280, h: 720 }] });
-            const aud = st.newNode('audio', 30, 740, { title: '配乐', uploaded: true, hist: [{ url: '/static/images/timeline/glasses.mp4', dur: 2 }] });
+            const aud = st.newNode('audio', 30, 740, { title: '配乐', uploaded: true, hist: [{ url: wavDataUrl, dur: 8 }] });
             const tl = { id: 'tl-p0-3951', kind: 'timeline', x: 360, y: 40, w: 760, h: 428, text: '剪辑时间线', clips: [] };
             st.addNodes([img, vid, vid2, aud, tl], [], { select: false });
             return { img: img.id, vid: vid.id, vid2: vid2.id, aud: aud.id, tl: tl.id };
-        });
+        }, wavDataUrl);
         await sleep(600);
         const clipsBase = [
             { id: 'c1', sourceNodeId: '', url: '/static/images/templates/product-video.mp4', mediaKind: 'video', inPoint: 0, outPoint: 4, order: 0, title: '官网样片', trans: 'fade', transMs: 500, tf: { x: 0.5, y: 0.5, s: 1, o: 1, r: 0 } },
             { id: 'c2', sourceNodeId: '', url: '/static/images/market/showcase-kling.mp4', mediaKind: 'video', inPoint: 0, outPoint: 4, order: 1, title: '空镜', trans: 'dissolve', transMs: 500 },
             { id: 'c3', sourceNodeId: '', url: '/static/images/timeline/glasses.mp4', mediaKind: 'video', inPoint: 0, outPoint: 2, order: 2, title: '官网镜头', trans: 'wipe', transMs: 400 },
-            { id: 'a1', sourceNodeId: '', url: '/static/images/timeline/glasses.mp4', mediaKind: 'audio', inPoint: 0, outPoint: 6, order: 0, title: '背景音乐', volume: 0.35, fadeIn: 500, fadeOut: 500, duck: 0.4 },
+            { id: 'a1', sourceNodeId: '', url: wavDataUrl, mediaKind: 'audio', inPoint: 0, outPoint: 6, order: 0, title: '背景音乐', volume: 0.35, fadeIn: 500, fadeOut: 500, duck: 0.4 },
             { id: 'o1', sourceNodeId: '', url: '/static/images/timeline/glasses.mp4', mediaKind: 'video', inPoint: 0, outPoint: 3, order: 0, layer: 'overlay', start: 1.2, title: '画中画', tf: { x: 0.76, y: 0.26, s: 0.36, o: 1, r: 0 } },
             { id: 's1', sourceNodeId: '', mediaKind: 'video', url: '', inPoint: 0, outPoint: 2, order: 0, type: 'subtitle', text: '每天一杯，刚刚好', start: 0.5, end: 3.4 },
             { id: 's2', sourceNodeId: '', mediaKind: 'video', url: '', inPoint: 0, outPoint: 2, order: 1, type: 'subtitle', text: 'Shotpad 时间剪辑', start: 4, end: 7.2 },
@@ -131,7 +136,7 @@ async function fitNode(page, id, k) {
         check('主轨联动开关独立关闭', await sw('link').getAttribute('aria-pressed') === 'false' && await sw('snap').getAttribute('aria-pressed') === 'true');
         await sw('link').click();
         await page.locator('[data-tl=link-settings]').click(); await page.waitForSelector('.tle-linkmenu');
-        check('联动设置 5 个子项（调色轨禁用并标注 P1 未实现）', await page.locator('.tle-linkmenu [data-linkopt]').count() === 5 && await page.locator('.tle-linkmenu [data-linkopt=color]').isDisabled() && /P1|未实现/.test(await page.locator('.tle-linkmenu [data-linkopt=color]').innerText()));
+        check('联动设置 5 个子项（调色轨禁用并简洁标注即将上线）', await page.locator('.tle-linkmenu [data-linkopt]').count() === 5 && await page.locator('.tle-linkmenu [data-linkopt=color]').isDisabled() && /即将上线|暂不可用/.test(await page.locator('.tle-linkmenu [data-linkopt=color]').innerText()));
         await page.setViewportSize({ width: 1440, height: 900 }); await setTheme(page, 'dark'); await shot(page, 'link-settings-1440x900-dark');
         await page.keyboard.press('Escape'); await sleep(200);
         await sw('export').click(); await page.waitForSelector('.tle-exmenu'); await sleep(200);

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * P0 第二轮：时间剪辑器性能实测（3951 真实客户端 + 无头 Chromium，临时画布/临时素材用后清理）
+ * P0 第三轮：时间剪辑器性能实测（3951 真实客户端 + 无头 Chromium，临时画布/临时素材用后清理）
+ * 第三轮新增：1920×1080 视口、100 段主轨 + 独立音频 + 字幕，120 次 Ctrl+滚轮与 200 次触控板式小步缩放（rAF 帧间隔 / 长任务）
  *
  * 与上一轮不同的点：
  * - 真实媒体：ffmpeg 生成 1280x720 带声视频（6s）与独立 WAV（8s），用 ffprobe 校验后通过真实编辑器上传一次，所有片段复用其 URL
@@ -27,7 +28,7 @@ const { chromium, request } = require('playwright');
 
 const BASE = (process.env.NOVAI_BASE || 'http://127.0.0.1:3951').replace(/\/$/, '');
 if (/:3000(\D|$)/.test(BASE)) { console.error('拒绝使用 3000 正式端口'); process.exit(2); }
-const OUT = process.env.P0_PERF_OUT || path.join(__dirname, '..', '_verify', 'timeline-p0r2-perf');
+const OUT = process.env.P0_PERF_OUT || path.join(__dirname, '..', '_verify', 'timeline-p0r3-perf');
 fs.mkdirSync(OUT, { recursive: true });
 const ASSETS = process.env.P0_ASSETS || '/tmp/p0r2-behavior-assets';
 const SRC_IMG = path.join(__dirname, '..', 'tools', 'market-art', 'sources', 'fashion-editorial.jpg');
@@ -267,6 +268,35 @@ const rafStats = (page) => page.evaluate(() => {
             report.scenarios[n] = summary;
             console.log('N=' + n, JSON.stringify({ play: summary.playback.raf, preview: summary.playback.previewFrames, decode: summary.playback.decode, lag: summary.playback.playheadLag, sync: summary.playback.avSync.videoDrift, drag: summary.drag.inputToNextFrameMs, zoomLong: summary.zoomLongTasks.count + '/' + summary.zoomLongTasks.maxMs + 'ms', heapMB: summary.memoryAfterAll.jsHeapMB }));
         }
+
+        // ===== 第三轮新增：100 段 1920×1080 连续滚轮 / 触控板式缩放 =====
+        await page.setViewportSize({ width: 1920, height: 1080 }); await sleep(500);
+        const wheelBuilt = await buildClips(100); await sleep(700);
+        await page.locator('.tle-studio [data-tl=zoom-fit]').click().catch(() => {}); await sleep(500);
+        const laneBox = await page.locator('.tle-studio .tle-lanes').boundingBox();
+        const wheelRun = async (steps, delta, gap) => {
+            await page.locator('.tle-studio [data-tl=zoom-fit]').click().catch(() => {}); await sleep(450);
+            await page.evaluate(() => {
+                window.__p0w = { run: true, times: [], long: [] };
+                const tick = (t) => { if (!window.__p0w.run) return; window.__p0w.times.push(t); requestAnimationFrame(tick); };
+                requestAnimationFrame(tick);
+                try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__p0w.long.push(Math.round(e.duration)); }).observe({ type: 'longtask' }); } catch (e) { /* ignore */ }
+            });
+            await page.mouse.move(laneBox.x + laneBox.width * 0.5, laneBox.y + 70);
+            await page.keyboard.down('Control');
+            const t0 = Date.now();
+            for (let i = 0; i < steps; i += 1) { await page.mouse.wheel(0, i < steps / 2 ? -delta : delta); await sleep(gap); }
+            await page.keyboard.up('Control');
+            const wall = Date.now() - t0; await sleep(300);
+            const r = await page.evaluate(() => { window.__p0w.run = false; const ts = window.__p0w.times; const d = []; for (let i = 1; i < ts.length; i += 1) d.push(ts[i] - ts[i - 1]); const s = [...d].sort((a, b) => a - b); const q = (f) => s[Math.floor(s.length * f)] || 0; return { frames: d.length, avgFps: +(1000 / (d.reduce((a, b) => a + b, 0) / Math.max(1, d.length))).toFixed(1), p50: +q(0.5).toFixed(1), p95: +q(0.95).toFixed(1), max: +(s[s.length - 1] || 0).toFixed(1), over25: d.filter((x) => x > 25).length, over50: d.filter((x) => x > 50).length, longTasks: window.__p0w.long }; });
+            return { wallMs: wall, ...r, zoomEnd: await page.locator('.tle-studio [data-tl=zoom]').textContent().catch(() => null) };
+        };
+        const wheelRes = await wheelRun(120, 12, 12);
+        const touchpadRes = await wheelRun(200, 6, 4);
+        report.wheelZoom = { viewport: '1920x1080', mainClips: 100, totalClips: wheelBuilt.total, wheelSteps: 120, touchpadSteps: 200, wheel: wheelRes, touchpad: touchpadRes, note: '连续缩放期间轨道使用轻量色块层 + transform 缩放，停手 180ms 后恢复真实胶片/波形；缩放到 100% 后停手，故停手后的恢复仍会计入尾部帧' };
+        console.log('WHEEL', JSON.stringify(report.wheelZoom));
+        await page.locator('.tle-studio [data-tl=zoom-fit]').click().catch(() => {}); await sleep(300);
+        await page.setViewportSize({ width: 1440, height: 900 }); await sleep(500);
 
         // 长时播放：100 段 × 4s（400s 时间线）连续播放 LONG_SECONDS（默认 300s）
         const builtLong = await buildClips(100);

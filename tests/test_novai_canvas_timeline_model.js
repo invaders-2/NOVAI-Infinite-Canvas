@@ -241,3 +241,57 @@ assert.ok(M.isFree('audio'));
 const g1a = mkClip('ga', { start: 0, outPoint: 2 }); const g2a = mkClip('gb', { start: 3, outPoint: 2, order: 1 });
 assert.deepStrictEqual(M.place([g1a, g2a, aud1, aud2], 'audio').map((p) => [p.start, p.end]), [[1, 3], [5, 7]], '音频独立位置不受主轨影响');
 console.log('PASS  主轨联动归属映射 / 删除补位 / 跨镜头与锁定保护 / 音频独立定位');
+// ===== 第三轮：唯一 ID / 分割联动 / 事务裁剪与保护 =====
+// 历史重复 ID：第一条保留原 ID，其余确定性改名；normalize 也保证唯一
+const dupA = clip('x', { outPoint: 4 }); const dupB = clip('x', { outPoint: 2, order: 1 }); const dupC = clip('y', { outPoint: 2, order: 2 });
+const uniq = M.uniqueClipIds([dupA, dupB, dupC]);
+assert.deepStrictEqual(uniq.map((c) => c.id), ['x', 'x_u1', 'y']);
+assert.strictEqual(uniq[0], dupA, '正常片段对象保持不变');
+assert.strictEqual(new Set(M.normalize([dupA, dupB, dupC]).map((c) => c.id)).size, 3, 'normalize 后 ID 唯一');
+// splitAt 新 ID 冲突时自动退避，绝不复用已有 ID
+const spId = M.splitAt([a, b], 1, undefined, () => 'b');
+assert.strictEqual(spId.made.length, 1);
+assert.strictEqual(new Set(spId.clips.map((c) => c.id)).size, spId.clips.length, 'splitAt 新 ID 与已有 ID 冲突时仍唯一');
+// 主轨 A 在 2s 切开：跨切点的字幕后随切开（左保留原 id，右新 id），整段在右的跟随右段，B 的字幕不动
+const r3A = clip('A', { outPoint: 4 }); const r3B = clip('B', { outPoint: 4, order: 1 });
+const r3S1 = { id: 'S1', sourceNodeId: '', url: '', mediaKind: 'video', inPoint: 0, outPoint: 2, order: 0, type: 'subtitle', text: 'S1', start: 0.5, end: 3.4 };
+const r3S3 = { id: 'S3', sourceNodeId: '', url: '', mediaKind: 'video', inPoint: 0, outPoint: 2, order: 1, type: 'subtitle', text: 'S3', start: 2.5, end: 3.6 };
+const r3S4 = { id: 'S4', sourceNodeId: '', url: '', mediaKind: 'video', inPoint: 0, outPoint: 2, order: 2, type: 'subtitle', text: 'S4', start: 4.2, end: 5.2 };
+const r3Old = [r3A, r3B, r3S1, r3S3, r3S4];
+const r3Next = [{ ...r3A, outPoint: 2 }, { ...r3A, id: 'N', inPoint: 2, order: 1 }, { ...r3B, order: 2 }, r3S1, r3S3, r3S4];
+const r3Split = M.relinkAfterEdit(r3Old, r3Next, { linkOn: true, linkOpts: { subtitle: true }, split: [{ oldId: 'A', newId: 'N', cut: 2 }], mkId: () => 'N_R' });
+const rs = (id) => r3Split.find((c) => c.id === id);
+assert.deepStrictEqual([rs('S1').start, rs('S1').end], [0.5, 2], '跨切点字幕左段保留原 id 并裁到切点');
+assert.deepStrictEqual([rs('N_R').start, rs('N_R').end], [2, 3.4], '跨切点字幕右段生成新 id 并从切点开始');
+assert.deepStrictEqual([rs('S3').start, rs('S3').end], [2.5, 3.6], '整段在右的跟随右段，位置不变');
+assert.deepStrictEqual([rs('S4').start, rs('S4').end], [4.2, 5.2], 'B 的字幕不动');
+assert.strictEqual(new Set(r3Split.map((c) => c.id)).size, r3Split.length, '联动切开后 ID 仍唯一');
+// 主轨变短：只保留落在新主轨区间内的部分，完全落在外面的附属片段删除
+const cOld = [r3A, clip('S1', { type: 'subtitle', start: 0.5, end: 3.4, text: 'S1' }), clip('S2', { type: 'subtitle', start: 2, end: 3.8, text: 'S2' }), clip('S3', { type: 'subtitle', start: 0.2, end: 0.6, text: 'S3' })];
+const cNext = [{ ...r3A, outPoint: 2 }, cOld[1], cOld[2], cOld[3]];
+const cClamp = M.relinkAfterEdit(cOld, cNext, { linkOn: true, linkOpts: { subtitle: true } });
+assert.deepStrictEqual([cClamp.find((c) => c.id === 'S1').start, cClamp.find((c) => c.id === 'S1').end], [0.5, 2], '主轨变短：超出部分裁掉');
+assert.strictEqual(cClamp.find((c) => c.id === 'S2'), undefined, '完全落在主轨外的附属片段删除');
+assert.deepStrictEqual([cClamp.find((c) => c.id === 'S3').start, cClamp.find((c) => c.id === 'S3').end], [0.2, 0.6], '未被裁到的保持原样');
+// 保护：锁定 / 未联动 / protectHidden / independent / skipIds 都跳过
+const noMove = [{ ...r3A, outPoint: 2, order: 0 }, { ...r3B, order: 1 }, { ...r3B, id: 'B2', order: 2 }, r3S4];
+const lockedRes = M.relinkAfterEdit(r3Old, [r3A, r3B, { ...r3B, id: 'B2', order: 2 }, r3S1, r3S3, r3S4].map((c) => (c.id === 'S3' ? { ...c, start: 8.5, end: 9.6 } : c)), { linkOn: true, linkOpts: { subtitle: true }, locked: { subtitle: true } });
+assert.deepStrictEqual([lockedRes.find((c) => c.id === 'S3').start, lockedRes.find((c) => c.id === 'S3').end], [8.5, 9.6], '锁定轨道不参与联动');
+const hiddenRes = M.relinkAfterEdit(r3Old, [r3A, r3B, { ...r3B, id: 'B2', order: 2 }, { ...r3S3, start: 8.5, end: 9.6 }, r3S1, r3S4], { linkOn: true, linkOpts: { subtitle: true }, protectHidden: { subtitle: true } });
+assert.deepStrictEqual([hiddenRes.find((c) => c.id === 'S3').start, hiddenRes.find((c) => c.id === 'S3').end], [8.5, 9.6], '隐藏轨道不参与联动');
+const offRes = M.relinkAfterEdit(r3Old, [r3A, r3B, { ...r3B, id: 'B2', order: 2 }, { ...r3S3, start: 8.5, end: 9.6 }, r3S1, r3S4], { linkOn: false, linkOpts: { subtitle: true } });
+assert.strictEqual(offRes.find((c) => c.id === 'S3').start, 8.5, '关闭联动不动附属片段');
+const indOld = [...r3Old, { ...r3S3, id: 'IND', independent: true }];
+const indNext = [r3A, r3B, { ...r3B, id: 'B2', order: 2 }, { ...r3S3, id: 'IND', independent: true, start: 8.5, end: 9.6 }, r3S1, r3S3, r3S4];
+const indRes = M.relinkAfterEdit(indOld, indNext, { linkOn: true, linkOpts: { subtitle: true } });
+assert.deepStrictEqual([indRes.find((c) => c.id === 'IND').start, indRes.find((c) => c.id === 'IND').end], [8.5, 9.6], 'independent 片段不跟随');
+const skipRes = M.relinkAfterEdit(r3Old, [r3A, r3B, { ...r3B, id: 'B2', order: 2 }, { ...r3S3, start: 8.5, end: 9.6 }, r3S1, r3S4], { linkOn: true, linkOpts: { subtitle: true }, skipIds: ['S3'] });
+assert.strictEqual(skipRes.find((c) => c.id === 'S3').start, 8.5, '本次手工编辑的片段（skipIds）不被事务覆盖');
+const noUnused = noMove;
+assert.strictEqual(noUnused.length, 4);
+// 主轨删除：所属字幕删除；跨镜头素材不受影响
+const delRes = M.relinkAfterEdit(r3Old, [r3B, { ...r3B, id: 'B2', order: 1 }, r3S1, r3S3, r3S4], { linkOn: true, linkOpts: { subtitle: true } });
+assert.strictEqual(delRes.find((c) => c.id === 'S1'), undefined, '所属主轨删除后字幕同步删除');
+assert.strictEqual(delRes.find((c) => c.id === 'S3'), undefined, 'A 的另一条字幕也随 A 删除');
+assert.ok(delRes.find((c) => c.id === 'S4') && Math.abs(delRes.find((c) => c.id === 'S4').start - 0.2) < 0.01, 'B 的字幕随 B 前移且不随 A 删除');
+console.log('PASS  第三轮：ID 唯一 / 分割联动切开与归属 / 主轨变短裁剪 / 锁定·隐藏·关闭·independent·skip 保护');

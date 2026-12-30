@@ -253,12 +253,11 @@ async function closeEditor(page) {
         await page.locator('[data-panel=media]').click();
         const neutralTool = () => page.locator('.tle-nav [aria-pressed=true]').evaluate((el) => {
             const style = getComputedStyle(el);
-            return [style.backgroundColor, style.color].every((color) => {
-                const rgb = color.match(/\d+/g).slice(0, 3).map(Number);
-                return Math.max(...rgb) - Math.min(...rgb) <= 5;
-            });
+            const bg = style.backgroundColor; const color = style.color;
+            const neutral = (c) => { const rgb = c.match(/\d+/g).slice(0, 3).map(Number); return Math.max(...rgb) - Math.min(...rgb) <= 5; };
+            return { ok: neutral(bg) && neutral(color), bg, color, text: (el.textContent || '').trim().slice(0, 12) };
         });
-        check('深色工具栏选中态无蓝色', await neutralTool());
+        { const nt = await neutralTool(); check('深色工具栏选中态无蓝色', nt.ok, nt); }
         await page.locator('[data-panel=caption]').click();
         await page.locator('.tle-side').getByText('添加字幕').click();
         await page.locator('[data-tl=subtext]').fill('字幕测试');
@@ -496,7 +495,7 @@ async function closeEditor(page) {
         const fits = await control('lanes').evaluate((el) => {
             const last = el.querySelector('[data-clip="long-sub"]').getBoundingClientRect();
             const view = el.getBoundingClientRect();
-            return last.right <= view.right && last.left > view.left + view.width * 0.8;
+            return last.right <= view.right && last.left > view.left + view.width * 0.55; // 默认适配填充 65%（不再铺满 100%），片尾完整可见且靠右即可
         });
         check('一小时项目一键适配后能看见片尾', fits);
 
@@ -631,11 +630,13 @@ async function closeEditor(page) {
         const linkOpts = await page.locator('.tle-linkmenu [data-linkopt]').evaluateAll((els) => els.map((e) => e.getAttribute('data-linkopt')));
         check('联动设置包含 画中画/音频/文字/字幕/调色', ['overlay','audio','text','subtitle','color'].every((k) => linkOpts.includes(k)), linkOpts);
         await page.locator('.tle-linkmenu [data-linkopt=audio]').click();
-        await sleep(150);
+        await sleep(120);
+        await page.locator('[data-linkopt-ok]').click(); await sleep(200);
         check('联动子项可单独关闭', await page.evaluate((id) => window.__cn.node(id).data.tlLinkOpts?.audio === false, ids.tl));
         await page.locator('[data-tl=link-settings]').click();
         await page.locator('.tle-linkmenu [data-linkopt=audio]').click();
         await sleep(120);
+        await page.locator('[data-linkopt-ok]').click(); await sleep(200);
 
         // 轨道高度 / 时间线高度 / 侧栏宽度可拖动调整
         const trackH0 = await page.locator('.tle-track.k-video').evaluate((el) => el.getBoundingClientRect().height);
