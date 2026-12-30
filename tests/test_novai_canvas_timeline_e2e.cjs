@@ -120,6 +120,11 @@ async function shot(page, name) {
         browser = await chromium.launchPersistentContext('/tmp/tl-e2e-' + Date.now(), { headless: true, executablePath: chromiumExecutable(), viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, args: ['--autoplay-policy=no-user-gesture-required'] });
         const page = browser.pages()[0] || await browser.newPage();
         const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
+        // Vite 只提供画布模块，示例视频由正式客户端的静态目录提供。
+        for (const demo of ['glasses', 'runway']) {
+            const file = 'static/images/timeline/' + demo + '.mp4';
+            await page.route('**/' + file, route => route.fulfill({ path: path.join(ROOT, file) }));
+        }
         await page.goto(started.url + '?empty=1', { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => !!window.__cn, null, { timeout: 30000 });
         await page.waitForSelector('.cn-root', { timeout: 30000 });
@@ -209,6 +214,21 @@ async function shot(page, name) {
             check('清理隔离测试素材', removed.ok);
             await page.locator('.tle-lib-tabs').getByText('画布资源').click();
         }
+        await page.locator('[data-panel=transition]').click();
+        const cards = page.locator('.tle-preset canvas');
+        const samples = () => cards.evaluateAll(els => els.map(c => c.toDataURL('image/jpeg', 0.3)));
+        await page.waitForFunction(() => document.querySelector('.tle-preset canvas')?.getContext('2d').getImageData(40,40,1,1).data[3] === 255);
+        const firstFrames = await samples();
+        await sleep(900);
+        const nextFrames = await samples();
+        check('六个转场卡片均播放真实素材', firstFrames.length === 6 && firstFrames.every((v, i) => v !== nextFrames[i]));
+        await page.getByLabel('暂停效果预览').click();
+        await sleep(250);
+        const pausedFrames = await samples();
+        await sleep(350);
+        check('暂停时显示六种不同效果且不改动时间线', new Set(pausedFrames).size === 6 &&
+            JSON.stringify(pausedFrames) === JSON.stringify(await samples()) && await clipsOf() === 0);
+        await page.locator('[data-panel=media]').click();
         const neutralTool = () => page.locator('.tle-nav [aria-pressed=true]').evaluate((el) => {
             const style = getComputedStyle(el);
             return [style.backgroundColor, style.color].every((color) => {
@@ -339,6 +359,9 @@ async function shot(page, name) {
         check('Esc 关闭全屏预览后仍留在全屏剪辑', await page.locator('.tle-full .tle').count() === 1);
         await page.locator('[data-panel=color]').click();
         await page.locator('.tle-preset').nth(1).click();
+        await page.waitForFunction(() => document.querySelector('.tle-preset canvas')?.getContext('2d').getImageData(40,40,1,1).data[3] === 255);
+        check('静帧调色卡使用选中素材及不同滤镜', await cards.evaluateAll(els =>
+            new Set(els.map(c => c.style.filter)).size === 6 && els[0].getContext('2d').getImageData(40,40,1,1).data[0] === 47));
         check('调色预设实时写入选中片段', await page.evaluate((id) => window.__cn.node(id).clips.some((c) => c.color?.b === 110), ids.tl));
         check('浅色工具栏和调色预设显示当前选择', await neutralTool() && await page.locator('.tle-preset[aria-pressed=true]').innerText() === '清透');
         await page.locator('[data-panel=color]').press('ArrowUp');

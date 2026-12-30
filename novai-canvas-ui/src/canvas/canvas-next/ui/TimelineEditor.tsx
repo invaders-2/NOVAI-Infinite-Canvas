@@ -44,6 +44,7 @@ import { defaultParams, genOf, isGenKind, newNode, outOf, uid, type GenOutput, t
 import { GenPanel } from "./GenPanel";
 import { freeSpotRight, preferSourceVideoMode, regenAsNew } from "../engine";
 import { TimelineLibrary, TIMELINE_MIME, type LibraryItem } from "./TimelineLibrary";
+import { TimelinePresets } from "./TimelinePresets";
 import { SmartCut } from "./SmartCut";
 import { mappedTime, spliceTake, type Span } from "../timelineSmart";
 import { SegPicker, type SegRange } from "./SegRetake";
@@ -1757,18 +1758,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     const trans = panel === "transition";
     const available = editableVisual && (!trans || trackOf(selOne!) === "video");
     return <>
-      <div className="tle-panel-heading">{trans ? "进场转场" : "画面调色"}</div>
-      <p className="tle-note">{available ? selOne?.title || "已选画面" : trans ? "请选择未锁定的主画面片段" : "请选择未锁定的画面片段"}</p>
-      <div className="tle-lib-grid">
-        {trans ? Object.entries(TRANS_LABEL).map(([kind, name]) => <button className="tle-preset" key={kind} disabled={!available}
-          aria-pressed={!!available && (selOne?.trans || "none") === kind} onClick={() => patchSel({ trans: kind as TransKind, transMs: selOne?.transMs || 500 }, true)}>
-          <i data-transition={kind} />{name}</button>) :
-          ([["原色", 100, 100, 100], ["清透", 110, 105, 108], ["柔和", 106, 90, 90], ["浓郁", 98, 115, 125], ["胶片", 95, 115, 75], ["黑白", 100, 110, 0]] as const)
-            .map(([name, b, c, saturation]) => <button className="tle-preset" disabled={!available} key={name}
-              aria-pressed={!!available && (selOne?.color?.b ?? 100) === b && (selOne?.color?.c ?? 100) === c && (selOne?.color?.s ?? 100) === saturation}
-              onClick={() => patchSel({ color: name === "原色" ? undefined : { b, c, s: saturation } }, true)}>
-              <i style={{ filter: `brightness(${b}%) contrast(${c}%) saturate(${saturation}%)` }} />{name}</button>)}
-      </div>
+      <TimelinePresets transition={trans} available={!!available} clip={isVisual(selOne) ? selOne : null}
+        previous={trans && selOne && trackOf(selOne) === "video" ? prevOf(clips, selOne.id) : null} apply={patch => patchSel(patch, true)} />
       {available && <button className="pill" onClick={() => setPanel("inspect")}>调整详细参数<Icon name="right" size="xs" /></button>}
     </>;
   };
