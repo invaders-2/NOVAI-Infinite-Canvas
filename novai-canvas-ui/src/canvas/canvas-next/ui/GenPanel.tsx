@@ -14,8 +14,10 @@ import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRol
 import { stopGate } from "../restore";
 import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
 import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, expandGroupInputs, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
-import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
-import { downstreamGens, isStoryboardTable, taskPlanOf } from "../tableWorkflow";
+import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, previewThumbUrl, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
+import { downstreamGens, isStoryboardTable, resultSourcesOf, taskPlanOf, upstreamTablesOf } from "../tableWorkflow";
+import { batchActionsOf, batchPhaseBadge, deriveBatchView, type BatchRowInput, type BatchRowView } from "../batchState";
+import { ImageViewer, type ViewItem } from "./ImageViewer";
 import { createDownstreamGen, openTaskPanel } from "./tableActions";
 import { isScriptNode, scriptOf } from "../scriptGenerator";
 import { openScriptConfigure, ScriptInputPanel } from "./ScriptNode";
@@ -213,15 +215,67 @@ export function SelectionUI() {
         gp = { left, top, width };
       } else if (gpHasContent) {
         const gh = gpEl.offsetHeight;
-        // 宽度按容器（#stage）算：左侧竖排工具栏会让 left 至少让到它右边，居中后再把宽度收进剩余空间，
-        // 否则窄屏 / 助手面板打开时 right 会越出 #stage 被 overflow:hidden 裁掉，发送键点不到
+        gpEl.style.maxHeight = ""; delete gpEl.dataset.docked;
+        // 可用舞台：让开顶部标题条 / 底部缩放条 / 助手侧栏（ctl.rect 已按 #stage 右缘算过宽度）
+        const root = gpEl.closest(".cn-root");
+        const rectIn = (sel: string) => { const el = root?.querySelector(sel) as HTMLElement | null; if (!el) return null; const cs = getComputedStyle(el); if (cs.display === "none" || cs.visibility === "hidden") return null; const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 ? r : null; };
+        let topSafe = 8;
+        for (const sel of ["#tl", "#tr"]) { const r = rectIn(sel); if (r) topSafe = Math.max(topSafe, r.bottom - sr.top + 10); }
+        let bottomEdge = sr.height - (root?.classList.contains("in-win") ? 76 : 16);
+        for (const sel of ["#zb", "#hint", "#orb", "[data-timeline-dock]"]) { const r = rectIn(sel); if (!r) continue; if (r.top > sr.top + sr.height * 0.5) bottomEdge = Math.min(bottomEdge, r.top - sr.top - 12); }
+        bottomEdge = Math.max(topSafe + 120, bottomEdge);
         const natural = Math.min(640, Math.max(280, sr.width - 16));
         let width = natural;
-        let top = b.y - sr.top + 14 + srH;
-        const safeB = gpEl.closest(".cn-root.in-win") ? 76 : 8; /* 嵌在系统窗口里：底部给会弹出的 Dock 让位 */
-        if (top + gh > sr.height - safeB) top = Math.max(8, sr.height - gh - safeB);
+        const nodeLeft = a.x - sr.left, nodeRight = b.x - sr.left;
+        const nodeTop = a.y - sr.top, nodeBottom = b.y - sr.top + srH;
+        // 当前批次的结果节点：面板避开它们所在区域，生成完成后不遮挡结果；不改节点坐标、不移动画布
+        const resultRects = doc.nodes.filter((n) => n.id !== node.id && (n.data as { batchOf?: unknown } | undefined)?.batchOf === node.id).map((n) => {
+          const p0 = ctl.toScreen(n.x, n.y), p1 = ctl.toScreen(n.x + n.w, n.y + n.h);
+          return { left: p0.x - sr.left, top: p0.y - sr.top, right: p1.x - sr.left, bottom: p1.y - sr.top };
+        }).filter((r) => r.right > 0 && r.left < sr.width && r.bottom > 0 && r.top < sr.height);
+        const pad = 10;
+        const overlaps = (x: number, y: number, w: number, h: number) => resultRects.some((r) => x < r.right + pad && x + w > r.left - pad && y < r.bottom + pad && y + h > r.top - pad);
+        const fitsH = (y: number) => y >= topSafe && y + gh <= bottomEdge;
+        const place = (w: number): Array<{ mode: string; left: number; top: number; width: number }> => {
+          const belowTop = nodeBottom + 14; const aboveTop = nodeTop - 14 - gh;
+          const out: Array<{ mode: string; left: number; top: number; width: number }> = [];
+          const leftBound = (t: number) => minLeft(t, gh);
+          const centered = (t: number, ww: number) => clamp(cx - ww / 2, leftBound(t), Math.max(leftBound(t), sr.width - ww - 8));
+          out.push({ mode: "below", left: centered(belowTop, w), top: belowTop, width: w });
+          if (resultRects.length && belowTop + gh <= bottomEdge) {
+            // 结果在右侧时，把面板贴到结果左边，保持普通编辑器宽度优先
+            const resLeft = Math.min(...resultRects.map((r) => r.left));
+            const avail = resLeft - pad - leftBound(belowTop);
+            const ww = Math.min(w, Math.max(0, avail));
+            if (ww >= 300) out.push({ mode: "below", left: Math.max(leftBound(belowTop), resLeft - pad - ww), top: belowTop, width: ww });
+          }
+          out.push({ mode: "above", left: centered(aboveTop, w), top: aboveTop, width: w });
+          const leftBoundT = leftBound(nodeTop);
+          const leftSpace = nodeLeft - 14 - leftBoundT;
+          if (leftSpace >= 300) { const ww = Math.min(w, leftSpace); out.push({ mode: "side-left", left: nodeLeft - 14 - ww, top: clamp(nodeTop, topSafe, Math.max(topSafe, bottomEdge - gh)), width: ww }); }
+          if (!resultRects.length) {
+            const rightSpace = sr.width - 8 - (nodeRight + 14);
+            if (rightSpace >= 300) { const ww = Math.min(w, rightSpace); out.push({ mode: "side-right", left: nodeRight + 14, top: clamp(nodeTop, topSafe, Math.max(topSafe, bottomEdge - gh)), width: ww }); }
+          }
+          return out;
+        };
+        const candidates = place(natural);
+        const picked = candidates.find((c) => fitsH(c.top) && c.left >= 8 && c.left + c.width <= sr.width - 8 && !overlaps(c.left, c.top, c.width, gh));
+        let mode = "below";
+        let top = nodeBottom + 14;
         let left = clamp(cx - width / 2, minLeft(top, gh), Math.max(minLeft(top, gh), sr.width - width - 8));
-        if (left + width > sr.width - 8) width = Math.max(240, sr.width - left - 8);
+        if (picked) { mode = picked.mode; left = picked.left; top = picked.top; width = picked.width; }
+        else {
+          // 放不下（或无论放哪都会压住结果）：贴左停靠 + 限高，面板内部滚动，用户可折叠为进度条
+          mode = "dock";
+          width = Math.min(natural, Math.max(300, Math.min(sr.width - 24, 440)));
+          top = topSafe;
+          left = Math.max(minLeft(topSafe, bottomEdge - topSafe), 8);
+          if (left + width > sr.width - 8) width = Math.max(260, sr.width - 8 - left);
+          gpEl.style.maxHeight = Math.max(160, bottomEdge - topSafe) + "px";
+          gpEl.dataset.docked = "1";
+        }
+        gpEl.dataset.panelMode = mode;
         gp = { left, top, ...(width < natural ? { width } : {}) };
         if (srEl) strip = { left, top: top - srH, width };
       }
@@ -884,15 +938,17 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   const { account: cloudAccount } = useCloudAccount();
   const cloudBlockReason = cloudGenerationBlockReason(cloudAccount);
   const set = (patch: Partial<typeof p>) => store.patchGen(node.id, (gg) => ({ params: { ...gg.params, ...patch } as typeof p }));
-  const send = () => {
+  const send = (extra?: RunOpts) => {
     // 视频只连图、没有提示词：后端 422，前端先说清楚（表格批量有自己的行提示词，不拦）
     if (kind === "video" && !draft.trim() && !tables.length && !promptOnlyModel(m)) { store.toast("视频需要一句提示词"); return; }
     if (cloudBlockReason) { store.toast(cloudBlockReason); return; }
+    // 同一节点的同一批任务正在跑：面板与底栏共用这一份拦截，不重复提交
+    if (store.state.runtime[node.id]) { store.toast("这组任务正在生成，请等它结束或先停止", 3000); return; }
     commitPrompt(draft);
     if (beforeSend && !beforeSend()) return;
     if (segRetakeOf(node) && !segRetakeReady(store, node.id)) return;
-    if (expanded) closeExpanded();
-    runNode(store, node.id, runOpts).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); });
+    if (expanded && (!extra || (!extra.onlyKeys && !extra.allowFullRerun))) closeExpanded();
+    runNode(store, node.id, { ...(runOpts || {}), ...(extra || {}) }).catch((err) => { console.error(err); store.toast("生成出错：" + (err instanceof Error ? err.message : String(err))); });
   };
 
   // 输入芯片拖动排序
@@ -1030,7 +1086,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         )}
       </div>
       <div className="gp-mid">
-        <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
+        <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={() => send()} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
         {promptOnly ? <div className="gp-note" data-prompt-only role="note"><Icon name="brain" size="s" /><span>该模型只返回提示词，不产视频：需再把结果喂给 MiniMax-H3 生成视频。</span></div> : null}
         {mjVideo ? <div className="gp-note" data-mj-video-note role="note"><Icon name="image" size="s" /><span>{[
           "Midjourney 图生视频：首帧图必填（不支持文生视频），只收 1 张",
@@ -1039,7 +1095,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           "复用 MJ 出图任务图（task_id + 第 0–3 张）待后续：现在只支持直接传首帧图",
         ].filter(Boolean).join("；")}</span></div> : null}
         {!promptOnly && vp.draftTaskId ? <div className="gp-note" data-draft-final-note role="note"><Icon name="video" size="s" /><span>成片步：只发草稿任务 id + {videoResLabel(vp.res)}；提示词 / 参考素材 / 时长 / 比例 / seed 都沿用草稿，不会重发</span></div> : null}
-        {tables.length ? (tables.some((x) => isScriptNode(x.node)) ? <ScriptBatchPanel node={node} /> : <BatchPanel node={node} />) : null}
+        {tables.length ? (tables.some((x) => isScriptNode(x.node)) ? <ScriptBatchPanel node={node} onRun={(extra) => send(extra)} /> : <BatchPanel node={node} onRun={(extra) => send(extra)} />) : null}
         {draftActive(vp, m) ? <div className="gp-note" data-draft-note role="note"><Icon name="video" size="s" /><span>{["草稿 " + draftResolution(m) + " · 成片可选 " + (draftFinalResolutions(m).join(" 或 ") || "（未声明）") + (draftExpiresDays(m) ? " · 草稿 " + draftExpiresDays(m) + " 天有效" : " · 草稿有效期以服务端为准") + "；草稿出片后在节点上点「出成片」选档位", "其它分辨率已禁用（草稿阶段固定该档）"].join("；")}</span></div> : null}
         {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
         {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
@@ -1065,7 +1121,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         {!promptOnly && timesChoices.length ? <button className="vp-times tnum" data-p="vtimes" title={`一次生成 ${videoTimesLabel(vp.times)}：按次数循环发请求，每条约 ${m?.secs || 0}s`} disabled={busy} onClick={(e) => paramPop(ctl, node, "vtimes", e.currentTarget)}>{videoTimesLabel(vp.times)}</button> : null}
         {run
           ? <button className={"vp-send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><span className="sqr" /></button>
-          : <button className="vp-send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={expanded ? 17 : 16} /></button>}
+          : <button className="vp-send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={() => send()}><AnimatedSendIcon size={expanded ? 17 : 16} /></button>}
       </div>
     </>, true);
   }
@@ -1191,8 +1247,8 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         peekView={peekView}
       />}
       mid={<>
-        <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
-      {tables.length ? (tables.some((x) => isScriptNode(x.node)) ? <ScriptBatchPanel node={node} /> : <BatchPanel node={node} />) : null}
+        <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={() => send()} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
+      {tables.length ? (tables.some((x) => isScriptNode(x.node)) ? <ScriptBatchPanel node={node} onRun={(extra) => send(extra)} /> : <BatchPanel node={node} onRun={(extra) => send(extra)} />) : null}
       {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
       {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
       {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
@@ -1205,7 +1261,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         <PresetAction expanded={expanded} onClick={(e) => { commitPrompt(draft); togglePromptPresets(ctl, node.id, e.currentTarget); }} />
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="mic opt" />
         {run ? <button className={"send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
-          : <SendAction onClick={send} disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} expanded={expanded} />}
+          : <SendAction onClick={() => send()} disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} expanded={expanded} />}
       </>}
       extra={<>
     {kind === "image" && camOpen ? <CamLayer node={node} anchor={camRef.current} onClose={() => setCamOpen(false)} /> : null}
@@ -1450,65 +1506,174 @@ function UnrefWarn({ node, ids, onAdd }: { node: CanvasNode; ids: string[]; onAd
 function ChipImg({ src }: { src: string }) { return <ThumbImg src={src} width={28} fallback={<Icon name="image" size="s" />} />; }
 
 /* ---------------- 批量（上游连着多维表格） ---------------- */
-function BatchPanel({ node }: { node: CanvasNode }) {
+function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpts) => void }) {
   const ctl = useCtl(); const store = ctl.store; const doc = useS((s) => s.doc);
+  const runtime = useS((s) => s.runtime[node.id]);
   const { settings: s, journal } = batchOf(node); const fill = fillTargetOf(doc, node.id, s);
   const rows = batchRows(doc, node.id, fill); const todo = new Set(rowsToRun(rows, s).map((r) => r.row));
-  const m = store.modelOf(node); const g = genOf(node);
-  const cands = node.kind === "image" ? fillCandidates(doc, node.id) : [];
+  const m = store.modelOf(node); const g = genOf(node); const kind = node.kind as GenKind;
+  const tableId = upstreamTablesOf(doc, node.id)[0]?.id;
+  const source = tableId ? resultSourcesOf(doc, tableId).find((x) => x.genId === node.id) : undefined;
+  const plan = taskPlanOf(doc, node.id, { running: !!runtime, model: m || undefined });
+  const reservedRefs = ownRefCount(doc, node.id, kind);
   const fillName = fill ? `${tableOf(store.node(fill.table)!).columns[fill.col]}` : "";
   const setS = (patch: Partial<BatchSettings>) => store.updateNode(node.id, (n) => withBatch(n, { settings: patch }));
-  const stOf = (row: number) => journal?.rows.find((r) => r.row === row);
   const first = rows.filter((r) => todo.has(r.row)).slice(0, s.concurrency).map((r) => r.row);
-  // 常驻说明（不只 toast）：输入编号对不上 / 多出来的旧通道；参考图超模型上限被截时点名是哪一列
   const inputWarns = batchInputWarnings(doc, node.id);
-  // 生成节点自身连的图会占参考图名额：预览 / 行提醒都要用和真实请求同一个 reserved
-  const reservedRefs = ownRefCount(doc, node.id, node.kind as GenKind);
-  const refWarns = [...new Set(rows.filter((r) => todo.has(r.row)).flatMap((r) => planRow(node.kind as GenKind, g.params, m, r, reservedRefs).warnings).filter((w) => w.includes("参考图超过") || w.includes("不支持参考图") || w.includes("参考图名额已被")))];
-  const plan = taskPlanOf(doc, node.id, { running: !!store.state.runtime[node.id], model: m || undefined });
-  return <div className="gp-batch">
-    <div className="bh"><Icon name="grid" size="s" /><b>生成输入</b><span className="tnum">{s.manual ? `独立运行 · 已选 ${s.selected.filter((x) => rows.some((r) => r.row === x)).length}/${rows.length}` : `批量 ${todo.size} 行 · 首批 ${Math.min(s.concurrency, todo.size)}`}</span><span className="sp" />{journal ? <button className="linkbtn" onClick={() => store.updateNode(node.id, (n) => withBatch(n, { journal: null }))} title="清除上次运行记录，下次从头生成">重置记录</button> : null}</div>
-    {plan ? <div className="gp-plan" data-batch-plan>
-      <span className="gp-plan-row" data-plan-tasks>任务 {plan.taskCount} 行{plan.skippedEmpty ? `（已剔除 ${plan.skippedEmpty} 个空行）` : ""}</span>
-      <span className="gp-plan-row" data-plan-candidates>每行 {plan.kind === "image" ? (!plan.candidatesKnown ? "张数待定" : plan.candidatesUniform ? `${plan.perRowCandidates} 张` : "按行不同") : "1 条"}</span>
-      {plan.kind === "image" ? <span className="gp-plan-row" data-plan-total>{plan.plannedImages != null ? `计划 ${plan.plannedImages} 张` : "计划张数待定（模型能力未知）"}</span> : null}
-      <span className="gp-plan-row" data-run-scope data-plan-configured>配置范围 {plan.runCount} 行{plan.runRows.length ? `（原行号 ${plan.runRows.join("、")}）` : ""}</span>
-      <span className="gp-plan-row" data-plan-visible>当前可见 {plan.visibleTaskCount} 行{plan.visibleEmpty ? "（筛选零命中）" : ""}</span>
-      <span className="gp-plan-row" data-plan-pending>待续跑 {plan.pendingResumeRows.length} 行{plan.pendingResumeRows.length ? `（原行号 ${plan.pendingResumeRows.join("、")}）` : ""}</span>
-      {plan.pendingReconcileRows.length ? <span className="gp-plan-row" data-plan-reconcile>待对账 {plan.pendingReconcileRows.length} 行（原行号 {plan.pendingReconcileRows.join("、")}；先对账，不承诺新发请求或扣费）</span> : null}
-      <span className="gp-plan-row" data-plan-completed>已完成 {plan.completedRows.length} 行</span>
-      {plan.unfinishedOutsideRows.length ? <span className="gp-plan-row" data-plan-outside>上次未完成 {plan.unfinishedOutsideRows.length} 行（原行号 {plan.unfinishedOutsideRows.join("、")}）不在当前配置范围</span> : null}
-      {plan.willConfirmFullRerun ? <span className="gp-plan-row" data-plan-confirm>上次已完成；再次生成前会确认，确认后会重新消耗对应积分</span> : null}
-      {journal ? <span className="gp-plan-row" data-journal-count>上次记录完成 {journal.rows.filter((r) => r.status === "completed").length}/{journal.rows.length} 行</span> : null}
-    </div> : null}
-    {inputWarns.map((w) => <div className="gp-warn" data-warn="table-input" key={w}><Icon name="alert" size="s" /><span>{w}</span></div>)}
-    {refWarns.map((w) => <div className="gp-warn" data-warn="ref-limit" key={w}><Icon name="alert" size="s" /><span>{w}</span></div>)}
-    <div className="blist">
-      {rows.map((r) => { const j = stOf(r.row); const sel = s.manual ? s.selected.includes(r.row) : first.includes(r.row); return (
-        <button key={r.row} data-original-row={r.row} data-run-row={todo.has(r.row) ? "1" : "0"} title={r.text ? r.text.slice(0, 600) : "这一行没有提示内容"} className={"brow" + (sel ? " sel" : "") + (todo.has(r.row) ? "" : " skip") + (s.manual ? "" : " dim")} onClick={() => { if (!s.manual) return; const selected = s.selected.includes(r.row) ? s.selected.filter((x) => x !== r.row) : [...s.selected, r.row].sort((a, b) => a - b); setS({ selected, selectedRowIds: undefined, selectedTableId: undefined }); }}>
-          <span className="n tnum">{r.row}</span>
-          <span className="md">{r.media.slice(0, 3).map((md) => <RowThumb key={md.nodeId} src={md.src} kind={md.kind} />)}</span>
-          <p>{(() => { const pl = planRow(node.kind as GenKind, g.params, m, r, reservedRefs); const pp = pl.params as { mode?: string; dur?: number; ratio?: string }; const tags = [r.label, node.kind === "video" && pp.mode !== (g.params as { mode?: string }).mode ? pp.mode : null, r.dur != null && node.kind === "video" ? pp.dur + "s" : null, r.ratio ? pp.ratio : null].filter(Boolean); return <>{tags.length ? <b className="btag">{tags.join(" · ")}</b> : null}{tags.length && r.text ? " · " : null}{r.text || (r.media.length ? "仅媒体输入" : "")}{pl.warnings.length ? <i className="bwarn" title={pl.warnings.join("\n")}> · {pl.warnings[0]}</i> : j?.warn ? <i className="bwarn" title={j.warn}> · {j.warn}</i> : null}</>; })()}</p>
-          <span className={"st" + (j?.status === "completed" ? " ok" : j?.status === "failed" ? " bad" : "")}>{j ? { completed: "已完成", failed: "失败", running: "生成中", pending: "待生成" }[j.status] : ""}</span>
-        </button>); })}
-      {!rows.length ? <div className="row" style={{ color: "var(--fg3)", fontSize: 12 }}><span>上游表格还没有行</span></div> : null}
+  const refWarns = [...new Set(rows.filter((r) => todo.has(r.row)).flatMap((r) => planRow(kind, g.params, m, r, reservedRefs).warnings).filter((w) => w.includes("参考图超过") || w.includes("不支持参考图") || w.includes("参考图名额已被")))];
+  const [collapsed, setCollapsed] = useState(false);
+  const [view, setView] = useState<{ items: ViewItem[]; start: number } | null>(null);
+  const [openDetails, setOpenDetails] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const keyOfRow = (r: { rowId?: string; row: number }) => r.rowId || ("row:" + r.row);
+  const journalByRow = new Map((journal?.rows || []).map((r) => [r.row, r]));
+  const inputs: BatchRowInput[] = rows.map((r) => {
+    const jr = journalByRow.get(r.row);
+    const rr = source?.rows.get(r.row);
+    const urls = rr?.urls || [];
+    return {
+      key: keyOfRow(r), order: r.row, rowNumber: r.row, label: r.label || `第 ${r.row} 行`, title: r.text,
+      inScope: todo.has(r.row), hasContent: r.media.length > 0 || !!r.text.trim(),
+      ...(jr ? { journalStatus: jr.status, ...(jr.error ? { journalError: jr.error } : {}) } : {}),
+      hasHistory: urls.length > 0, historyStale: !!rr?.stale, resultUrls: urls,
+      ...(rr?.nodeId || jr?.nodeId ? { resultNodeId: rr?.nodeId || jr?.nodeId } : {}),
+      liveRunning: !!runtime && jr?.status === "running",
+    };
+  });
+  const panel = deriveBatchView({
+    kind: kind === "video" ? "video" : "image", scope: "table", rows: inputs, total: rows.length,
+    selected: inputs.filter((r) => r.inScope).length,
+    plannedImages: plan?.plannedImages ?? null, perRowCandidates: plan?.perRowCandidates ?? null,
+    candidatesUniform: plan?.candidatesUniform, candidatesKnown: plan?.candidatesKnown, running: !!runtime,
+  });
+  const viewByKey = new Map(panel.rows.map((r) => [r.key, r]));
+  const rowNoByKey = new Map(rows.map((r) => [keyOfRow(r), r.row]));
+  const stop = stopGate(runtime);
+  const actions = batchActionsOf(panel, { running: !!runtime, canStop: stop.allowed });
+  const donePhase = panel.phase === "done" || panel.phase === "stale" || panel.phase === "partial";
+  const labelsOf = (keys: string[]) => keys.map((k) => rowNoByKey.get(k)).filter((n): n is number => n != null).sort((a, b) => a - b).map((n) => `第 ${n} 行`).join("、");
+  const runWithKeys = async (keys: string[], opts: { message?: string; allowFullRerun?: boolean } = {}) => {
+    if (!keys.length) return;
+    if (opts.message) { const ok = await store.confirmAction(opts.message); if (!ok) return; }
+    onRun?.({ onlyKeys: keys, ...(opts.allowFullRerun ? { allowFullRerun: true } : {}) });
+  };
+  const handleAction = async (id: string) => {
+    if (id === "send") { onRun?.(); return; }
+    if (id === "stop") { stopNode(store, node.id); return; }
+    if (id === "retry-failed") { await runWithKeys(panel.rows.filter((r) => r.status === "failed" && r.inRun).map((r) => r.key)); return; }
+    if (id === "resume-unexecuted") { await runWithKeys(panel.rows.filter((r) => r.status === "pending" && r.inRun).map((r) => r.key)); return; }
+    if (id === "run-changed") {
+      const keys = panel.rows.filter((r) => r.status === "stale" && r.inRun).map((r) => r.key);
+      await runWithKeys(keys, { message: `以下行的输入已变更：${labelsOf(keys)}（共 ${keys.length} 行${panel.plannedImages != null ? ` · 计划 ${panel.plannedImages} 张` : ""}）。\n只重新生成这些行；其余行结果保留，旧结果保留在画布结果节点的历史版本里。`, allowFullRerun: true });
+      return;
+    }
+    if (id === "rerun-all") {
+      const keys = panel.rows.filter((r) => r.inRun).map((r) => r.key);
+      await runWithKeys(keys, { message: `重新生成 ${labelsOf(keys)}（共 ${keys.length} 行${panel.plannedImages != null ? ` · 计划 ${panel.plannedImages} 张` : ""}）？\n已有 ${panel.resultCount} 个结果保留在画布结果节点历史版本里，当前结果会更新为新结果。`, allowFullRerun: true });
+    }
+  };
+  const retryOne = async (v: BatchRowView, plannedOne: number | null) => {
+    if (v.status === "failed") { await runWithKeys([v.key]); return; }
+    await runWithKeys([v.key], { message: `重新生成${v.label}（共 1 行${plannedOne != null ? ` · 计划 ${plannedOne} 张` : ""}）？\n已有 ${v.resultUrls.length} 个结果保留在画布结果节点历史版本里，当前结果会更新为新结果。`, allowFullRerun: true });
+  };
+  const openViewer = (rowNo: number, urls: string[], start: number, video: boolean) => {
+    const items: ViewItem[] = urls.map((u, k) => ({ src: u, title: `第 ${rowNo} 行 · ${video ? "视频" : "候选"} ${k + 1}` }));
+    if (items.length) setView({ items, start: Math.max(0, Math.min(items.length - 1, start)) });
+  };
+  const resetJournal = () => store.updateNode(node.id, (n) => withBatch(n, { journal: null }));
+  return <div className={`gp-batch bp${collapsed ? " collapsed" : ""}`} data-batch-state={panel.phase} data-batch-collapsed={collapsed ? "1" : undefined}>
+    <div className="bp-planwrap" data-batch-plan>
+      <div className="bp-head bh">
+        <Icon name="grid" size="s" /><b>生成输入</b>
+        <span className="bp-summary">{panel.summary}</span>
+        {batchPhaseBadge(panel) ? <span className={`bp-state ${panel.phase}`} data-batch-state-label>{batchPhaseBadge(panel)}</span> : null}
+        <span className="sp" />
+        {collapsed && panel.phase === "running" ? <span className="bp-mini-progress" aria-hidden="true"><i style={{ width: `${panel.runTotal ? Math.round((panel.completed / panel.runTotal) * 100) : 0}%` }} /></span> : null}
+        {journal ? <button className="linkbtn" data-batch-reset onClick={resetJournal} title="清除上次运行记录，下次从头生成">重置记录</button> : null}
+        <button type="button" className="bp-collapse" data-batch-collapse aria-expanded={!collapsed} aria-label={collapsed ? "展开任务面板" : "折叠为进度条"} title={collapsed ? "展开任务面板" : "折叠为进度条"} onClick={() => setCollapsed((x) => !x)}><Icon name={collapsed ? "down" : "up"} size="xs" /></button>
+      </div>
+      {plan && panel.phase !== "done" && panel.phase !== "stale" ? <div className="gp-plan">
+        <span className="gp-plan-row" data-plan-kind data-plan-tasks>任务 {plan.taskCount} 行{plan.skippedEmpty ? `（已剔除 ${plan.skippedEmpty} 个空行）` : ""}</span>
+        <span className="gp-plan-row" data-plan-candidates>每行 {kind === "image" ? (!plan.candidatesKnown ? "张数待定" : plan.candidatesUniform ? `${plan.perRowCandidates} 张` : "按行不同") : "1 条"}</span>
+        <span className="gp-plan-row" data-run-scope data-plan-configured>配置范围 {plan.runCount} 行{plan.runRows.length ? `（原行号 ${plan.runRows.join("、")}）` : ""}</span>
+        <span className="gp-plan-row" data-plan-visible>当前可见 {plan.visibleTaskCount} 行{plan.visibleEmpty ? "（筛选零命中）" : ""}</span>
+        {journal ? <span className="gp-plan-row" data-plan-pending>待续跑 {plan.pendingResumeRows.length} 行{plan.pendingResumeRows.length ? `（原行号 ${plan.pendingResumeRows.join("、")}）` : ""}</span> : null}
+        {plan.pendingReconcileRows.length ? <span className="gp-plan-row" data-plan-reconcile>待对账 {plan.pendingReconcileRows.length} 行（原行号 {plan.pendingReconcileRows.join("、")}；先对账，不承诺新发请求或扣费）</span> : null}
+        {journal ? <span className="gp-plan-row" data-plan-completed>已完成 {plan.completedRows.length} 行</span> : null}
+        {plan.unfinishedOutsideRows.length ? <span className="gp-plan-row" data-plan-outside>上次未完成 {plan.unfinishedOutsideRows.length} 行（原行号 {plan.unfinishedOutsideRows.join("、")}）不在当前配置范围</span> : null}
+        {plan.willConfirmFullRerun ? <span className="gp-plan-row" data-plan-confirm>上次已完成；再次生成前会确认，确认后会重新消耗对应积分</span> : null}
+      </div> : null}
     </div>
-    <div className="bctl">
-      <label title="同时生成几行（1–8）">并发数<input type="number" min={1} max={8} value={s.concurrency} onChange={(e) => setS({ concurrency: clamp(+e.target.value || 1, 1, 8) })} onKeyDown={(e) => e.stopPropagation()} /></label>
-      {!s.manual ? <label title="从第几行开始">起始行<input type="number" min={1} max={Math.max(1, rows.length)} value={s.startRow} onChange={(e) => setS({ startRow: clamp(+e.target.value || 1, 1, Math.max(1, rows.length)) })} onKeyDown={(e) => e.stopPropagation()} /><span style={{ color: "var(--fg3)" }}>/ {rows.length}</span></label> : null}
-      <button className={"tg" + (s.manual ? " on" : "")} onClick={() => setS({ manual: !s.manual })}>独立运行</button>
-      <button className="tg" title="某一行失败后的处理" onClick={() => setS({ failure: s.failure === "stop" ? "continue" : "stop" })}>{s.failure === "stop" ? "遇错停止" : "遇错继续"}</button>
-      {node.kind === "video" ? <button className={"tg" + (s.chain ? " on" : "")} data-act="chain" title="镜头串联：上一行视频的最后一帧作为下一行的首帧（这一行自己有首帧时不替换），按顺序逐行生成" onClick={() => setS({ chain: !s.chain })}>镜头串联</button> : null}
-      {node.kind === "image" && !cands.length ? <span className="tg muted" data-fill-none title="表内没有图片列，结果只保留在画布的结果节点">结果在画布查看</span> : null}
-      {node.kind === "image" && cands.length ? <button className={"tg" + (fill ? " on" : "")} data-act="fill" title="出图后把每行的结果填回表格的图片列，下游视频节点就能按行读到首帧" onClick={(e) => openPop(e.currentTarget, (close) => <>
-        <div className="mh">结果填回表格</div>
-        <button className={"mi" + (s.fill === undefined ? " on" : "")} onClick={() => { close(); setS({ fill: undefined }); }}><span>自动<span className="d">有空着的「首帧」列就填回去</span></span></button>
-        {cands.map((c) => <button key={c.table + c.col} className={"mi" + (s.fill && s.fill.table === c.table && s.fill.col === c.col ? " on" : "")} onClick={() => { close(); setS({ fill: { table: c.table, col: c.col } }); }}><span>填回「{c.name}」列</span></button>)}
-        <button className={"mi" + (s.fill === null ? " on" : "")} onClick={() => { close(); setS({ fill: null }); }}><span>不回填<span className="d">表格里的图都当参考图</span></span></button>
-      </>, "up")}>{fill ? `填回「${fillName}」` : "不回填"}</button> : null}
-    </div>
+    {collapsed ? null : <>
+      <div className="bp-body" ref={listRef}>
+        {inputWarns.map((w) => <div className="gp-warn" data-warn="table-input" key={w}><Icon name="alert" size="s" /><span>{w}</span></div>)}
+        {refWarns.map((w) => <div className="gp-warn" data-warn="ref-limit" key={w}><Icon name="alert" size="s" /><span>{w}</span></div>)}
+        <div className="blist">
+          {rows.map((r) => {
+            const v = viewByKey.get(keyOfRow(r))!;
+            const j = journalByRow.get(r.row);
+            const sel = s.manual ? s.selected.includes(r.row) : first.includes(r.row);
+            const rr = source?.rows.get(r.row);
+            const urls = v.resultUrls;
+            const pl = planRow(kind, g.params, m, r, reservedRefs);
+            const pp = pl.params as { mode?: string; dur?: number; ratio?: string };
+            const tags = [r.label, kind === "video" && pp.mode !== (g.params as { mode?: string }).mode ? pp.mode : null, r.dur != null && kind === "video" ? pp.dur + "s" : null, r.ratio ? pp.ratio : null].filter(Boolean);
+            const statusLabel = v.status === "running" ? "生成中" : v.status === "completed" ? "已完成" : v.status === "failed" ? "失败" : v.status === "stale" ? "输入已变更" : (runtime && j ? "排队" : (journal ? "待生成" : ""));
+            const toggleSel = () => { if (!s.manual || runtime) return; const selected = s.selected.includes(r.row) ? s.selected.filter((x) => x !== r.row) : [...s.selected, r.row].sort((a, b) => a - b); setS({ selected, selectedRowIds: undefined, selectedTableId: undefined }); };
+            const plannedOne = plan && plan.candidatesKnown ? (plan.rows.find((x) => x.originalRow === r.row)?.candidates ?? 1) : null;
+            return <div key={r.row} data-original-row={r.row} data-run-row={todo.has(r.row) ? "1" : "0"} data-row-status={v.status} role="button" tabIndex={0}
+              title={r.text ? r.text.slice(0, 600) : "这一行没有提示内容"}
+              className={"brow" + (sel ? " sel" : "") + (todo.has(r.row) ? "" : " skip") + (s.manual ? "" : " dim") + (urls.length || v.status === "failed" || donePhase ? " wide" : "")}
+              onClick={toggleSel}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleSel(); } }}>
+              <span className="n tnum">{r.row}</span>
+              <span className="md">{r.media.slice(0, 3).map((md) => <RowThumb key={md.nodeId} src={md.src} kind={md.kind} />)}</span>
+              <p>{tags.length ? <b className="btag">{tags.join(" · ")}</b> : null}{tags.length && r.text ? " · " : null}{r.text || (r.media.length ? "仅媒体输入" : "")}{pl.warnings.length ? <i className="bwarn" title={pl.warnings.join("\n")}> · {pl.warnings[0]}</i> : j?.warn ? <i className="bwarn" title={j.warn}> · {j.warn}</i> : null}</p>
+              <span className={"st" + (v.status === "completed" ? " ok" : v.status === "failed" ? " bad" : v.status === "running" ? " run" : "")}>{statusLabel}</span>
+              {urls.length ? <div className="brow-results">{urls.slice(0, 6).map((u, k) => kind === "video"
+                ? <video key={u + k} className="bp-thumb video" src={u} controls preload="metadata" playsInline onClick={(e) => e.stopPropagation()} />
+                : <button key={u + k} type="button" className="bp-thumb" data-row-result={k + 1} aria-label={`放大 第 ${r.row} 行 候选 ${k + 1}`} onClick={(e) => { e.stopPropagation(); openViewer(r.row, urls, k, false); }}><img src={previewThumbUrl(u, 384)} alt={`第 ${r.row} 行 候选 ${k + 1}`} loading="lazy" /></button>)}</div> : null}
+              {v.status === "failed" && v.journalError ? <div className="brow-err">{v.journalError}</div> : null}
+              {(donePhase || (v.inRun && !runtime)) ? <div className="brow-actions">
+                {v.inRun && !runtime && (v.status === "failed" || v.status === "completed" || v.status === "stale") ? <button type="button" className="linkbtn" data-row-retry={r.row} onClick={(e) => { e.stopPropagation(); void retryOne(v, plannedOne); }}><Icon name={v.status === "failed" ? "refresh" : "redo"} size="xs" />{v.status === "failed" ? "重试此行" : "重跑此行"}</button> : null}
+                {v.resultNodeId && store.node(v.resultNodeId) ? <button type="button" className="linkbtn" data-row-locate={r.row} onClick={(e) => { e.stopPropagation(); ctl.focusNode(v.resultNodeId!); }}><Icon name="search" size="xs" />定位节点</button> : null}
+                <span className="sp" />
+                {donePhase ? <button type="button" className="linkbtn" data-row-details aria-expanded={openDetails} onClick={(e) => { e.stopPropagation(); setOpenDetails((x) => !x); }}><Icon name={openDetails ? "up" : "down"} size="xs" />{openDetails ? "收起" : "提示词与参数"}</button> : null}
+              </div> : null}
+              {donePhase && openDetails ? <div className="brow-details">{r.text || "（无提示词）"}{pl.warnings.length ? "\n" + pl.warnings.join("\n") : ""}</div> : null}
+            </div>;
+          })}
+          {!rows.length ? <div className="row" style={{ color: "var(--fg3)", fontSize: 12 }}><span>上游表格还没有行</span></div> : null}
+        </div>
+      </div>
+      <div className="bp-foot">
+        <div className="bctl">
+          <label title="同时生成几行（1–8）">并发数<input type="number" min={1} max={8} value={s.concurrency} onChange={(e) => setS({ concurrency: clamp(+e.target.value || 1, 1, 8) })} onKeyDown={(e) => e.stopPropagation()} /></label>
+          {!s.manual ? <label title="从第几行开始">起始行<input type="number" min={1} max={Math.max(1, rows.length)} value={s.startRow} onChange={(e) => setS({ startRow: clamp(+e.target.value || 1, 1, Math.max(1, rows.length)) })} onKeyDown={(e) => e.stopPropagation()} /><span style={{ color: "var(--fg3)" }}>/ {rows.length}</span></label> : null}
+          <button className={"tg" + (s.manual ? " on" : "")} onClick={() => setS({ manual: !s.manual })}>独立运行</button>
+          <button className="tg" title="某一行失败后的处理" onClick={() => setS({ failure: s.failure === "stop" ? "continue" : "stop" })}>{s.failure === "stop" ? "遇错停止" : "遇错继续"}</button>
+          {kind === "video" ? <button className={"tg" + (s.chain ? " on" : "")} data-act="chain" title="镜头串联：上一行视频的最后一帧作为下一行的首帧（这一行自己有首帧时不替换），按顺序逐行生成" onClick={() => setS({ chain: !s.chain })}>镜头串联</button> : null}
+          {kind === "image" && !fillCandidates(doc, node.id).length ? <span className="tg muted" data-fill-none title="表内没有图片列，结果只保留在画布的结果节点">结果在画布查看</span> : null}
+          {kind === "image" && fillCandidates(doc, node.id).length ? <button className={"tg" + (fill ? " on" : "")} data-act="fill" title="出图后把每行的结果填回表格的图片列，下游视频节点就能按行读到首帧" onClick={(e) => openPop(e.currentTarget, (close) => <>
+            <div className="mh">结果填回表格</div>
+            <button className={"mi" + (s.fill === undefined ? " on" : "")} onClick={() => { close(); setS({ fill: undefined }); }}><span>自动<span className="d">有空着的「首帧」列就填回去</span></span></button>
+            {fillCandidates(doc, node.id).map((c) => <button key={c.table + c.col} className={"mi" + (s.fill && s.fill.table === c.table && s.fill.col === c.col ? " on" : "")} onClick={() => { close(); setS({ fill: { table: c.table, col: c.col } }); }}><span>填回「{c.name}」列</span></button>)}
+            <button className={"mi" + (s.fill === null ? " on" : "")} onClick={() => { close(); setS({ fill: null }); }}><span>不回填<span className="d">表格里的图都当参考图</span></span></button>
+          </>, "up")}>{fill ? `填回「${fillName}」` : "不回填"}</button> : null}
+        </div>
+        <div className="bp-actions">
+          {panel.phase === "running" && !stop.allowed ? <span className="bp-note" data-batch-stop-note title={stop.reason}>{stop.reason || "已提交上游，当前不支持停止"}</span> : null}
+          {panel.phase === "stale" ? <button type="button" className="linkbtn" data-batch-view-changes onClick={() => { setOpenDetails(true); const el = listRef.current?.querySelector('[data-row-status="stale"]') as HTMLElement | null; el?.scrollIntoView({ block: "nearest" }); }}><Icon name="search" size="xs" />查看变化</button> : null}
+          <span className="sp" />
+          {actions.map((a) => <button key={a.id} type="button" className={`btn thin${a.id === "send" || a.id === "rerun-all" || a.id === "run-changed" || a.id === "retry-failed" ? " solid" : ""}`} data-batch-action={a.id} disabled={!!runtime} onClick={() => void handleAction(a.id)}>{a.label}</button>)}
+        </div>
+      </div>
+    </>}
+    {view ? <ImageViewer items={view.items} start={view.start} onClose={() => setView(null)} /> : null}
   </div>;
 }
+
+
 function RowThumb({ src, kind }: { src: string; kind: string }) { return <ThumbImg src={src} width={28} fallback={<i><Icon name={kind === "video" ? "video" : kind === "audio" ? "audio" : "image"} size="xs" /></i>} />; }
 
 /** 长图用途 / 篇幅的界面文案（取值来自 caps：ecommerce/webpage、short/medium/long） */

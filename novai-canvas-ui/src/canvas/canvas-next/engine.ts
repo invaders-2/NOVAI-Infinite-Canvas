@@ -321,6 +321,8 @@ export type RunOpts = {
   referenceImages?: string[];
   /** 表格批量：整表已全部跑完时允许直接重跑（确认过的那一次才传），不传则先弹确认 */
   allowFullRerun?: boolean;
+  /** 表格批量：只跑这些稳定身份的行（脚本镜头 shotId / 通用表 rowId，缺省 row:行号）；用于单镜重跑 / 只重试失败项 */
+  onlyKeys?: string[];
 };
 
 export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}): Promise<boolean> {
@@ -337,8 +339,8 @@ export async function runNode(store: CanvasStore, id: string, opts: RunOpts = {}
   const excludeSelfRefs = opts.excludeSelfRefs === true || excludeSelfRefsFlag(node.data);
   // 文本节点出表
   if (node.kind === "text" && ((g.params as TextParams).output === "table" || (g.params as TextParams).output === "storyboard")) return runTextToTable(store, id);
-  // 上游有表格 → 逐行批量
-  if (inputsOf(doc, id).some((x) => x.node.kind === "table") && !opts.inPlace) return runTableBatch(store, id);
+  // 上游有表格 → 逐行批量（只有显式确认过的重跑才带 allowFullRerun / onlyKeys）
+  if (inputsOf(doc, id).some((x) => x.node.kind === "table") && !opts.inPlace) return runTableBatch(store, id, opts);
   // 节点上还记着一个没写完的后端任务（离开画布后回来点生成）：先接上它，别重复建任务再扣一次费
   if (genOf(node).taskId && await adoptPendingTask(store, node)) return false;
   const frozen = frozenOf(node);
@@ -1164,7 +1166,18 @@ async function adoptableRows(store: CanvasStore, jr: BatchJournal, scope: BatchR
   return adopt;
 }
 
+/** 同一节点的批量入口共用这一把锁：连点 / 面板与底栏同时点都不会发第二批请求 */
+const batchInflight = new Set<string>();
 export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpts = {}): Promise<boolean> {
+  if (batchInflight.has(id) || store.state.runtime[id]) return false;
+  batchInflight.add(id);
+  try {
+    return await runTableBatchNow(store, id, opts);
+  } finally {
+    batchInflight.delete(id);
+  }
+}
+async function runTableBatchNow(store: CanvasStore, id: string, opts: RunOpts = {}): Promise<boolean> {
   const gen = store.node(id)!; const g = genOf(gen); const m = store.modelOf(gen)!;
   const { settings, journal } = batchOf(gen);
   // 图片批量回填（分镜「首帧图」）：自动选中的列第一次运行时记下来，重跑仍填同一列
@@ -1176,8 +1189,12 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     if (!rowIdsOf(tableOf(up.node))) store.updateNode(up.node.id, (n) => isScriptNode(n) ? n : withTable(n, ensureRowIds(tableOf(n))));
   }
   const rows = batchRows(store.state.doc, id, fill);
-  const todo = rowsToRun(rows, settings);
-  if (!todo.length) { store.toast(emptyRunHint(rows, settings)); return false; }
+  /** 行稳定身份：脚本 = shotId，通用表 = rowId（缺省按原行号） */
+  const keyOfRow = (r: BatchRow) => r.shotId || r.rowId || ("row:" + r.row);
+  const onlySet = Array.isArray(opts.onlyKeys) && opts.onlyKeys.length ? new Set(opts.onlyKeys) : null;
+  const todoAll = rowsToRun(rows, settings);
+  const todo = onlySet ? todoAll.filter((r) => onlySet.has(keyOfRow(r))) : todoAll;
+  if (!todo.length) { store.toast(onlySet ? "所选项目没有可执行的内容" : emptyRunHint(rows, settings)); return false; }
   const chain = gen.kind === "video" && !!settings.chain;
   const hasScriptRows = rows.some((r) => !!r.shotId && !!r.tableId && isScriptNode(store.node(r.tableId)));
   // 通用表格 manual/selected 若记录了原行身份，结构变化后对不上就要求重新核对，绝不静默按新行号跑
@@ -1188,13 +1205,25 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     if (mismatch) { store.toast("表格结构已变化，之前勾选的行已无法对应，请重新核对运行范围（运行记录保留）", 5600); return false; }
   }
   // 脚本节点：续跑 journal 按稳定镜头 ID 重新对齐当前顺序；镜头已删除的旧行不再参与；输入版本变了的行回到待跑。
+  // 只跑部分镜头（onlyKeys）时，其它仍在当前稿里的镜头记录原样保留，避免重跑单镜把整批历史记录冲掉。
+  const mapScriptJournalRow = (match: BatchRow) => {
+    const jr = journal!.rows.find((r) => sameBatchTask(r, match));
+    if (!jr) return { row: match.row, ...(match.shotId ? { shotId: match.shotId } : {}), ...(match.inputVersion ? { inputVersion: match.inputVersion } : {}), status: "pending" as const };
+    const forced = !!onlySet && onlySet.has(keyOfRow(match));
+    const changed = forced || (!!jr.inputVersion && !!match.inputVersion && jr.inputVersion !== match.inputVersion);
+    return { ...jr, row: match.row, ...(match.shotId ? { shotId: match.shotId } : {}), ...(match.inputVersion ? { inputVersion: match.inputVersion } : {}), ...(changed ? { status: "pending" as const, taskId: undefined, error: undefined } : {}) };
+  };
   const priorJournal = journal && hasScriptRows
-    ? { ...journal, rows: todo.map((match) => {
-      const jr = journal.rows.find((r) => sameBatchTask(r, match));
-      if (!jr) return { row: match.row, ...(match.shotId ? { shotId: match.shotId } : {}), ...(match.inputVersion ? { inputVersion: match.inputVersion } : {}), status: "pending" as const };
-      const changed = !!jr.inputVersion && !!match.inputVersion && jr.inputVersion !== match.inputVersion;
-      return { ...jr, row: match.row, ...(match.shotId ? { shotId: match.shotId } : {}), ...(match.inputVersion ? { inputVersion: match.inputVersion } : {}), ...(changed ? { status: "pending" as const, taskId: undefined, error: undefined } : {}) };
-    }) }
+    ? (() => {
+      const mapped = todo.map(mapScriptJournalRow);
+      if (!onlySet) return { ...journal, rows: mapped };
+      const byShot = new Map(rows.filter((r) => !!r.shotId).map((r) => [r.shotId as string, r]));
+      const kept = journal.rows.filter((r) => !!r.shotId && byShot.has(r.shotId) && !onlySet.has(r.shotId)).map((r) => {
+        const cur = byShot.get(r.shotId as string)!;
+        return { ...r, row: cur.row, ...(cur.inputVersion ? { inputVersion: cur.inputVersion } : {}) };
+      });
+      return { ...journal, rows: [...kept, ...mapped].sort((a, b) => a.row - b.row) };
+    })()
     : journal;
   // 续跑：上次 journal 里没完成的行（且仍在本次范围内）
   const resumable = priorJournal && priorJournal.rows.some((r) => r.status !== "completed") ? priorJournal : null;
@@ -1207,14 +1236,21 @@ export async function runTableBatch(store: CanvasStore, id: string, opts: RunOpt
     if (!ok) { store.toast("已取消：没有重新生成，积分未消耗"); return false; }
   }
   // 每行复制一份再改：下面按 taskId 对账要改 status / taskId，不能改到文档里那份 journal
+  const freshRows = todo.map((r) => ({ row: r.row, ...(r.shotId ? { shotId: r.shotId } : {}), ...(r.inputVersion ? { inputVersion: r.inputVersion } : {}), status: "pending" as const }));
+  const forcedRows = onlySet ? new Set(todo.map((r) => r.row)) : null;
   const jr: BatchJournal = resumable
-    ? { ...resumable, rows: resumable.rows.map((r) => ({ ...r, status: r.status === "running" ? "pending" : r.status })) }
-    : { runId: uid("b"), rows: todo.map((r) => ({ row: r.row, ...(r.shotId ? { shotId: r.shotId } : {}), ...(r.inputVersion ? { inputVersion: r.inputVersion } : {}), status: "pending" })) };
+    ? { ...resumable, rows: resumable.rows.map((r) => {
+      const forced = !!forcedRows && forcedRows.has(r.row);
+      return { ...r, status: (forced || r.status === "running") ? "pending" as const : r.status, ...(forced ? { taskId: undefined, error: undefined } : {}) };
+    }) }
+    : { runId: uid("b"), rows: onlySet && journal
+      ? [...journal.rows.filter((r) => !todo.some((t) => sameBatchTask(r, t))), ...freshRows]
+      : freshRows };
   // 续跑对账：带 taskId 的行上次已经建过后端任务——成功的直接写回、还在跑的接上，失败的才重跑。
   // 不新建任务就不会重复扣费（以前重进画布会把这些行整行重新生成一遍）。
   const adopt = await adoptableRows(store, jr, todo);
   const pending = jr.rows.filter((r) => r.status !== "completed" && todo.some((t) => sameBatchTask(r, t))).sort((a, b) => a.row - b.row);
-  if (!pending.length) { store.updateNode(id, (n) => withBatch(n, { journal: null })); return runTableBatch(store, id); }
+  if (!pending.length) { store.updateNode(id, (n) => withBatch(n, { journal: null })); return await runTableBatchNow(store, id, opts); }
   const conc = chain ? 1 : Math.min(settings.concurrency, pending.length);
   // 每行的参数（时长 / 比例 / 方式）和要提醒的地方，开跑前算一遍
   const reservedRefs = ownRefCount(store.state.doc, id, gen.kind as GenKind);

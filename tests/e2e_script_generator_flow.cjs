@@ -144,7 +144,7 @@ async function pickScriptModel(page, modelId) {
     check('仅配置图片：新建 / 复用图片节点，不附送视频节点，不提交模型请求', afterCfg.imgs.length === imgNodesBefore + 1 && afterCfg.vids === 0 && calls.image.length === 0 && calls.video.length === 0 && calls.llm.length === 0, { ...afterCfg, calls });
     await page.locator('[data-script-batch-preview="image"]').waitFor({ state: 'visible', timeout: 6000 });
     const prevText = await page.locator('#gp').innerText();
-    check('图片任务预览展示每镜提示词 / 引用图 / 比例 / 计划张数', prevText.includes('分镜图片任务预览') && prevText.includes('任务 3 条') && prevText.includes('每镜 2 张') && prevText.includes('计划 6 张') && (await page.locator('[data-script-batch-row]').count()) === 3 && (await page.locator('[data-script-effective-prompt]').count()) === 3, prevText.slice(0, 500));
+    check('图片任务预览展示每镜提示词 / 引用图 / 比例 / 计划张数', prevText.includes('分镜图片任务') && prevText.includes('已选 3/3 镜') && prevText.includes('每镜 2 张') && prevText.includes('计划 6 张') && (await page.locator('[data-script-batch-row]').count()) === 3 && (await page.locator('[data-script-effective-prompt]').count()) === 3, prevText.slice(0, 500));
     const refCounts = await page.locator('[data-script-row-refs] .sn-thumb').count();
     check('图片预览每镜引用图来自共用商品图 + 该镜构图参考', refCounts === 6, refCounts);
     // 重复打开配置不增建节点
@@ -202,7 +202,7 @@ async function pickScriptModel(page, modelId) {
     check('仅配置第 2 镜视频：复用 1 个图片节点、新建 1 个视频节点，不自动提交', afterVidCfg.imgs === 1 && afterVidCfg.vids.length === 1 && calls.video.length === 0, afterVidCfg);
     await page.locator('[data-script-batch-preview="video"]').waitFor({ state: 'visible', timeout: 5000 });
     const vprev = await page.locator('#gp').innerText();
-    check('视频任务预览只计划所选 1 镜，并展示首帧 / 动态词 / 时长 / 比例', vprev.includes('分镜视频任务预览') && vprev.includes('任务 1 条') && vprev.includes('首帧 / 尾帧'), vprev.slice(0, 500));
+    check('视频任务预览只计划所选 1 镜，并展示首帧 / 动态词 / 时长 / 比例', vprev.includes('分镜视频任务') && vprev.includes('已选 1/3 镜') && vprev.includes('首帧 / 尾帧'), vprev.slice(0, 500));
     // 文生视频路径提示：临时把无首帧的镜头 1 选入，看到缺帧提示；不提交请求
     await page.locator(`[data-script-pick="${s1}"]`).check(); await page.waitForTimeout(250);
     const hintText = await page.locator('[data-script-missing-frames]').innerText().catch(() => '');
