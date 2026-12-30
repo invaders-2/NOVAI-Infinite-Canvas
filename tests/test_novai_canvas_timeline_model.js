@@ -170,3 +170,31 @@ assert.strictEqual(replaced[1].kf[0].t, 0);
 assert.strictEqual(smart.spliceTake([master], master.id, takeSpans, { ...take, dur: 8 }, newId), null);
 assert.strictEqual(master.outPoint, 11);
 console.log('PASS  口播筛选 / 区间合并 / 音画同步 / 字幕对齐 / 分段回填 / 短结果保护');
+
+// P0：独立文字轨 / 主轨磁吸关闭后的 start 空隙 / 播放头切分与修剪
+const txt = { id: 'txt1', sourceNodeId: '', url: '', mediaKind: 'video', inPoint: 0, outPoint: 2, order: 0, type: 'text', text: '标题', start: 1, end: 4 };
+assert.strictEqual(M.trackOf(txt), 'text');
+assert.deepStrictEqual(M.place([txt], 'text').map((p) => [p.start, p.end]), [[1, 4]]);
+assert.ok(M.isFree('text'));
+assert.ok(M.needsCompositor([txt]), '文字轨需要合成导出以和预览一致');
+const textSplit = M.splitAt([txt], 2);
+assert.strictEqual(textSplit.clips.filter((c) => c.type === 'text').length, 2);
+assert.deepStrictEqual(M.place(textSplit.clips, 'text').map((p) => [p.start, p.end]), [[1, 2], [2, 4]]);
+// 主轨磁吸关闭：片段带 start，可以留空隙；b 的切分/复制都保留时间位置
+const g1 = clip('g1', { start: 0 }); const g2 = clip('g2', { start: 3 }); const g3 = clip('g3', { start: 5, outPoint: 1 });
+assert.deepStrictEqual(M.place([g1, g2, g3], 'video').map((p) => [p.start, p.end]), [[0, 2], [3, 5], [5, 6]]);
+assert.strictEqual(M.totalOf([g1, g2, g3]), 6);
+const gSplit = M.splitAt([g1, g2], 4, undefined, () => 'g2-b').clips;
+const g2b = gSplit.find((c) => c.id === 'g2-b');
+assert.ok(g2b && g2b.start === 4, '带 start 的主轨片段在播放头处切开后右段保持时间位置');
+const gDup = M.duplicate([g1], 'g1', 'g1-copy');
+assert.strictEqual(gDup.find((c) => c.id === 'g1-copy').start, 2, '带 start 的主轨片段复制到原片段结束处');
+// 带 start 的主轨片段左修剪：右边缘不动（入点增加多少，start 就增加多少）
+const gTrim = M.trimEdge(g1, 'l', 0.5);
+assert.strictEqual(gTrim.inPoint, 0.5);
+assert.strictEqual(gTrim.start, 0.5);
+assert.strictEqual(gTrim.start + M.lenOf(gTrim), 2);
+// 开关磁吸：清掉 start 后恢复首尾相接
+const noStart = [g1, g2, g3].map((c) => { const { start, ...rest } = c; return rest; });
+assert.deepStrictEqual(M.place(noStart, 'video').map((p) => [p.start, p.end]), [[0, 2], [2, 4], [4, 5]]);
+console.log('PASS  文字轨 / 主轨空隙 / 带位置切分复制与左修剪');

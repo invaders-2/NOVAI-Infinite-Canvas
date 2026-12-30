@@ -11,9 +11,12 @@ import { ThumbImg } from "./thumb";
 export const TIMELINE_MIME = "application/x-novai-timeline-node";
 export type LibraryItem = { id: string; name: string; kind: ClipMedia; url: string; natural_w?: number; natural_h?: number; dur?: number; assetId?: string };
 type Command = (msg: Record<string, unknown>) => Promise<{ ok: boolean; items?: LibraryItem[]; hasMore?: boolean; libraryUnavailable?: boolean }>;
+export type LibMem = { library?: boolean; filter?: string; query?: string; limit?: number };
 type Props = {
   sources: CanvasNode[]; used: Set<string>; audio: boolean;
   onAdd: (node: CanvasNode) => void; onAsset: (item: LibraryItem) => void; upload: () => void;
+  /** 记住上次的标签页 / 筛选 / 搜索词 / 分页（切面板再回来恢复） */
+  mem?: LibMem; onMem?: (s: Required<LibMem>) => void;
 };
 
 function VideoPoster({ url }: { url: string }) {
@@ -22,15 +25,16 @@ function VideoPoster({ url }: { url: string }) {
   return cells[0] ? <img src={cells[0]} alt="" draggable={false} /> : <Icon name="video" />;
 }
 
-export function TimelineLibrary({ sources, used, audio, onAdd, onAsset, upload }: Props) {
-  const [library, setLibrary] = useState(false);
-  const [filter, setFilter] = useState(audio ? "audio" : "");
-  const [query, setQuery] = useState("");
+export function TimelineLibrary({ sources, used, audio, onAdd, onAsset, upload, mem, onMem }: Props) {
+  const [library, setLibrary] = useState(!!mem?.library);
+  const [filter, setFilter] = useState(mem?.filter ?? (audio ? "audio" : ""));
+  const [query, setQuery] = useState(mem?.query ?? "");
   const [items, setItems] = useState<LibraryItem[]>([]);
-  const [limit, setLimit] = useState(60);
+  const [limit, setLimit] = useState(mem?.limit ?? 60);
   const [more, setMore] = useState(false);
   const [status, setStatus] = useState("");
   const [retry, setRetry] = useState(0);
+  useEffect(() => { onMem?.({ library, filter, query, limit }); }, [library, filter, query, limit]);
   useEffect(() => {
     if (!library) return;
     const cmd = hostRoot<{ canvas?: { command?: Command } }>()?.canvas?.command;

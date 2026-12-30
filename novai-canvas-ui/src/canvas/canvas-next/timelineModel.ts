@@ -18,8 +18,29 @@ export const OVERLAP_TRANS: TransKind[] = ["dissolve", "wipe", "slide", "zoom"];
 export const TRANS_LABEL: Record<TransKind, string> = { none: "无", fade: "黑场淡入", dissolve: "交叉溶解", wipe: "擦除", slide: "推入", zoom: "放大进场" };
 /** 片段素材：视频 / 音频 / 静态图片（图片放在视频轨，按设定时长显示） */
 export type ClipMedia = "video" | "audio" | "image";
-export type Clip = Omit<TimelineClip, "mediaKind"> & {
+export type Clip = Omit<TimelineClip, "mediaKind" | "type"> & {
   mediaKind: ClipMedia;
+  /** 字幕 / 独立文字轨 */
+  type?: "subtitle" | "text";
+  /** 文字样式（P0 基础字段；P1 再扩展预设与动画） */
+  fontSize?: number;
+  fontFamily?: string;
+  fontWeight?: number;
+  textColor?: string;
+  strokeColor?: string;
+  strokeWidth?: number;
+  bgColor?: string;
+  bgAlpha?: number;
+  bgRadius?: number;
+  bgBlur?: number;
+  letterSpacing?: number;
+  lineHeight?: number;
+  align?: "left" | "center" | "right";
+  animIn?: string;
+  animOut?: string;
+  animLoop?: string;
+  maxWidth?: number;
+  opacity?: number;
   /** 配音对齐镜头：时长按镜头定，素材更短时后面留空（不按素材真实时长收缩） */
   pad?: boolean;
   /** 变速：0.25–4，1 = 原速（时间线上的长度 = 使用区间 / 速度） */
@@ -48,11 +69,11 @@ export type Clip = Omit<TimelineClip, "mediaKind"> & {
 };
 export type Tf = { x: number; y: number; s: number; o: number; r: number };
 export type Key = { t: number } & Partial<Tf>;
-export type Track = "video" | "overlay" | "audio" | "subtitle";
+export type Track = "video" | "overlay" | "audio" | "text" | "subtitle";
 /** 所有轨道（排版 / 归一化 / 统计用的顺序） */
-export const ALL_TRACKS: Track[] = ["video", "overlay", "audio", "subtitle"];
+export const ALL_TRACKS: Track[] = ["video", "overlay", "audio", "text", "subtitle"];
 /** 自由摆放的轨道（每段有自己的 start）；其余是首尾相接的吸附轨 */
-export const isFree = (t: Track) => t === "subtitle" || t === "overlay";
+export const isFree = (t: Track) => t === "subtitle" || t === "text" || t === "overlay";
 export type Placed = { clip: Clip; start: number; end: number; index: number };
 
 export const MIN_LEN = 0.1;
@@ -62,7 +83,7 @@ export const IMAGE_LEN = 3;
 export const MAX_TRANS_MS = 2000;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
-export const trackOf = (c: Clip): Track => (c.type === "subtitle" ? "subtitle" : c.mediaKind === "audio" ? "audio" : c.layer === "overlay" ? "overlay" : "video");
+export const trackOf = (c: Clip): Track => (c.type === "text" ? "text" : c.type === "subtitle" ? "subtitle" : c.mediaKind === "audio" ? "audio" : c.layer === "overlay" ? "overlay" : "video");
 export const speedOf = (c: Clip) => { const v = Number(c.speed); return Number.isFinite(v) && v > 0 ? Math.max(0.25, Math.min(4, v)) : 1; };
 /** 时间线上的长度（已按变速换算） */
 export const lenOf = (c: Clip) => Math.max(0, c.outPoint - c.inPoint) / speedOf(c);
@@ -86,12 +107,14 @@ export const trackClips = (clips: Clip[], t: Track) => clips.filter((c) => track
 /** 把一条轨道排到时间轴上 */
 export function place(clips: Clip[], t: Track): Placed[] {
   const list = trackClips(clips, t);
-  if (t === "subtitle") return list.map((clip, index) => ({ clip, index, start: Math.max(0, Number(clip.start) || 0), end: Math.max((Number(clip.start) || 0) + MIN_LEN, Number(clip.end) || 0) }));
+  if (t === "subtitle" || t === "text") return list.map((clip, index) => ({ clip, index, start: Math.max(0, Number(clip.start) || 0), end: Math.max((Number(clip.start) || 0) + MIN_LEN, Number(clip.end) || 0) }));
   if (t === "overlay") return list.map((clip, index) => { const start = r3(Math.max(0, Number(clip.start) || 0)); return { clip, index, start, end: r3(start + Math.max(MIN_LEN, lenOf(clip))) }; });
   let cursor = 0; const out: Placed[] = [];
   list.forEach((clip, index) => {
     const tr = transOf(clip, list[index - 1]);
-    const start = r3(Math.max(0, cursor - (OVERLAP_TRANS.includes(tr.kind) ? tr.sec : 0)));
+    // 主轨 / 音频轨平时首尾相接；「主轨磁吸」关闭时片段带 start，允许保留空隙
+    const pinned = Number.isFinite(Number(clip.start)) ? r3(Math.max(0, Number(clip.start))) : null;
+    const start = pinned != null ? pinned : r3(Math.max(0, cursor - (OVERLAP_TRANS.includes(tr.kind) ? tr.sec : 0)));
     const end = r3(start + lenOf(clip));
     out.push({ clip, start, end, index }); cursor = end;
   });
@@ -115,7 +138,7 @@ export const srcTime = (p: Placed, time: number) => p.clip.inPoint + Math.max(0,
 export function normalize(clips: Clip[]): Clip[] {
   const out: Clip[] = [];
   for (const t of ALL_TRACKS) {
-    const list = isFree(t) ? trackClips(clips, t).sort((a, b) => (Number(a.start) || 0) - (Number(b.start) || 0)) : trackClips(clips, t);
+    const list = isFree(t) ? trackClips(clips, t).sort((a, b) => ((Number(a.start) || 0) - (Number(b.start) || 0)) || (a.order - b.order)) : trackClips(clips, t);
     list.forEach((c, i) => out.push({ ...c, order: i }));
   }
   return out;
@@ -130,7 +153,7 @@ export function splitAt(clips: Clip[], time: number, id?: string, mkId: (c: Clip
       if (time <= p.start + MIN_LEN || time >= p.end - MIN_LEN) continue;
       const c = p.clip; const nid = mkId(c);
       let a: Clip, b: Clip;
-      if (t === "subtitle") { a = { ...c, end: r3(time) }; b = { ...c, id: nid, start: r3(time) }; }
+      if (t === "subtitle" || t === "text") { a = { ...c, end: r3(time) }; b = { ...c, id: nid, start: r3(time) }; }
       else if (t === "overlay") {
         const cut = r3(c.inPoint + (time - p.start) * speedOf(c)); const at = time - p.start;
         a = { ...c, outPoint: cut, ...(c.kf ? { kf: c.kf.filter((k) => k.t <= at) } : {}) };
@@ -140,7 +163,7 @@ export function splitAt(clips: Clip[], time: number, id?: string, mkId: (c: Clip
         const cut = r3(c.inPoint + (time - p.start) * speedOf(c));
         const at = time - p.start;
         a = { ...c, outPoint: cut, ...(c.kf ? { kf: c.kf.filter((k) => k.t <= at) } : {}) };
-        b = { ...c, id: nid, inPoint: cut, trans: "none", transMs: 0, order: c.order + 0.5, ...(c.kf ? { kf: c.kf.filter((k) => k.t >= at).map((k) => ({ ...k, t: r3(k.t - at) })) } : {}) };
+        b = { ...c, id: nid, inPoint: cut, trans: "none", transMs: 0, order: c.order + 0.5, ...(Number.isFinite(Number(c.start)) ? { start: r3(time) } : {}), ...(c.kf ? { kf: c.kf.filter((k) => k.t >= at).map((k) => ({ ...k, t: r3(k.t - at) })) } : {}) };
       }
       next = next.flatMap((x) => (x.id === c.id ? [a, b] : [x])); made.push(nid);
     }
@@ -180,7 +203,7 @@ export function dropIndex(clips: Clip[], id: string, newCenter: number): number 
 
 /** 拖动片段边缘修剪；dt 为时间轴上的位移（秒） */
 export function trimEdge(c: Clip, edge: "l" | "r", dt: number): Clip {
-  if (trackOf(c) === "subtitle") {
+  if (trackOf(c) === "subtitle" || trackOf(c) === "text") {
     const s = Number(c.start) || 0, e = Number(c.end) || s + 1;
     return edge === "l" ? { ...c, start: r3(Math.max(0, Math.min(e - MIN_LEN, s + dt))) } : { ...c, end: r3(Math.max(s + MIN_LEN, e + dt)) };
   }
@@ -199,21 +222,29 @@ export function trimEdge(c: Clip, edge: "l" | "r", dt: number): Clip {
     return { ...c, inPoint: r3(c.inPoint + d * k), start: r3(s0 + d) };
   }
   // 图片没有源时长：只改显示时长（出点），左边修剪等价于缩短
+  const pinned = Number.isFinite(Number(c.start));
   if (c.mediaKind === "image") {
-    const len = c.outPoint - c.inPoint; const next = Math.max(MIN_LEN, edge === "l" ? len - dt : len + dt);
-    return { ...c, inPoint: 0, outPoint: r3(Math.min(600, next)) };
+    const len = c.outPoint - c.inPoint;
+    if (edge === "r") return { ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(MIN_LEN, len + dt))) };
+    const next = Math.min(600, Math.max(MIN_LEN, len - dt)); const applied = len - next;
+    return { ...c, inPoint: 0, outPoint: r3(next), ...(pinned ? { start: r3(Math.max(0, (Number(c.start) || 0) + applied)) } : {}) };
   }
   const max = Number(c.srcDur) > 0 ? Number(c.srcDur) : Infinity; const k = speedOf(c);
-  if (edge === "l") return { ...c, inPoint: r3(Math.max(0, Math.min(c.outPoint - MIN_LEN, c.inPoint + dt * k))) };
+  if (edge === "l") {
+    const ni = r3(Math.max(0, Math.min(c.outPoint - MIN_LEN, c.inPoint + dt * k)));
+    const applied = (ni - c.inPoint) / k;
+    return { ...c, inPoint: ni, ...(pinned ? { start: r3(Math.max(0, (Number(c.start) || 0) + applied)) } : {}) };
+  }
   return { ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(max, c.outPoint + dt * k))) };
 }
 
 /** 复制一段：放在原片段后面（吸附轨），字幕接在原字幕后面 */
 export function duplicate(clips: Clip[], id: string, newId: string): Clip[] {
   const c = clips.find((x) => x.id === id); if (!c) return clips;
-  if (trackOf(c) === "subtitle") { const s = Number(c.start) || 0, e = Number(c.end) || s + 1; return normalize([...clips, { ...c, id: newId, start: r3(e), end: r3(e + (e - s)) }]); }
+  if (trackOf(c) === "subtitle" || trackOf(c) === "text") { const s = Number(c.start) || 0, e = Number(c.end) || s + 1; return normalize([...clips, { ...c, id: newId, start: r3(e), end: r3(e + (e - s)) }]); }
   if (trackOf(c) === "overlay") { const s = Number(c.start) || 0; return normalize([...clips, { ...c, id: newId, start: r3(s + lenOf(c)) }]); }
-  return normalize(clips.flatMap((x) => (x.id === id ? [x, { ...x, id: newId, order: x.order + 0.5, trans: "none" as TransKind, transMs: 0 }] : [x])));
+  const pinned = Number.isFinite(Number(c.start));
+  return normalize(clips.flatMap((x) => (x.id === id ? [x, { ...x, id: newId, order: x.order + 0.5, trans: "none" as TransKind, transMs: 0, ...(pinned ? { start: r3((Number(x.start) || 0) + lenOf(x)) } : {}) }] : [x])));
 }
 
 /** 吸附点：所有片段的首尾 + 播放头（拖动 / 修剪时靠近就吸上去） */
@@ -273,7 +304,7 @@ export function upsertKey(c: Clip, lt: number, patch: Partial<Tf>): Clip {
 export const keyAt = (c: Clip, lt: number) => (c.kf || []).find((k) => Math.abs(k.t - lt) < 1 / 60) || null;
 /** 是否用到了后端 ffmpeg 渲染不了的东西（画中画 / 变换 / 关键帧）：用到了就走浏览器逐帧合成导出 */
 export function needsCompositor(clips: Clip[]): boolean {
-  return clips.some((c) => trackOf(c) === "overlay" || (c.kf && c.kf.length) || (c.tf && Object.keys(c.tf).length)
+  return clips.some((c) => trackOf(c) === "text" || trackOf(c) === "overlay" || (c.kf && c.kf.length) || (c.tf && Object.keys(c.tf).length)
     || (c.trans && c.trans !== "none" && c.trans !== "fade" && c.trans !== "dissolve") || colorFilter(c) !== "" || duckOf(c) < 1);
 }
 
@@ -288,7 +319,7 @@ export const duckOf = (c: Clip) => (trackOf(c) === "audio" && Number(c.duck) > 0
 export const DUCK_RAMP = 0.3;
 /** 画面里「有声音」的时间段：主轨 / 画中画上的视频片段（音量大于 0） */
 export function voiceSpans(clips: Clip[]): Array<[number, number]> {
-  return [...place(clips, "video"), ...place(clips, "overlay")].filter((p) => p.clip.mediaKind === "video" && p.clip.url && volOf(p.clip) > 0).map((p) => [p.start, p.end] as [number, number]);
+  return [...place(clips, "video"), ...place(clips, "overlay")].filter((p) => p.clip.type !== "text" && p.clip.type !== "subtitle" && p.clip.mediaKind === "video" && p.clip.url && volOf(p.clip) > 0).map((p) => [p.start, p.end] as [number, number]);
 }
 /** 时间 t 处背景音乐的压低倍数：在有声段里 = level，离有声段 DUCK_RAMP 秒以内线性过渡，其余 1 */
 export function duckGain(spans: Array<[number, number]>, t: number, level: number): number {
@@ -397,7 +428,7 @@ export type RenderClip = { id: string; url: string; track: "video" | "audio"; ki
 export function renderPlan(clips: Clip[]): { clips: RenderClip[]; durationMs: number } {
   const out: RenderClip[] = [];
   for (const t of ["video", "audio"] as const) {
-    const placed = place(clips, t);
+    const placed = place(clips, t).filter((p) => p.clip.type !== "text" && p.clip.type !== "subtitle" && !!p.clip.url);
     placed.forEach((p, i) => {
       const tr = transOf(p.clip, placed[i - 1]?.clip);
       const startMs = Math.round(p.start * 1000); const durMs = Math.max(100, Math.round(lenOf(p.clip) * 1000)); const inMs = Math.round(p.clip.inPoint * 1000); const k = speedOf(p.clip);

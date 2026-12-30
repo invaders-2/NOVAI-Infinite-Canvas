@@ -26,6 +26,8 @@ export type PlayerOptions = {
   /** 播放区间（入点 / 出点）：只在区间内播，loop 时到出点回到入点 */
   range?: { start: number; end: number } | null;
   loop?: boolean;
+  /** 预览监听音量 0–1（只影响播放器输出，不改片段数据） */
+  volume?: number;
 };
 
 const waitFor = (el: HTMLMediaElement, ev: string, ms = 8000) => new Promise<boolean>((res) => {
@@ -41,11 +43,15 @@ export class TimelinePlayer {
   private playVersion = 0;
   private duration = 0;
   private seekWant: number | null = null; private seeking = false;
+  private vol = 1;
 
   constructor(o: PlayerOptions) {
     this.o = o; o.canvas.width = o.width; o.canvas.height = o.height;
     this.ctx2d = o.canvas.getContext("2d")!;
+    this.vol = Math.max(0, Math.min(1, Number(o.volume ?? 1)));
   }
+  /** 预览音量：立即生效，不影响导出与片段数据 */
+  setVolume(v: number) { this.vol = Math.max(0, Math.min(1, Number(v) || 0)); }
 
   ensureAudio(): AudioContext | null {
     if (this.ac) return this.ac;
@@ -62,11 +68,11 @@ export class TimelinePlayer {
 
   /** 换一组片段：同 id 同地址的元素沿用，其余新建 / 释放 */
   async setClips(clips: Clip[]) {
-    this.clips = clips.filter((c) => c.type === "subtitle" || c.url);
+    this.clips = clips.filter((c) => c.type === "subtitle" || c.type === "text" || c.url);
     const current = this.clips;
     this.duration = totalOf(current);
     const keep = new Set<string>();
-    await Promise.all(this.clips.filter((c) => c.type !== "subtitle").map(async (c) => {
+    await Promise.all(this.clips.filter((c) => c.type !== "subtitle" && c.type !== "text").map(async (c) => {
       keep.add(c.id);
       const old = this.slots.get(c.id);
       if (old && old.clip.url === c.url && old.clip.mediaKind === c.mediaKind) { old.clip = c; return; }
@@ -208,7 +214,8 @@ export class TimelinePlayer {
         const fd = fadeOf(p.clip);
         if (fd.in > 0) g *= Math.min(1, (t - p.start) / fd.in);
         if (fd.out > 0) g *= Math.min(1, Math.max(0, (p.end - t) / fd.out));
-        if (s.gain) s.gain.gain.value = g; else s.el.volume = Math.max(0, Math.min(1, g));
+        const outG = g * this.vol;
+        if (s.gain) s.gain.gain.value = outG; else s.el.volume = Math.max(0, Math.min(1, outG));
       });
     }
   }
@@ -268,6 +275,61 @@ export function composeFrame(c: CanvasRenderingContext2D, W: number, H: number, 
   }
   c.globalAlpha = 1;
   drawSubs(c, W, H, activeAt(clips, "subtitle", t), subStyle);
+  drawTexts(c, W, H, t, activeAt(clips, "text", t));
+}
+
+/** 独立文字轨：位置 / 缩放 / 旋转走 tf（和画面片段同一套关键帧），字号按画幅短边百分比 */
+function hexRgba(v: string | undefined, alpha: number): string {
+  const raw = String(v || "").trim();
+  if (/^#[0-9a-f]{6}$/i.test(raw)) { const n = parseInt(raw.slice(1), 16); return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")"; }
+  if (/^#[0-9a-f]{3}$/i.test(raw)) { const n = parseInt(raw.slice(1).split("").map((x) => x + x).join(""), 16); return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + alpha + ")"; }
+  if (/^rgba?\(/.test(raw)) return raw;
+  return "rgba(0,0,0," + alpha + ")";
+}
+function drawTexts(c: CanvasRenderingContext2D, W: number, H: number, t: number, texts: Placed[]) {
+  for (const p of texts) {
+    const k = p.clip; const text = String(k.text || "").trim(); if (!text) continue;
+    const f = tfAt(k, t - p.start); if (f.o <= 0.001) continue;
+    const short = Math.min(W, H);
+    const size = Math.max(6, short * (Math.max(1, Math.min(60, Number(k.fontSize) || 6)) / 100) * Math.max(0.05, f.s));
+    const weight = Math.max(100, Math.min(900, Number(k.fontWeight) || 600));
+    const family = (k.fontFamily || "").trim() || '-apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif';
+    c.save();
+    c.font = weight + " " + size + "px " + family;
+    let lines: string[] = []; let line = "";
+    const maxW = Math.max(20, W * (Math.max(5, Math.min(100, Number(k.maxWidth) || 80)) / 100) * Math.max(0.05, f.s));
+    for (const ch of text) { if (c.measureText(line + ch).width > maxW && line) { lines.push(line); line = ch; } else line += ch; }
+    if (line) lines.push(line);
+    const lh = size * Math.max(0.8, Math.min(3, Number(k.lineHeight) || 1.3));
+    const block = lines.length * lh;
+    const align = k.align === "left" ? "left" : k.align === "right" ? "right" : "center";
+    const lt = Math.max(0, t - p.start); const rt = Math.max(0, p.end - t);
+    let alpha = Math.max(0, Math.min(1, (Number(k.opacity ?? 100) || 0) / 100)) * f.o;
+    if (k.animIn === "fade" || k.animIn === "rise") alpha *= Math.min(1, lt / 0.35);
+    if (k.animOut === "fade" || k.animOut === "sink") alpha *= Math.min(1, rt / 0.35);
+    const rise = k.animIn === "rise" ? (1 - Math.min(1, lt / 0.35)) * size * 0.5 : 0;
+    c.globalAlpha = alpha;
+    c.translate(f.x * W, f.y * H + rise); if (f.r) c.rotate((f.r * Math.PI) / 180);
+    c.textAlign = align;
+    c.textBaseline = "middle";
+    const drawX = align === "left" ? -maxW / 2 : align === "right" ? maxW / 2 : 0;
+    const bgA = Math.max(0, Math.min(1, Number(k.bgAlpha ?? 0) / 100));
+    if (bgA > 0 && k.bgColor) {
+      const pad = size * 0.35; const radius = Math.max(0, Math.min(size * 2, Number(k.bgRadius) || 0));
+      const x0 = -maxW / 2 - pad; const y0 = -block / 2 - pad; const bw = maxW + pad * 2; const bh = block + pad * 2;
+      c.fillStyle = hexRgba(k.bgColor, bgA);
+      c.beginPath(); c.roundRect(x0, y0, bw, bh, radius); c.fill();
+    }
+    const sw = Math.max(0, Math.min(40, Number(k.strokeWidth) || 0)) * (size / 40);
+    if (sw > 0) { c.lineWidth = sw; c.lineJoin = "round"; c.strokeStyle = k.strokeColor || "#000000"; }
+    c.fillStyle = k.textColor || "#ffffff";
+    lines.forEach((v, i) => {
+      const y = -block / 2 + lh * (i + 0.5);
+      if (sw > 0) c.strokeText(v, drawX, y);
+      c.fillText(v, drawX, y);
+    });
+    c.restore();
+  }
 }
 
 /** 擦除 / 推入 / 放大进场：a 是进场进度 0→1 */

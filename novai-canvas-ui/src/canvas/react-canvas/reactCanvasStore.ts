@@ -28,7 +28,7 @@ export type CanvasNode = {
 };
 
 export type CanvasEdge = { id: string; from: string; to: string; fromSide?: "left" | "right" };
-export type TimelineClip = { id: string; sourceNodeId: string; url: string; mediaKind: "video" | "audio" | "image"; inPoint: number; outPoint: number; order: number; type?: "subtitle"; text?: string; start?: number; end?: number; fadeIn?: number; fadeOut?: number };
+export type TimelineClip = { id: string; sourceNodeId: string; url: string; mediaKind: "video" | "audio" | "image"; inPoint: number; outPoint: number; order: number; type?: "subtitle" | "text"; text?: string; start?: number; end?: number; fadeIn?: number; fadeOut?: number };
 export type Scene3DObjectType = "cube" | "sphere" | "cylinder" | "plane" | "gltf";
 export type Scene3DObject = { id: string; type: Scene3DObjectType; position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number]; color: string; url?: string; name?: string };
 export type Scene3DData = { objects: Scene3DObject[]; camera: { position: [number, number, number]; target: [number, number, number] }; background: string; lights?: { ambient: number; directional: number; color: string } };
@@ -142,7 +142,9 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
     const row = item && typeof item === "object" ? item as Record<string, unknown> : {};
     const inPoint = Math.max(0, Number(row.inPoint) || 0);
     const outPoint = Math.max(inPoint + 0.1, Number(row.outPoint) || inPoint + 5);
-    const subtitle = row.type === "subtitle";
+    const isText = row.type === "text";
+    const subtitle = row.type === "subtitle" || isText;
+    const hasStart = Number.isFinite(Number(row.start));
     const start = Math.max(0, Number(row.start) || inPoint);
     const end = Math.max(start + 0.1, Number(row.end) || outPoint);
     // 剪辑时间线的附加字段（源时长 / 音量 / 变速 / 转场 / 标题 / 封面）原样保留：以前这里只认基础字段，重新打开画布后音量、转场全丢
@@ -154,6 +156,17 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
     if (typeof row.trans === "string" && ["fade", "dissolve", "wipe", "slide", "zoom"].includes(row.trans)) { extra.trans = row.trans; extra.transMs = num(row.transMs, 0, 2000) ?? 500; }
     // 画中画（自由摆放，靠 start 定位）、画面变换 / 关键帧、调色、背景音乐自动压低：以前这里不认，刷新后画中画跑回主轨、变换调色全丢
     if (row.layer === "overlay") { extra.layer = "overlay"; extra.start = Math.max(0, Number(row.start) || 0); }
+    // 主轨磁吸关闭时，主轨 / 音频轨片段带 start 保留空隙
+    if (!subtitle && row.layer !== "overlay" && hasStart) extra.start = Math.max(0, Number(row.start) || 0);
+    if (isText) {
+      if (typeof row.fontFamily === "string") extra.fontFamily = row.fontFamily.slice(0, 80);
+      const fz = num(row.fontSize, 8, 400); if (fz !== undefined) extra.fontSize = fz;
+      const fw = num(row.fontWeight, 100, 900); if (fw !== undefined) extra.fontWeight = fw;
+      for (const k of ["textColor", "strokeColor", "bgColor"] as const) if (typeof row[k] === "string") (extra as Record<string, unknown>)[k] = String(row[k]).slice(0, 40);
+      for (const k of ["strokeWidth", "bgAlpha", "bgRadius", "bgBlur", "letterSpacing", "lineHeight", "maxWidth", "opacity"] as const) { const n = num(row[k], 0, 4000); if (n !== undefined) (extra as Record<string, unknown>)[k] = n; }
+      if (typeof row.align === "string" && ["left", "center", "right"].includes(row.align)) extra.align = row.align;
+      for (const k of ["animIn", "animOut", "animLoop"] as const) if (typeof row[k] === "string") (extra as Record<string, unknown>)[k] = String(row[k]).slice(0, 40);
+    }
     const tfOf = (v: unknown) => {
       if (!v || typeof v !== "object") return undefined;
       const o: Record<string, number> = {};
@@ -176,8 +189,8 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
     if (row.pad === true) extra.pad = true;
     const media = row.mediaKind === "audio" ? "audio" as const : row.mediaKind === "image" ? "image" as const : "video" as const;
     const order = Number.isFinite(Number(row.order)) ? Number(row.order) : index;
-    return { id: String(row.id || "clip_" + index).slice(0, 80), sourceNodeId: String(row.sourceNodeId || "").slice(0, 80), url: String(row.url || "").slice(0, 2000), mediaKind: media, inPoint, outPoint, order, ...(subtitle ? { type: "subtitle" as const, text: String(row.text || "字幕").slice(0, 500), start, end } : {}), fadeIn: Math.max(0, Math.min(5000, Number(row.fadeIn) || 0)), fadeOut: Math.max(0, Math.min(5000, Number(row.fadeOut) || 0)), ...extra };
-  }).filter((clip) => clip.url || clip.type === "subtitle").slice(0, 200);
+    return { id: String(row.id || "clip_" + index).slice(0, 80), sourceNodeId: String(row.sourceNodeId || "").slice(0, 80), url: String(row.url || "").slice(0, 2000), mediaKind: media, inPoint, outPoint, order, ...(subtitle ? { type: (isText ? "text" : "subtitle") as "subtitle" | "text", text: String(row.text || (isText ? "双击编辑文字" : "字幕")).slice(0, 500), start, end } : {}), fadeIn: Math.max(0, Math.min(5000, Number(row.fadeIn) || 0)), fadeOut: Math.max(0, Math.min(5000, Number(row.fadeOut) || 0)), ...extra };
+  }).filter((clip) => clip.url || clip.type === "subtitle" || clip.type === "text").slice(0, 200);
 }
 
 /**

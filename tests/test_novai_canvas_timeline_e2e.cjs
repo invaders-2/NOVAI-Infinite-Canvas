@@ -107,6 +107,28 @@ async function shot(page, name) {
     fs.mkdirSync(SHOTS, { recursive: true });
     await page.screenshot({ path: path.join(SHOTS, name + '.png'), fullPage: false });
 }
+/** P0：画布节点默认只显示剪辑预览；打开底部轻量时间线，或直接展开完整剪辑器 */
+async function openStudio(page) {
+    if (await page.locator('.tle-studio').count()) return;
+    if (!(await page.locator('.tle-float').count())) {
+        await page.locator('[data-tl=quick]').first().click();
+        await page.waitForSelector('.tle-float');
+        await sleep(260);
+    }
+    await page.locator('[data-tl=quick-more]').click();
+    await page.waitForSelector('.tle-studio');
+    await sleep(320);
+}
+async function closeEditor(page) {
+    if (await page.locator('.tle-studio').count()) {
+        await page.locator('[data-tl=fullmode]').click();
+        await page.waitForSelector('.tle-studio', { state: 'detached' });
+    }
+    if (await page.locator('.tle-float').count()) {
+        await page.locator('[data-tl=quick-close]').click();
+        await page.waitForSelector('.tle-float', { state: 'detached' });
+    }
+}
 
 (async () => {
     fs.mkdirSync(MEDIA_DIR, { recursive: true });
@@ -249,7 +271,7 @@ async function shot(page, name) {
         await page.locator('[data-tl-item]').first().click();
         check('点击资源加入时间线', await clipsOf() === 1);
         await page.locator('[data-tl=undo]').click();
-        await page.locator('[data-tl=fullmode]').click();
+        await closeEditor(page);
         await page.evaluate(() => { window.__cn.setUI({ theme: 'light' }); window.__cn.setView({ x: 24, y: 16, k: 0.52 }); });
         await sleep(250);
 
@@ -269,6 +291,8 @@ async function shot(page, name) {
         check('三条来源连线', (await edgesTo()) === 4, await edgesTo());
         const kinds = await page.evaluate((id) => (window.__cn.node(id).clips || []).map((c) => (c.type === 'subtitle' ? 'sub' : c.mediaKind)), ids.tl);
         check('音频落到音频轨', kinds.filter((k) => k === 'audio').length === 1, kinds);
+        check('画布剪辑节点是纯预览（不再把编辑器塞进节点）', await page.locator('.tle-inline-node .tle-top').count() === 0 && await page.locator('.tle-inline-node .tle-clip').count() === 0);
+        await openStudio(page);
         await sleep(1400);
         const ui = await page.evaluate(() => ({
             filmstrip: document.querySelectorAll('.tle-clip .tle-fs i').length,
@@ -336,12 +360,27 @@ async function shot(page, name) {
         await control('zoom-in').click();
         const zoom = await page.locator('[data-tl-zoom]').textContent();
         await page.locator('.tle-track.k-video .tle-clip').first().click();
-        await control('fullmode').click();
-        await page.waitForSelector('.tle-full .tle');
+        const selBefore = await page.evaluate(() => Array.from(window.__cn.state.ui.sel));
+        await control('back-canvas').click();
+        await page.waitForSelector('.tle-float');
+        await sleep(300);
+        await shot(page, '4-quick-with-clips');
+        check('轻量时间线常驻控件齐全（项目名/撤销/重做/分割/智能分割/播放/时间/音量/更多/关闭）', await page.evaluate(() => {
+            const f = document.querySelector('.tle-float');
+            if (!f) return false;
+            const has = (sel) => !!f.querySelector(sel);
+            return has('.tle-float-title') && has('[data-tl=quick-undo]') && has('[data-tl=quick-redo]') && has('[data-tl=quick-split]') &&
+                has('[data-tl=quick-smart-split]') && has('[data-tl=quick-play]') && has('[data-tl=quick-timecode]') &&
+                has('[data-tl=quick-vol]') && has('[data-tl=quick-more]') && has('[data-tl=quick-close]') && has('[data-tl=quick-resize]');
+        }));
+        check('返回画布保留选中片段和区间（轻量时间线）', await page.locator('.tle-float .tle-clip.on').count() === 1 && await page.locator('.tle-float .tle-io').count() === 1);
+        await page.locator('[data-tl=quick-more]').click();
+        await page.waitForSelector('.tle-studio');
         await sleep(300);
         check('全屏保留位置、缩放、选区和工具状态', await timecode() === '00:01:15' &&
             await page.locator('[data-tl-zoom]').textContent() === zoom && await control('io').count() === 1 &&
-            await page.locator('.tle-clip.on').count() === 1 && await control('loop').getAttribute('aria-pressed') === 'false');
+            await page.locator('.tle-clip.on').count() === 1 && await control('loop').getAttribute('aria-pressed') === 'false' &&
+            JSON.stringify(await page.evaluate(() => Array.from(window.__cn.state.ui.sel))) === JSON.stringify(selBefore));
         await shot(page, '5-full');
         // 全屏预览必须走应用内浮层：调用原生 Fullscreen 在 macOS 上会切到独立全屏空间（切屏）
         await page.evaluate(() => {
@@ -386,7 +425,7 @@ async function shot(page, name) {
         await page.evaluate(() => window.__cn.setUI({ theme: 'dark' }));
         await sleep(500);
         await shot(page, '5-studio-dark');
-        check('桌面全屏时间轴工具栏无横向溢出', await page.locator('.tle-tbar').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        check('桌面全屏时间轴工具栏无横向溢出', await page.locator('.tle-tbar').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), await page.locator('.tle-tbar').evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth })));
         await page.evaluate(() => window.__cn.setUI({ theme: 'light' }));
         await control('lock-video').click();
         const clipData = () => page.evaluate((id) => JSON.stringify(window.__cn.node(id).clips), ids.tl);
@@ -399,13 +438,20 @@ async function shot(page, name) {
         const nextTime = await timecode();
         await page.keyboard.press('ArrowUp');
         check('前后剪辑点导航', nextTime !== '00:01:15' && await timecode() === '00:00:00', [nextTime, await timecode()]);
-        await control('fullmode').click();
-        await page.waitForSelector('.tle:not(.full)');
-        check('返回画布保留选中片段和区间', await page.locator('.tle-clip.on').count() === 1 && await control('io').count() === 1);
+        await closeEditor(page);
+        check('关闭编辑器回到画布预览节点', await page.locator('.tle-float').count() === 0 && await page.locator('.tle-inline-node').count() === 1);
+        await page.locator('[data-tl=quick]').first().click();
+        await page.waitForSelector('.tle-float');
+        check('重新打开轻量时间线保留选中片段和区间', await page.locator('.tle-float .tle-clip.on').count() === 1 && await page.locator('.tle-float .tle-io').count() === 1);
+        await page.locator('[data-tl=quick-more]').click();
+        await page.waitForSelector('.tle-studio');
+        await sleep(260);
 
         await control('end').click();
         await sleep(600);
         check('片尾保留最后一帧', (await previewLit(page)) > 40);
+        await page.evaluate(() => window.__cn.setView({ x: 24, y: 16, k: 0.52 }));
+        await sleep(200);
         await control('dock').click();
         await page.waitForSelector('.tle-dock');
         await sleep(350);
@@ -429,7 +475,6 @@ async function shot(page, name) {
         const dockTime = await timecode();
         await control('undock').click();
         check('半屏展开到全屏不重置播放头', await timecode() === dockTime && await page.locator('.tle-dock').count() === 0);
-        await control('fullmode').click();
         await page.evaluate((id) => window.__cn.updateNode(id, (n) => ({
             ...n, clips: [...n.clips, { id: 'long-sub', type: 'subtitle', text: '片尾', mediaKind: 'video',
                 url: '', sourceNodeId: '', inPoint: 0, outPoint: 2, start: 3598, end: 3600, order: 0 }],
@@ -534,6 +579,189 @@ async function shot(page, name) {
         await control('undo').click();
         await sleep(300);
         check('撤销重拍后不会再次回填', await clipsOf() === 1);
+
+
+        // ════════ P0：LibTV 对齐的布局与专业时间线交互 ════════
+        await openStudio(page);
+        await page.locator('[data-panel=media]').click();
+        check('完整剪辑器顶栏：项目名 / 保存状态 / 导出 / 返回画布 / 关闭', await page.evaluate(() => {
+            const t = document.querySelector('.tle-studio .tle-top');
+            if (!t) return false;
+            return !!t.querySelector('[data-tl=project-name]') && !!t.querySelector('[data-tl=save-status]') &&
+                !!t.querySelector('[data-tl=export]') && !!t.querySelector('[data-tl=back-canvas]') && !!t.querySelector('[data-tl=fullmode]');
+        }));
+        await page.locator('[data-tl=project-name]').fill('P0 验收项目');
+        check('项目名称可编辑并写入节点', await page.evaluate((id) => window.__cn.node(id).text === 'P0 验收项目', ids.tl));
+        await page.locator('[data-tl=project-name]').fill('剪辑时间线');
+        const navKeys = await page.locator('.tle-nav [data-panel]').evaluateAll((els) => els.map((e) => e.getAttribute('data-panel')));
+        check('左侧工具栏覆盖 媒体/字幕/音频/转场/调色/文本/智能剪辑/剪辑设置/属性', ['media','caption','sound','transition','color','text','smart','settings','inspect'].every((k) => navKeys.includes(k)), navKeys);
+
+        // 三个独立开关：主轨磁吸 / 自动吸附 / 主轨联动
+        const sw = (k) => page.locator('[data-tl="' + k + '"]');
+        check('三个开关默认独立打开', await sw('magnet').getAttribute('aria-pressed') === 'true' && await sw('snap').getAttribute('aria-pressed') === 'true' && await sw('link').getAttribute('aria-pressed') === 'true');
+        await sw('magnet').click();
+        check('关闭主轨磁吸不改变吸附与联动，并给主轨片段落位留空隙能力', await sw('magnet').getAttribute('aria-pressed') === 'false' && await sw('snap').getAttribute('aria-pressed') === 'true' && await sw('link').getAttribute('aria-pressed') === 'true' &&
+            await page.evaluate((id) => { const n = window.__cn.node(id); return n.data.tlMagnet === false && (n.clips || []).some((c) => c.mediaKind === 'video' && !c.type && Number.isFinite(Number(c.start))); }, ids.tl));
+        await sw('snap').click();
+        check('关闭自动吸附不影响主轨磁吸与联动状态', await sw('magnet').getAttribute('aria-pressed') === 'false' && await sw('snap').getAttribute('aria-pressed') === 'false' && await sw('link').getAttribute('aria-pressed') === 'true' &&
+            await page.evaluate((id) => window.__cn.node(id).data.tlSnap === false, ids.tl));
+        await sw('snap').click();
+        await sw('link').click();
+        check('关闭主轨联动独立生效', await sw('link').getAttribute('aria-pressed') === 'false' && await page.evaluate((id) => window.__cn.node(id).data.tlLink === false, ids.tl));
+        await sw('link').click();
+        await sw('magnet').click();
+        check('重新打开主轨磁吸后清除空隙位置恢复首尾相接', await sw('magnet').getAttribute('aria-pressed') === 'true' &&
+            await page.evaluate((id) => { const n = window.__cn.node(id); return n.data.tlMagnet === true && (n.clips || []).every((c) => c.type || c.layer || !Number.isFinite(Number(c.start))); }, ids.tl));
+
+        // 联动设置二级菜单
+        await page.locator('[data-tl=link-settings]').click();
+        await page.waitForSelector('.tle-linkmenu');
+        const linkOpts = await page.locator('.tle-linkmenu [data-linkopt]').evaluateAll((els) => els.map((e) => e.getAttribute('data-linkopt')));
+        check('联动设置包含 画中画/音频/文字/字幕/调色', ['overlay','audio','text','subtitle','color'].every((k) => linkOpts.includes(k)), linkOpts);
+        await page.locator('.tle-linkmenu [data-linkopt=audio]').click();
+        await sleep(150);
+        check('联动子项可单独关闭', await page.evaluate((id) => window.__cn.node(id).data.tlLinkOpts?.audio === false, ids.tl));
+        await page.locator('[data-tl=link-settings]').click();
+        await page.locator('.tle-linkmenu [data-linkopt=audio]').click();
+        await sleep(120);
+
+        // 轨道高度 / 时间线高度 / 侧栏宽度可拖动调整
+        const trackH0 = await page.locator('.tle-track.k-video').evaluate((el) => el.getBoundingClientRect().height);
+        await page.locator('[data-tl=trackh-video]').evaluate((el) => { el.scrollIntoView({ block: 'center' }); });
+        let hb = await page.locator('[data-tl=trackh-video]').boundingBox();
+        await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+        await page.mouse.down(); await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2 + 22, { steps: 6 }); await page.mouse.up();
+        await sleep(180);
+        const trackH1 = await page.locator('.tle-track.k-video').evaluate((el) => el.getBoundingClientRect().height);
+        check('拖动轨道把手可调整轨道高度', trackH1 > trackH0 + 12 && await page.evaluate((id) => window.__cn.node(id).data.tlTrackH?.video > 60, ids.tl), { trackH0, trackH1 });
+        const tlH0 = await page.locator('.tle-bottom').evaluate((el) => el.getBoundingClientRect().height);
+        hb = await page.locator('[data-tl=tl-resize]').boundingBox();
+        await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+        await page.mouse.down(); await page.mouse.move(hb.x + hb.width / 2, hb.y - 36, { steps: 6 }); await page.mouse.up();
+        await sleep(180);
+        const tlH1 = await page.locator('.tle-bottom').evaluate((el) => el.getBoundingClientRect().height);
+        check('拖动时间线上沿可调整时间线高度', tlH1 > tlH0 + 18, { tlH0, tlH1 });
+        const sideW0 = await page.locator('.tle-side').evaluate((el) => el.getBoundingClientRect().width);
+        hb = await page.locator('[data-tl=side-resize]').boundingBox();
+        await page.mouse.move(hb.x + hb.width / 2, hb.y + 150);
+        await page.mouse.down(); await page.mouse.move(hb.x + hb.width / 2 + 34, hb.y + 150, { steps: 6 }); await page.mouse.up();
+        await sleep(180);
+        const sideW1 = await page.locator('.tle-side').evaluate((el) => el.getBoundingClientRect().width);
+        check('拖动分隔条可调整二级面板宽度', sideW1 > sideW0 + 16, { sideW0, sideW1 });
+
+        // 复制 / 粘贴 + 主轨磁吸关闭后自由拖动留空隙
+        const clipCount = () => page.evaluate((id) => (window.__cn.node(id).clips || []).length, ids.tl);
+        await page.locator('.tle-track.k-video .tle-clip').first().click();
+        const beforePaste = await clipCount();
+        await page.locator('.tle').focus();
+        await page.keyboard.press('Meta+c');
+        await page.keyboard.press('Meta+v');
+        await sleep(200);
+        check('复制粘贴新增片段并选中新片段', await clipCount() === beforePaste + 1, { beforePaste, now: await clipCount() });
+        await control('undo').click();
+        await sleep(150);
+        await sw('magnet').click();
+        const mvBox = await page.locator('.tle-track.k-video .tle-clip').first().boundingBox();
+        await page.mouse.move(mvBox.x + mvBox.width / 2, mvBox.y + mvBox.height / 2);
+        await page.mouse.down(); await page.mouse.move(mvBox.x + mvBox.width / 2 + 70, mvBox.y + mvBox.height / 2, { steps: 8 }); await page.mouse.up();
+        await sleep(200);
+        check('关闭主轨磁吸后可在主轨拖动片段留出空隙', await page.evaluate((id) => (window.__cn.node(id).clips || []).some((c) => c.mediaKind === 'video' && !c.type && Number(c.start) > 0.2), ids.tl));
+        await control('undo').click();
+        await sleep(120);
+        await sw('magnet').click();
+
+        // 主轨联动：主轨移动时附属画中画跟随；关闭后不再跟随
+        await page.evaluate((id) => {
+            const n = window.__cn.node(id); const c = (n.clips || []).find((x) => x.mediaKind === 'video' && !x.type);
+            if (c) window.__cn.updateNode(id, (nn) => ({ ...nn, clips: [...(nn.clips || []), { id: 'p0-link-pip', sourceNodeId: '', url: c.url, mediaKind: 'image', inPoint: 0, outPoint: 2, order: 0, layer: 'overlay', start: 0 }] }));
+        }, ids.tl);
+        await sw('magnet').click();
+        let lb = await page.locator('.tle-track.k-video .tle-clip').first().boundingBox();
+        await page.mouse.move(lb.x + lb.width / 2, lb.y + lb.height / 2);
+        await page.mouse.down(); await page.mouse.move(lb.x + lb.width / 2 + 90, lb.y + lb.height / 2, { steps: 8 }); await page.mouse.up();
+        await sleep(220);
+        check('主轨联动：移动主轨片段时画中画跟随移动', await page.evaluate((id) => (window.__cn.node(id).clips || []).some((c) => c.id === 'p0-link-pip' && Number(c.start) > 0.2), ids.tl));
+        await control('undo').click(); await sleep(120);
+        await sw('link').click();
+        lb = await page.locator('.tle-track.k-video .tle-clip').first().boundingBox();
+        await page.mouse.move(lb.x + lb.width / 2, lb.y + lb.height / 2);
+        await page.mouse.down(); await page.mouse.move(lb.x + lb.width / 2 + 90, lb.y + lb.height / 2, { steps: 8 }); await page.mouse.up();
+        await sleep(220);
+        check('关闭主轨联动后画中画不跟随主轨移动', await page.evaluate((id) => (window.__cn.node(id).clips || []).some((c) => c.id === 'p0-link-pip' && Number(c.start) === 0), ids.tl));
+        await control('undo').click(); await sleep(120);
+        await sw('link').click();
+        await sw('magnet').click();
+        await page.evaluate((id) => window.__cn.updateNode(id, (n) => ({ ...n, clips: (n.clips || []).filter((c) => c.id !== 'p0-link-pip') })), ids.tl);
+
+        // 预览：缩放 / 音量 / 标注 / 画面内直接操作手柄
+        await page.locator('[data-tl=preview-zoom-in]').click();
+        check('预览缩放可调并显示百分比', (await page.locator('[data-tl-preview-zoom]').innerText()) === '110%');
+        await page.locator('[data-tl=preview-zoom-out]').click();
+        await page.locator('[data-tl=preview-vol]').evaluate((el) => { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; setter.call(el, '35'); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); });
+        check('预览音量写入项目设置且不影响片段音量', await page.evaluate((id) => Math.abs(Number(window.__cn.node(id).data.tlVolume) - 0.35) < 0.001, ids.tl));
+        await page.locator('.tle-track.k-video .tle-clip').first().click();
+        await page.locator('.tle').focus();
+        await page.keyboard.press('Home');
+        await page.locator('.tle-track.k-video .tle-clip').first().click();
+        await sleep(150);
+        check('选中画面片段时预览画面内出现缩放手柄', await page.locator('[data-tl=handles] .tle-hd').count() === 5);
+        await page.locator('[data-tl=annotate]').click();
+        const cvBox = await page.locator('.tle-mon .tle-screen').boundingBox();
+        await page.mouse.click(cvBox.x + cvBox.width * 0.5, cvBox.y + cvBox.height * 0.4);
+        await sleep(150);
+        check('标注模式点击画面添加标注点', await page.locator('.tle-pin').count() === 1);
+        await page.locator('.tle-pin-pop input').fill('这里加标题');
+        check('标注文字写入节点数据', await page.evaluate((id) => window.__cn.node(id).data.tlAnnote?.[0]?.text === '这里加标题', ids.tl));
+        await page.locator('.tle-pin-pop [aria-label=删除标注]').click();
+        check('标注可删除', await page.locator('.tle-pin').count() === 0);
+
+        // 文本工具：独立文字轨 + 属性 + 预览渲染
+        await page.locator('[data-panel=text]').click();
+        await page.locator('[data-tl=add-text]').click();
+        await sleep(200);
+        check('文本工具新增独立文字轨片段', await page.evaluate((id) => (window.__cn.node(id).clips || []).some((c) => c.type === 'text'), ids.tl));
+        await page.locator('[data-tl=texttext]').fill('片名字样');
+        check('文字内容编辑同步到片段', await page.evaluate((id) => (window.__cn.node(id).clips || []).some((c) => c.type === 'text' && c.text === '片名字样'), ids.tl));
+        await page.locator('[data-tl=txt-size]').fill('8');
+        check('文字字号可调整', await page.evaluate((id) => (window.__cn.node(id).clips || []).some((c) => c.type === 'text' && Number(c.fontSize) === 8), ids.tl));
+        check('文字轨在时间线上有独立轨道与片段', await page.locator('.tle-track.k-text .tle-clip').count() === 1);
+        await control('undo').click(); await control('undo').click(); await control('undo').click();
+        await sleep(150);
+
+        // 剪辑设置面板：画幅 / 分辨率
+        await page.locator('[data-panel=settings]').click();
+        const ratios = await page.locator('[data-tl=ratio] option').evaluateAll((els) => els.map((e) => e.getAttribute('value')));
+        check('剪辑设置画幅包含 21:9/16:9/4:3/1:1/3:4/9:16/自定义支持', ['21:9','16:9','4:3','1:1','3:4','9:16'].every((r) => ratios.includes(r)), ratios);
+        await page.locator('[data-tl=ratio]').selectOption('9:16');
+        check('切换画幅写入节点', await page.evaluate((id) => window.__cn.node(id).ratio === '9:16', ids.tl));
+        await page.locator('[data-tl=ratio]').selectOption('16:9');
+        await page.locator('[data-tl=res]').selectOption('720p');
+        check('分辨率可设置', await page.evaluate((id) => window.__cn.node(id).data.tlRes === '720p', ids.tl));
+        await page.locator('[data-tl=res]').selectOption('auto');
+
+        // 音频/智能配乐 与 智能调色 面板入口
+        await page.locator('[data-panel=sound]').click();
+        check('音频面板包含 音频素材 与 智能配乐 两个标签', await page.locator('.tle-side').getByText('智能配乐').count() >= 1);
+        await page.getByRole('button', { name: '智能配乐', exact: true }).click();
+        check('智能配乐页给出真实入口（选择音频素材 / 上传本地音频）', await page.locator('.tle-side').getByText('选择音频素材').count() === 1 && await page.locator('.tle-side').getByText('上传本地音频').count() === 1);
+        await page.locator('[data-panel=color]').click();
+        check('智能调色面板可打开', await page.locator('[data-panel=color]').getAttribute('aria-pressed') === 'true');
+        await page.locator('[data-panel=media]').click();
+
+        // 轻量时间线高度可拖动
+        await control('back-canvas').click();
+        await page.waitForSelector('.tle-float');
+        await sleep(200);
+        const qH0 = await page.locator('.tle-float').evaluate((el) => el.getBoundingClientRect().height);
+        hb = await page.locator('[data-tl=quick-resize]').boundingBox();
+        await page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+        await page.mouse.down(); await page.mouse.move(hb.x + hb.width / 2, hb.y - 36, { steps: 6 }); await page.mouse.up();
+        await sleep(200);
+        const qH1 = await page.locator('.tle-float').evaluate((el) => el.getBoundingClientRect().height);
+        check('轻量时间线顶部可拖动调整高度', qH1 > qH0 + 18, { qH0, qH1 });
+        await page.locator('[data-tl=quick-more]').click();
+        await page.waitForSelector('.tle-studio');
+        await sleep(200);
 
         check('页面没有 JS 报错', errors.length === 0, errors.slice(0, 3));
 
