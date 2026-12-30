@@ -61,7 +61,7 @@ async function frameAt(url: string, at: number): Promise<string> {
 }
 
 /** 帧数按片段宽度定（约每 96px 一帧，最多 12 帧），返回与取样点等长的地址数组（没取到的为空串） */
-export function useFilmstrip(url: string, from: number, to: number, px: number): string[] {
+export function useFilmstrip(url: string, from: number, to: number, px: number, paused = false): string[] {
   const span = Math.max(0.05, to - from);
   const n = px < 48 ? 1 : Math.max(1, Math.min(MAX_FRAMES, Math.round(px / 96)));
   const sig = url ? url + "|" + n + "|" + from.toFixed(2) + "|" + to.toFixed(2) : "";
@@ -70,6 +70,7 @@ export function useFilmstrip(url: string, from: number, to: number, px: number):
   useEffect(() => () => { alive.current = false; }, []);
   useEffect(() => {
     alive.current = true;
+    if (paused) return; // 连续缩放 / 拖动时先沿用已有帧，停手后再按新宽度补取，避免每帧重算缩略图
     if (!url) { setCells([]); return; }
     const times = Array.from({ length: n }, (_, i) => from + ((i + 0.5) * span) / n);
     const ready = times.map((t) => cache.get(keyOf(url, t)) || "");
@@ -78,6 +79,6 @@ export function useFilmstrip(url: string, from: number, to: number, px: number):
       .then((all) => { if (alive.current) setCells(all); });
     // sig 把「地址 / 帧数 / 入出点」编码进来：只有取样点真的变了才重新取
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sig]);
+  }, [sig, paused]);
   return cells;
 }

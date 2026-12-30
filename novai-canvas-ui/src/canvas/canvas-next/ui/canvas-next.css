@@ -4883,7 +4883,7 @@ body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 }
 
 /* 悬浮轻量时间线 */
-.cn-root .tle.tle-float{position:fixed;inset:auto 4vw 12px;height:clamp(280px,34vh,360px);max-height:52vh;z-index:50;padding:0 14px 12px;gap:6px;border-radius:20px;border:0;background:var(--tle-glass);backdrop-filter:blur(44px) saturate(180%);-webkit-backdrop-filter:blur(44px) saturate(180%);box-shadow:0 18px 60px rgba(0,0,0,.28),0 2px 10px rgba(0,0,0,.12);container-type:inline-size;display:flex;flex-direction:column;overflow:hidden}
+.cn-root .tle.tle-float{position:fixed;inset:auto 4vw 12px;height:clamp(280px,32vh,360px);max-height:52vh;z-index:50;padding:0 14px 8px;gap:4px;border-radius:20px;border:0;background:var(--tle-glass);backdrop-filter:blur(44px) saturate(180%);-webkit-backdrop-filter:blur(44px) saturate(180%);box-shadow:0 18px 60px rgba(0,0,0,.28),0 2px 10px rgba(0,0,0,.12);container-type:inline-size;display:flex;flex-direction:column;overflow:hidden}
 .cn-root .tle-float-resize{height:14px;margin:0 -6px;display:flex;align-items:center;justify-content:center;cursor:ns-resize;flex:none;touch-action:none}
 .cn-root .tle-float-resize i{width:44px;height:4px;border-radius:3px;background:rgba(var(--ink),.18);transition:background .15s,width .15s}
 .cn-root .tle-float-resize:hover i,.cn-root .tle-float-resize:active i{background:rgba(var(--ink),.36);width:62px}

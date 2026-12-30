@@ -154,6 +154,7 @@ async function fitNode(page, id, k) {
         const tc0 = await page.locator('[data-tl=timecode]').innerText();
         await page.locator('[data-tl=back-canvas]').click(); await page.waitForSelector('.tle-float'); await sleep(350);
         await seekTo(page, '00:02:00', true);
+        await setTheme(page, 'dark'); await sleep(300);
         await shot(page, 'multi-1440x900-dark-quick');
         await setTheme(page, 'light'); await sleep(300); await shot(page, 'multi-1440x900-light-quick');
         await page.locator('[data-tl=quick-more]').click(); await page.waitForSelector('.tle-studio'); await sleep(350);

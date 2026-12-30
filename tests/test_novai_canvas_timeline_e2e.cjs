@@ -479,10 +479,12 @@ async function closeEditor(page) {
             ...n, clips: [...n.clips, { id: 'long-sub', type: 'subtitle', text: '片尾', mediaKind: 'video',
                 url: '', sourceNodeId: '', inPoint: 0, outPoint: 2, start: 3598, end: 3600, order: 0 }],
         })), ids.tl);
-        await page.waitForSelector('[data-clip="long-sub"]');
+        await sleep(250);
         check('一小时项目仅渲染可见范围附近的刻度', await page.locator('.tle-tick').count() < 30);
+        check('视野外的片段不进 DOM（可视区域渲染）', await page.locator('[data-clip="long-sub"]').count() === 0);
         await control('zoom-fit').click();
-        await sleep(150);
+        await sleep(200);
+        await page.waitForSelector('[data-clip="long-sub"]');
         const fits = await control('lanes').evaluate((el) => {
             const last = el.querySelector('[data-clip="long-sub"]').getBoundingClientRect();
             const view = el.getBoundingClientRect();
@@ -493,9 +495,9 @@ async function closeEditor(page) {
         await control('dock').click();
         // 明确选中图片片段，再验证「定位源节点」后图片落在半屏面板上方
         const imgClipId = await page.evaluate(({ id, imgId }) => ((window.__cn.node(id).clips || []).find((c) => c.sourceNodeId === imgId) || {}).id, { id: ids.tl, imgId: ids.img });
+        await page.locator('[data-clip="' + imgClipId + '"]').click();
         for (let i = 0; i < 14; i += 1) await control('zoom-in').click();
         await sleep(150);
-        await page.locator('[data-clip="' + imgClipId + '"]').click();
         await control('source').click();
         await sleep(500);
         const selected = await page.evaluate(() => Array.from(window.__cn.state.ui.sel));

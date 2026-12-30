@@ -34,7 +34,7 @@
  * 数据存在 node.clips（旧版 TimelineClip + 可选字段），画幅在 node.ratio，清晰度 / 字幕样式 / 吸附 / 轨道显隐在 node.data，
  * AI 建议在 node.data.tlSugs（可选字段：旧文档没有就当没有，照常打开）。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CanvasNode } from "../../react-canvas/reactCanvasStore";
 import { backendExportAvailable, exportPlanMp4, novaiTimelineAvailable, renderTimelineNovai } from "../../react-canvas/timelineExportBackend";
@@ -1486,17 +1486,44 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const scaleOf = () => { const el = lanes.current; if (!el) return 1; const r = el.getBoundingClientRect(); return r.width / Math.max(1, el.offsetWidth); };
   const timeAt = (clientX: number) => { const el = lanes.current!; const r = el.getBoundingClientRect(); return ((clientX - r.left) / scaleOf() + el.scrollLeft - LAB) / pps; };
   const fitPps = Math.max(0.001, Math.min(240, (viewWidth - LAB - 24) / Math.max(2, total)));
+  /** 滚轮连续缩放时按帧合并：一帧只更新一次缩放，避免每个 wheel 事件都让整条时间线重渲染 */
+  const zoomRaf = useRef<number | null>(null);
+  const zoomJob = useRef<{ pps: number; left: number } | null>(null);
+  const [zoomBusy, setZoomBusy] = useState(false);
+  const zoomBusyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markZoomBusy = () => {
+    setZoomBusy(true);
+    if (zoomBusyTimer.current) clearTimeout(zoomBusyTimer.current);
+    zoomBusyTimer.current = setTimeout(() => setZoomBusy(false), 180);
+  };
+  useEffect(() => () => { if (zoomRaf.current != null) cancelAnimationFrame(zoomRaf.current); if (zoomBusyTimer.current) clearTimeout(zoomBusyTimer.current); }, []);
+  // 片段卡片用稳定的回调 + memo：拖动 / 选中变化时只重渲染真正变化的片段
+  const dragRef = useRef<(e: React.PointerEvent, id: string, mode: Drag["mode"]) => void>(() => {});
+  const menuRef = useRef<(e: React.MouseEvent, id: string) => void>(() => {});
+  const onClipDown = useCallback((e: React.PointerEvent, id: string, mode: Drag["mode"]) => dragRef.current(e, id, mode), []);
+  const onClipMenu = useCallback((e: React.MouseEvent, id: string) => menuRef.current(e, id), []);
   const zoomTimeline = (factor: number, clientX?: number) => {
     const el = lanes.current; if (!el) return;
-    const next = Math.max(Math.min(8, fitPps), Math.min(240, pps * factor)); if (next === pps) return;
+    markZoomBusy();
+    const base = zoomJob.current?.pps ?? pps;
+    const next = Math.max(Math.min(8, fitPps), Math.min(240, base * factor)); if (next === base) return;
     const r = el.getBoundingClientRect();
-    const head = LAB + t * pps - el.scrollLeft;
+    const head = LAB + t * base - el.scrollLeft;
     const offset = clientX == null
       ? (head >= LAB && head <= el.clientWidth ? head : (el.clientWidth + LAB) / 2)
       : Math.max(LAB, (clientX - r.left) / scaleOf());
-    const anchorTime = (el.scrollLeft + offset - LAB) / pps;
-    setPps(next);
-    requestAnimationFrame(() => { el.scrollLeft = Math.max(0, LAB + anchorTime * next - offset); });
+    const anchorTime = (el.scrollLeft + offset - LAB) / base;
+    const left = Math.max(0, LAB + anchorTime * next - offset);
+    if (clientX == null) {
+      // 按钮 / 滑杆是离散操作：立即生效，点击后的读数与状态一致
+      setPps(next); requestAnimationFrame(() => { el.scrollLeft = left; }); return;
+    }
+    zoomJob.current = { pps: next, left };
+    if (zoomRaf.current == null) zoomRaf.current = requestAnimationFrame(() => {
+      zoomRaf.current = null; const job = zoomJob.current; zoomJob.current = null; if (!job) return;
+      setPps(job.pps);
+      requestAnimationFrame(() => { if (lanes.current) lanes.current.scrollLeft = job.left; });
+    });
   };
   const zoomFit = () => { const el = lanes.current; if (!el) return; setPps(fitPps); requestAnimationFrame(() => { el.scrollLeft = 0; }); };
   const startPan = (e: React.PointerEvent) => {
@@ -1603,6 +1630,9 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     };
     addEventListener("pointermove", move); addEventListener("pointerup", up);
   };
+  dragRef.current = startDrag;
+  menuRef.current = clipMenu;
+
   /** 刻度尺：只挪播放头 */
   const scrub = (e: React.PointerEvent) => {
     if (e.altKey || e.button === 1) { startPan(e); return; }
@@ -2201,6 +2231,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     else if (e.dataTransfer.files.length) void importFiles(Array.from(e.dataTransfer.files));
   };
 
+  /** 可视区域渲染：视野外（含 260px 缓冲）的片段不进 DOM，缩放时大量片段也不会整条重排 */
+  const inView = (p: Placed) => p.end * pps >= lanesX - 260 && p.start * pps <= lanesX + viewWidth + 260;
   const timelineLanes = <div className="tle-lanes" ref={lanes} data-tl="lanes" data-wheel="own" onWheel={onLanesWheel} onScroll={(e) => setLanesX(e.currentTarget.scrollLeft)} onPointerDown={(e) => { if (e.altKey || e.button === 1) startPan(e); }}>
       <div className="tle-inner" style={{ width: width + LAB }}>
         <div className="tle-ruler" data-tl="ruler" onPointerDown={scrub}>
@@ -2243,10 +2275,11 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
               <span className="tle-track-resize" data-tl={"trackh-" + tr.t} title="上下拖动调整这条轨道的高度" onPointerDown={(e) => startTrackResize(e, tr.t, tr.h)} />
             </span>
             {tr.t === "vaudio"
-              ? tracks.video.filter((p) => p.clip.mediaKind === "video" && p.clip.url).map((p) => <VoiceBlock key={p.clip.id} p={p} pps={pps} selected={sel.has(p.clip.id)} off={off} wave={wave}
+              ? tracks.video.filter((p) => p.clip.mediaKind === "video" && p.clip.url && inView(p)).map((p) => <VoiceBlock key={p.clip.id} p={p} pps={pps} selected={sel.has(p.clip.id)} off={off} wave={wave}
                 onDown={(e) => { e.stopPropagation(); if (e.button === 2) return; e.preventDefault(); pick(e, p.clip.id); focus(); }} onMenu={clipMenu} />)
-              : tracks[tr.t as Track].map((p, i, all) => <ClipBlock key={p.clip.id} p={p} prev={all[i - 1]?.clip} pps={pps} selected={sel.has(p.clip.id)} wave={wave}
-                dx={drag && drag.ids.has(p.clip.id) && drag.mode === "move" && draggedClip && tr.t === trackOf(draggedClip) ? drag.dt * pps : 0} onDown={startDrag} onMenu={clipMenu} />)}
+              : tracks[tr.t as Track].map((p, i, all) => ({ p, i, all })).filter(({ p }) => inView(p)).map(({ p, i, all }) => <ClipBlock key={p.clip.id} p={p} prev={all[i - 1]?.clip} pps={pps} selected={sel.has(p.clip.id)} wave={wave}
+                paused={zoomBusy || !!drag}
+                dx={drag && drag.ids.has(p.clip.id) && drag.mode === "move" && draggedClip && tr.t === trackOf(draggedClip) ? drag.dt * pps : 0} onDown={onClipDown} onMenu={onClipMenu} />)}
           </div>;
         })}
         {!clips.length && <div className="tle-lanes-empty"><button onPointerDown={stop} onClick={upload}><Icon name="video" size="s" />拖入素材，或点击上传</button></div>}
@@ -2484,9 +2517,9 @@ function VoiceBlock({ p, pps, selected, off, wave, onDown, onMenu }: { p: Placed
   </div>;
 }
 
-type ClipBlockProps = { p: Placed; prev?: Clip; pps: number; selected: boolean; dx: number; wave: string; onDown: (e: React.PointerEvent, id: string, mode: Drag["mode"]) => void; onMenu: (e: React.MouseEvent, id: string) => void };
+type ClipBlockProps = { p: Placed; prev?: Clip; pps: number; selected: boolean; dx: number; wave: string; paused?: boolean; onDown: (e: React.PointerEvent, id: string, mode: Drag["mode"]) => void; onMenu: (e: React.MouseEvent, id: string) => void };
 
-function ClipBlock({ p, prev, pps, selected, dx, wave, onDown, onMenu }: ClipBlockProps) {
+const ClipBlock = memo(function ClipBlock({ p, prev, pps, selected, dx, wave, paused, onDown, onMenu }: ClipBlockProps) {
   const store = useCtl().store;
   const c = p.clip; const t = trackOf(c); const isImg = c.mediaKind === "image";
   const textTrack = t === "subtitle" || t === "text";
@@ -2499,7 +2532,7 @@ function ClipBlock({ p, prev, pps, selected, dx, wave, onDown, onMenu }: ClipBlo
   const tr = t === "video" ? transOf(c, prev) : null; const vis = t === "video" || t === "overlay"; const k = speedOf(c); const fd = fadeOf(c);
   const width = Math.max(6, (p.end - p.start) * pps);
   const strip = !isImg && vis && !!c.url;
-  const cells = useFilmstrip(strip ? c.url : "", c.inPoint, c.outPoint, width);
+  const cells = useFilmstrip(strip ? c.url : "", c.inPoint, c.outPoint, width, paused);
   // 视频自带的声音画在下面单独的「原声」轨上；片段里只给音频 / 画中画画波形
   const peaks = usePeaks((t === "audio" || t === "overlay") && c.url ? c.url : "");
   const wavePeaks = useMemo(() => fillPeaks(peaks), [peaks]);
@@ -2520,7 +2553,7 @@ function ClipBlock({ p, prev, pps, selected, dx, wave, onDown, onMenu }: ClipBlo
     <span className="tle-h l" data-edge="l" onPointerDown={(e) => onDown(e, c.id, "l")} />
     <span className="tle-h r" data-edge="r" onPointerDown={(e) => onDown(e, c.id, "r")} />
   </div>;
-}
+});
 
 
 type SugCardProps = { s: Sug; left: number; top: number; width: number; onAccept: () => void; onIgnore: () => void; onSeek: () => void; onMove: (dir: 1 | -1) => void };
