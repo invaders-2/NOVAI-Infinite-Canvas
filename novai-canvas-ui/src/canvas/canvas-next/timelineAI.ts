@@ -6,7 +6,7 @@
  *   · mixToWav：把整条时间线的声音混成 16kHz 单声道 WAV，交给后端转写成带时间的字幕
  */
 import { ALL_FORMATS, CanvasSink, Input, UrlSource } from "mediabunny";
-import { fadeOf, lenOf, place, speedOf, volOf, type Clip } from "./timelineModel";
+import { fadeOf, lenOf, place, rateOf, volOf, type Clip } from "./timelineModel";
 
 /** 在 [a, b) 源时间里找镜头切换点（源秒数，升序）。step 是采样间隔，越小越准越慢 */
 export async function detectScenes(url: string, a: number, b: number, opts: { step?: number; threshold?: number; minGap?: number; signal?: AbortSignal } = {}): Promise<number[]> {
@@ -79,10 +79,10 @@ export async function mixToWav(clips: Clip[], total: number, resolve: (u: string
       if (!cache.has(c.url)) { let b: AudioBuffer | null = null; try { b = await ctx.decodeAudioData(await (await fetch(await resolve(c.url))).arrayBuffer()); } catch { b = null; } cache.set(c.url, b); }
       const buf = cache.get(c.url); if (!buf) continue;
       any = true;
-      const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = speedOf(c);
+      const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = rateOf(c);
       const g = ctx.createGain(); g.gain.value = volOf(c); src.connect(g); g.connect(ctx.destination);
       const fd = fadeOf(c); void fd;
-      src.start(p.start, Math.max(0, c.inPoint), lenOf(c) * speedOf(c));
+      src.start(p.start, Math.max(0, c.inPoint), lenOf(c) * rateOf(c));
     }
   }
   if (!any) return null;

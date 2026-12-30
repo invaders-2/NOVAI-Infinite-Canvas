@@ -18,7 +18,7 @@
  *
  * 纯函数部分（buildProject / toXmeml / toFcpxml / toOtio）不碰浏览器 API，node 里可直接测。
  */
-import { FPS, OVERLAP_TRANS, baseTf, colorFilter, duckOf, place, speedOf, toSrt, totalOf, transOf, volOf, type Clip, type ClipMedia, type Tf } from "./timelineModel";
+import { FPS, OVERLAP_TRANS, baseTf, colorFilter, duckOf, place, rateOf, toSrt, totalOf, transOf, volOf, type Clip, type ClipMedia, type Tf } from "./timelineModel";
 
 export type IxMedia = { id: string; url: string; file: string; kind: ClipMedia; dur: number; w: number; h: number; hasVideo: boolean; hasAudio: boolean };
 export type IxTrans = { kind: "dissolve" | "fade"; frames: number; h1: number };
@@ -42,7 +42,7 @@ function snapItems(clips: Clip[], track: "video" | "audio", media: Map<string, I
   const placed = place(clips, track); const out: IxItem[] = [];
   placed.forEach((p, i) => {
     const m = p.clip.url ? media.get(p.clip.url) : undefined; if (!m) return;
-    const speed = speedOf(p.clip); const start = F(p.start);
+    const speed = rateOf(p.clip); const start = F(p.start);
     const item: IxItem = { media: m, clip: p.clip, start, dur: Math.max(1, F(p.end) - start), srcIn: m.kind === "image" ? 0 : F(p.clip.inPoint), speed: m.kind === "image" ? 1 : speed, volume: volOf(p.clip), tf: null, trans: null };
     const tr = transOf(p.clip, placed[i - 1]?.clip);
     const prev = out[out.length - 1];
@@ -73,7 +73,7 @@ export function buildProject(clips: Clip[], media: Map<string, IxMedia>, o: { na
   for (const p of [...place(clips, "overlay")].sort((a, b) => a.start - b.start)) {
     const m = p.clip.url ? media.get(p.clip.url) : undefined; if (!m) continue;
     const start = F(p.start);
-    const item: IxItem = { media: m, clip: p.clip, start, dur: Math.max(1, F(p.end) - start), srcIn: m.kind === "image" ? 0 : F(p.clip.inPoint), speed: m.kind === "image" ? 1 : speedOf(p.clip), volume: volOf(p.clip), tf: baseTf(p.clip), trans: null };
+    const item: IxItem = { media: m, clip: p.clip, start, dur: Math.max(1, F(p.end) - start), srcIn: m.kind === "image" ? 0 : F(p.clip.inPoint), speed: m.kind === "image" ? 1 : rateOf(p.clip), volume: volOf(p.clip), tf: baseTf(p.clip), trans: null };
     const lane = lanes.find((l) => { const last = l[l.length - 1]; return last.start + last.dur <= start; });
     if (lane) lane.push(item); else lanes.push([item]);
   }

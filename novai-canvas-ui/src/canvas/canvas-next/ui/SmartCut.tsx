@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { uid } from "../model";
 import { detectScenes, detectSilence, mixToWav, transcribeSegments } from "../timelineAI";
-import { fmtTC, MIN_LEN, place, speedOf, totalOf, trackOf, volOf, type Clip } from "../timelineModel";
+import { fmtTC, MIN_LEN, place, rateOf, totalOf, trackOf, volOf, type Clip } from "../timelineModel";
 import { mappedTime, mergedCuts, smartEdit, speechHints, type EditHint, type SpeechLine, type Span } from "../timelineSmart";
 import { useCtl } from "./ctx";
 import { Icon } from "./Icon";
@@ -65,7 +65,7 @@ export function SmartCut({ mode, clips, selected, muted, onApply, onClose, onPre
       if (speech) hints.push(...speechHints(transcript));
       for (const [i, p] of targets.entries()) {
         if (signal.aborted) return;
-        const c = p.clip, k = speedOf(c);
+        const c = p.clip, k = rateOf(c);
         setProgress(`正在分析 ${i + 1} / ${targets.length} · ${c.title || "素材"}`);
         const url = await resolveMediaUrl(store.backend, c.url);
         const at = (v: number) => Math.round((p.start + (v - c.inPoint) / k) * 1000) / 1000;

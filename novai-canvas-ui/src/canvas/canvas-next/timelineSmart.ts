@@ -1,4 +1,4 @@
-import { ALL_TRACKS, MIN_LEN, normalize, place, speedOf, tfAt, trackOf, type Clip } from "./timelineModel";
+import { ALL_TRACKS, MIN_LEN, normalize, place, rateOf, tfAt, trackOf, type Clip } from "./timelineModel";
 
 export type Span = { a: number; b: number };
 export type SpeechLine = { start: number; end: number; text: string };
@@ -38,7 +38,7 @@ export function mappedTime(t: number, cuts: Span[]) {
 
 /** 截取素材，保留相对关键帧和原本位于外侧的转场、淡入淡出。 */
 function slice(c: Clip, a: number, b: number, id: string): Clip {
-  const speed = speedOf(c);
+  const speed = rateOf(c);
   const from = (a - c.inPoint) / speed, to = (b - c.inPoint) / speed;
   const next: Clip = { ...c, id, inPoint: ms(a), outPoint: ms(b) };
   if (a > c.inPoint + 0.001) { next.trans = "none"; next.transMs = 0; next.fadeIn = 0; }
@@ -75,7 +75,7 @@ export function smartEdit(clips: Clip[], hints: EditHint[], uid: () => string): 
       for (let i = 1; i < edges.length; i++) {
         const a = edges[i - 1], b = edges[i];
         if (touched.some((r) => r.a <= a && b <= r.b)) continue;
-        const part = slice(c, c.inPoint + (a - start) * speedOf(c), c.inPoint + (b - start) * speedOf(c), first ? c.id : uid());
+        const part = slice(c, c.inPoint + (a - start) * rateOf(c), c.inPoint + (b - start) * rateOf(c), first ? c.id : uid());
         if (track === "overlay") part.start = mappedTime(a, cuts);
         result.push({ ...part, order: order++ });
         first = false;
@@ -100,7 +100,7 @@ export function spliceTake(clips: Clip[], id: string, ranges: Span[], take: Take
   const edges = [...new Set([c.inPoint, c.outPoint, ...ranges.flatMap((r) => [r.a, r.b])])].sort((a, b) => a - b);
   const parts = edges.slice(1).map((b, i) => {
     const a = edges[i], part = slice(c, a, b, i ? uid() : c.id);
-    if (track === "overlay") part.start = ms((c.start || 0) + (a - c.inPoint) / speedOf(c));
+    if (track === "overlay") part.start = ms((c.start || 0) + (a - c.inPoint) / rateOf(c));
     part.order = c.order + i / edges.length;
     return ranges.some((r) => a >= r.a && b <= r.b)
       ? { ...part, url: take.url, sourceNodeId: take.nodeId, srcDur: take.dur, thumb: take.thumb }

@@ -52,7 +52,7 @@ import { mentionToken } from "../mentions";
 import { addFiles } from "../actions";
 import { addToTimeline, clipable, clipFromNode, syncTimelineEdges } from "../playlist";
 import { closePop, modalOpen, openModal, openPop, popOpen } from "./overlay";
-import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, needsCompositor, nextOf, prevOf, relinkAfterEdit, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, parseTimecode, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_LEN, moveGroupTo, normalize, place, RATIOS, renderPlan, RESES, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
+import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, keysOf, needsCompositor, nextOf, prevOf, relinkAfterEdit, relinkAfterEditResult, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, parseTimecode, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_LEN, moveGroupTo, normalize, place, rateOf, RATIOS, renderPlan, RESES, setClipSpeed, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, withLinkOwner, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
 import { grabThumb, recordWebM, TimelinePlayer, type SubStyle } from "../timelinePlayer";
 import { exportMp4Browser } from "../timelineExportMp4";
 import { exportProjectZip } from "../timelineInterchange";
@@ -491,15 +491,27 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
    * 统一编辑事务：先规范化（唯一 ID），若主轨起止/顺序发生变化，再对附属片段做一次归属映射（移动 / 裁短 / 删除 / 随分割切开）。
    * 所有会改时间的操作都必须走这里，禁止在按钮处理里各自再加一次联动 delta。
    */
-  const applyRelink = (next: Clip[], opts?: { relink?: boolean; split?: Array<{ oldId: string; newId: string; cut: number }>; skipIds?: Iterable<string>; protectHidden?: Partial<Record<Track | "vaudio", boolean>> }) => {
+  const applyRelink = (next: Clip[], opts?: { relink?: boolean; split?: Array<{ oldId: string; newId: string; cut: number }>; skipIds?: Iterable<string>; protectHidden?: Partial<Record<Track | "vaudio", boolean>> }): { list: Clip[]; error: string | null } => {
     const old = clips; let list = normalize(next);
     if (opts?.relink !== false && mainSig(old) !== mainSig(list)) {
-      list = normalize(relinkAfterEdit(old, list, { linkOn, linkOpts: activeLinkOpts, locked, protectHidden: opts?.protectHidden, split: opts?.split, skipIds: opts?.skipIds, mkId: () => uid("clip") }));
+      const res = relinkAfterEditResult(old, list, { linkOn, linkOpts: activeLinkOpts, locked, protectHidden: opts?.protectHidden, split: opts?.split, skipIds: opts?.skipIds, mkId: () => uid("clip") });
+      if (res.errors.length) return { list: old, error: res.errors[0] };
+      list = normalize(res.clips);
     }
-    return list;
+    return { list, error: null };
+  };
+  /** 自由轨（字幕 / 文字 / 音频 / 画中画）被手工挪动 / 修剪 / 切开后，按新区间重新明确归属：唯一主轨内写归属，跨段 / 重叠则清掉 */
+  const reownFree = (next: Clip[], ids: Iterable<string>) => {
+    const set = ids instanceof Set ? ids : new Set(ids);
+    if (!set.size) return next;
+    const mains = place(next, "video");
+    return normalize(next.map((c) => (set.has(c.id) && trackOf(c) !== "video" && !c.independent && !isLocked(c) ? withLinkOwner(c, next, mains) : c)));
   };
   const commit = (next: Clip[], opts?: { relink?: boolean; split?: Array<{ oldId: string; newId: string; cut: number }>; skipIds?: Iterable<string>; protectHidden?: Partial<Record<Track | "vaudio", boolean>> }) => {
-    store.snapshot(); store.updateNode(node.id, (n) => ({ ...n, clips: applyRelink(next, opts) }));
+    const res = applyRelink(next, opts);
+    if (res.error) { store.toast(res.error, 5000); return false; }
+    store.snapshot(); store.updateNode(node.id, (n) => ({ ...n, clips: res.list }));
+    return true;
   };
   const sugOf = () => (((store.node(node.id)?.data as TlData | undefined)?.tlSugs) || []) as Sug[];
   const setSugs = (list: Sug[]) => store.updateNode(node.id, (n) => ({ ...n, data: { ...((n.data as object) || {}), tlSugs: list.length ? list : undefined } }), { history: false });
@@ -661,7 +673,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       if (!left || !right) { store.toast("播放头要停在片段中间才能切开"); return; }
       const edited = clips.flatMap((x) => (x.id === picked ? [left, right] : [x]));
       if (tr === "video") commit(edited, { split: [{ oldId: picked, newId: rightId, cut: t }], protectHidden: { ...hidden } });
-      else commit(edited, { relink: false }); // 字幕 / 文字 / 音频 / 画中画：只切这一段，不联动主轨
+      else commit(reownFree(edited, [picked, rightId]), { relink: false }); // 字幕 / 文字 / 音频 / 画中画：只切这一段，不联动主轨
       setSel(new Set(r0.made));
       return;
     }
@@ -695,7 +707,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (!ids.length) return;
     let next = clips; const made: string[] = [];
     for (const id of ids) { const nid = uid("clip"); next = duplicate(next, id, nid); if (next.some((x) => x.id === nid)) made.push(nid); }
-    commit(next); setSel(new Set(made));
+    commit(reownFree(next, made)); setSel(new Set(made));
   };
   const toggleMute = (selection = selClips) => {
     const list = selection.filter((c) => !isLocked(c) && c.type !== "subtitle" && c.mediaKind !== "image");
@@ -755,15 +767,27 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const patchSel = (p: Partial<Clip>, history = false) => {
     // 只改当前选中的片段：调色是片段自身属性，不会顺带改动未选中的画中画或其它镜头
     const ids = new Set(selClips.filter((c) => !isLocked(c)).map((c) => c.id)); if (!ids.size) return;
-    const base = normalize(clips.map((c) => (ids.has(c.id) ? { ...c, ...p } : c)));
+    const speedChanged = Object.prototype.hasOwnProperty.call(p, "speed") && p.speed != null;
+    const rest: Partial<Clip> = speedChanged ? (() => { const { speed: _s, ...r } = p; return r; })() : p;
+    // 变速时同步把片段自身关键帧按源时间重算（t' = t × 旧速度 / 新速度），保持同一源帧的画面
+    let base = normalize(clips.map((c) => {
+      if (!ids.has(c.id)) return c;
+      const x = speedChanged ? setClipSpeed(c, Number(p.speed)) : c;
+      return Object.keys(rest).length ? { ...x, ...rest } : x;
+    }));
     const timing = Object.keys(p).some((k) => TIMING_KEYS.includes(k));
+    const freeIds = [...ids].filter((id) => { const c = clips.find((x) => x.id === id); return c && trackOf(c) !== "video"; });
+    if (timing && freeIds.length) base = reownFree(base, freeIds);
     const mainTouched = [...ids].some((id) => { const c = clips.find((x) => x.id === id); return c && trackOf(c) === "video"; });
     // 速度 / 入出点 / 转场（trans / transMs 会改变重叠进场的起点与主轨布局）统一走 applyRelink：
     // 主轨区间由 place 真实重算，转场面板与属性面板两个入口都调这里，得到同一条联动结果。
     // 本次同时被手工修改的附属片段（skipIds）不二次套用联动。
-    const next = timing && mainTouched
-      ? applyRelink(base, { skipIds: [...ids].filter((id) => { const c = clips.find((x) => x.id === id); return c && trackOf(c) !== "video"; }) })
-      : base;
+    let next = base;
+    if (timing && mainTouched) {
+      const res = applyRelink(base, { skipIds: freeIds });
+      if (res.error) { store.toast(res.error, 5000); return; }
+      next = res.list;
+    }
     if (history) store.snapshot();
     store.updateNode(node.id, (n) => ({ ...n, clips: next }));
   };
@@ -1001,7 +1025,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     try {
       const cuts = await detectScenes(await resolveMediaUrl(store.backend, c.url), c.inPoint, c.outPoint);
       if (!cuts.length) { store.toast("这段里没找到明显的镜头切换"); return; }
-      const k = speedOf(c);
+      const k = rateOf(c);
       // 切点换算成时间线上的秒数：点 ✓ 采纳时直接按这些时间点切
       const points = [...cuts].sort((x, y) => x - y).map((cut) => r3s(p.start + (cut - c.inPoint) / k));
       addSugs([{ kind: "scenes", label: `拆镜头 · ${points.length} 个切点`, from: p.start, to: p.end, payload: { points } }]);
@@ -1015,7 +1039,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       const gaps = await detectSilence(await resolveMediaUrl(store.backend, c.url), c.inPoint, c.outPoint);
       if (gaps == null) { store.toast("这段没有声音轨，没法去静音"); return; }
       if (!gaps.length) { store.toast("没找到超过 0.5 秒的静音"); return; }
-      const k = speedOf(c);
+      const k = rateOf(c);
       // 静音段换算成时间线上的区间：采纳时删掉这些区间，吸附轨上后面的片段自动往前补
       const ranges = gaps.map(([a, b]): [number, number] => [r3s(p.start + (a - c.inPoint) / k), r3s(p.start + (b - c.inPoint) / k)]).filter(([a, b]) => b - a >= 0.2);
       if (!ranges.length) { store.toast("没找到超过 0.5 秒的静音"); return; }
@@ -1322,7 +1346,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       if (isFree(tr)) {
         const start = r3s(Math.max(0, t));
         const base = tr === "subtitle" || tr === "text" ? { start, end: r3s(start + (Number(src.end) || 2) - (Number(src.start) || 0)) } : { start };
-        next.push({ ...src, id, ...base, order: 9999 });
+        const pasted: Clip = { ...src, id, ...base, order: 9999 };
+        next.push(withLinkOwner(pasted, next, place(clips, "video")));
       } else if (!magnetOn) {
         next.push({ ...src, id, start: r3s(Math.max(0, t)), order: 9999 });
       } else {
@@ -1348,7 +1373,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         const p = place(clips, trackOf(c)).find((q) => q.clip.id === c.id); if (!p) continue;
         try {
           const cuts = await detectScenes(await resolveMediaUrl(store.backend, c.url), c.inPoint, c.outPoint);
-          const k = speedOf(c);
+          const k = rateOf(c);
           for (const cut of cuts) times.push(r3s(p.start + (cut - c.inPoint) / k));
         } catch { /* 单个片段检测失败不拦截其他片段 */ }
       }
@@ -1370,7 +1395,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (locked.text || hidden.text) { store.toast("请先显示并解锁文字轨"); return; }
     keepTrack("text");
     const at = r3s(Math.min(t, Math.max(0, total - 0.2)));
-    const c: Clip = { id: uid("txt"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 3, order: 9999, type: "text", text: "双击编辑文字", start: at, end: r3s(at + 3), tf: { x: 0.5, y: 0.5, s: 1, o: 1, r: 0 }, ...TEXT_DEFAULT };
+    const raw: Clip = { id: uid("txt"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 3, order: 9999, type: "text", text: "双击编辑文字", start: at, end: r3s(at + 3), tf: { x: 0.5, y: 0.5, s: 1, o: 1, r: 0 }, ...TEXT_DEFAULT };
+    const c = withLinkOwner(raw, clips, place(clips, "video"));
     commit([...clips, c]); setSel(new Set([c.id]));
   };
 
@@ -1451,14 +1477,14 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (history) store.snapshot();
     store.updateNode(node.id, (n) => ({ ...n, clips: ((n.clips || []) as Clip[]).map((x) => {
       if (x.id !== c.id) return x;
-      if (x.kf && x.kf.length) return upsertKey(x, localT(x), patch);
+      if ((x.kf && x.kf.length) || (x.kfAnchors && x.kfAnchors.length)) return upsertKey(x, localT(x), patch);
       return { ...x, tf: { ...(x.tf || {}), ...patch } };
     }) }));
   };
   const addKey = (c: Clip) => { store.snapshot(); store.updateNode(node.id, (n) => ({ ...n, clips: ((n.clips || []) as Clip[]).map((x) => (x.id === c.id ? upsertKey(x, localT(x), {}) : x)) })); };
   const delKey = (c: Clip) => { const lt = localT(c); commit(clips.map((x) => (x.id === c.id ? { ...x, kf: (x.kf || []).filter((k) => Math.abs(k.t - lt) >= 1 / 60) } : x))); };
-  const clearKeys = (c: Clip) => { const f = tfAt(c, localT(c)); commit(clips.map((x) => (x.id === c.id ? { ...x, kf: undefined, tf: { ...f } } : x))); };
-  const resetTf = (c: Clip) => commit(clips.map((x) => (x.id === c.id ? { ...x, tf: undefined, kf: undefined } : x)));
+  const clearKeys = (c: Clip) => { const f = tfAt(c, localT(c)); commit(clips.map((x) => (x.id === c.id ? { ...x, kf: undefined, kfAnchors: undefined, tf: { ...f } } : x))); };
+  const resetTf = (c: Clip) => commit(clips.map((x) => (x.id === c.id ? { ...x, tf: undefined, kf: undefined, kfAnchors: undefined } : x)));
   const jumpKey = (c: Clip, dir: 1 | -1) => {
     const p = placedOf(c); if (!p) return; const lt = t - p.start;
     const ks = (c.kf || []).map((k) => k.t).sort((a, b) => a - b);
@@ -1469,7 +1495,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (isLocked(c) || locked[trackOf(c) === "overlay" ? "video" : "overlay"]) { store.toast("轨道已锁定"); return; }
     const p = placedOf(c);
     if (trackOf(c) !== "overlay") keepTrack("overlay");
-    commit(clips.map((x) => (x.id !== c.id ? x : trackOf(x) === "overlay" ? { ...x, layer: undefined, start: undefined, tf: undefined, kf: undefined, order: 9999 } : { ...x, layer: "overlay", start: p ? p.start : t, trans: "none", transMs: 0 })));
+    commit(clips.map((x) => (x.id !== c.id ? x : trackOf(x) === "overlay" ? { ...x, layer: undefined, start: undefined, tf: undefined, kf: undefined, kfAnchors: undefined, linkOwnerId: undefined, order: 9999 } : { ...x, layer: "overlay", start: p ? p.start : t, trans: "none", transMs: 0 })));
   };
   /** 在预览里直接拖动选中的画面片段（改位置），滚轮缩放 */
   const monDown = (e: React.PointerEvent) => {
@@ -1572,7 +1598,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     const c0 = clipFromNode(s);
     // 音频轨独立定位：新音频接在现有音频片段末尾（不覆盖已有配乐，也不受主轨磁吸影响）
     const audioStart = s.kind === "audio" && !overlay ? r3s(place(clips, "audio").reduce((m, q) => Math.max(m, q.end), 0)) : 0;
-    const c: Clip = overlay ? { ...c0, layer: "overlay", start: Math.round(t * 1000) / 1000 } : (s.kind === "audio" ? { ...c0, start: audioStart } : c0);
+    const cRaw: Clip = overlay ? { ...c0, layer: "overlay", start: Math.round(t * 1000) / 1000 } : (s.kind === "audio" ? { ...c0, start: audioStart } : c0);
+    const c = dest === "video" ? cRaw : withLinkOwner(cRaw, clips, place(clips, "video"));
     store.snapshot();
     // 资产库新来源、连线和片段共用一个快照，锁轨时也不会留下孤立节点。
     if (!store.node(s.id)) store.addNodes([s], [], { history: false });
@@ -1598,7 +1625,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const addSub = () => {
     if (locked.subtitle || hidden.subtitle) { store.toast("请先显示并解锁字幕轨"); return; }
     keepTrack("subtitle");
-    const at = Math.min(t, Math.max(0, total - 0.5)); const c: Clip = { id: uid("sub"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 2, order: 9999, type: "subtitle", text: "新字幕", start: Math.round(at * 10) / 10, end: Math.round((at + 2) * 10) / 10 };
+    const at = Math.min(t, Math.max(0, total - 0.5)); const raw: Clip = { id: uid("sub"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 2, order: 9999, type: "subtitle", text: "新字幕", start: Math.round(at * 10) / 10, end: Math.round((at + 2) * 10) / 10 };
+    const c = withLinkOwner(raw, clips, place(clips, "video"));
     commit([...clips, c]); setSel(new Set([c.id]));
   };
   const canvasSelection = useS((s) => s.ui.sel);
@@ -1795,7 +1823,9 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         const tr = trackOf(c);
         if (isFree(tr)) {
           // 音频 / 画中画 / 文字 / 字幕：自由平移；仅主轨（video）移动时联动附属轨
-          commit(clips.map((x) => (moveIds.has(x.id) && trackOf(x) === tr ? shiftSub(x, last.dt) : x)));
+          const moved = clips.map((x) => (moveIds.has(x.id) && trackOf(x) === tr ? shiftSub(x, last.dt) : x));
+          const movedIds = [...moveIds].filter((mid) => { const x = clips.find((q) => q.id === mid); return x && trackOf(x) === tr; });
+          commit(reownFree(moved, movedIds));
         } else if (!magnetOn) {
           // 主轨磁吸关闭：画面主轨片段自由平移留空隙，附属片段按各自所属主轨片段位移联动
           const starts = new Map(place(clips, "video").map((q) => [q.clip.id, q.start]));
@@ -1806,7 +1836,10 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           const next = moveGroupTo(clips, id, moveIds, (p.start + p.end) / 2 + last.dt);
           commit(next);
         }
-      } else commit(clips.map((x) => (x.id === id ? trimEdge(x, mode as "l" | "r", last.dt) : x))); // 统一事务自动联动附属片段
+      } else {
+        const trimmed = clips.map((x) => (x.id === id ? trimEdge(x, mode as "l" | "r", last.dt) : x));
+        commit(isFree(trackOf(c)) ? reownFree(trimmed, [id]) : trimmed); // 统一事务自动联动附属片段
+      }
     };
     addEventListener("pointermove", move); addEventListener("pointerup", up);
   };
@@ -2182,7 +2215,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       const c = selOne; const tr = trackOf(c); const vis = isVisual(c); const src = canRetake(c); const g = src ? genOf(src) : null;
       const takes = g ? g.hist.filter((x) => x.url).length : 0;
       const orphan = !!c.sourceNodeId && !store.node(c.sourceNodeId);
-      const lt = vis ? localT(c) : 0; const f = vis ? tfAt(c, lt) : null; const nk = (c.kf || []).length; const onKeyF = vis ? !!keyAt(c, lt) : false;
+      const lt = vis ? localT(c) : 0; const f = vis ? tfAt(c, lt) : null; const nk = keysOf(c).length; const onKeyF = vis ? !!keyAt(c, lt) : false;
       const pct = (label: string, prop: keyof Tf, v: number, o: { min: number; max: number; step: number; mul?: number; unit?: string }, tag?: string) => {
         const mul = o.mul ?? 100; const val = Math.round(v * mul * 10) / 10; const set = (x: number) => patchTf(c, { [prop]: x / mul } as Partial<Tf>);
         return tag ? numBox(val, set, { min: o.min, max: o.max, step: o.step, unit: o.unit ?? "%", key: "tf-" + prop }, tag) : field(label, val, set, { min: o.min, max: o.max, step: o.step, unit: o.unit ?? "%", key: "tf-" + prop });
@@ -2206,30 +2239,30 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         </div> : c.mediaKind !== "audio" ? <p className="tle-note">{orphan ? "来源节点已删除：片段还能用，但不能重拍" : "这个片段不是画布上生成的，不能重拍"}</p> : null}
         {c.mediaKind === "image"
           ? sec("时长", field("显示", Math.round(lenOf(c) * 10) / 10, (v) => patchSel({ inPoint: 0, outPoint: Math.max(0.1, v) }), { min: 0.1, max: 600, step: 0.5, unit: "秒", key: "imgdur" }))
-          : sec("速度", row("变速", <select className="tle-sel" data-tl="speed" value={String(speedOf(c))} onChange={(e) => patchSel({ speed: Number(e.target.value) }, true)}>{SPEEDS.map((v) => <option key={v} value={String(v)}>{v === 1 ? "1×（原速）" : v + "×"}</option>)}</select>))}
-        {c.mediaKind !== "image" ? sec(tr === "audio" ? "声音" : "原声", <>
-          {field("音量", Math.round(volOf(c) * 100), (v) => patchSel({ volume: v / 100 }), { min: 0, max: 200, step: 5, unit: "%", key: "volume" },
-            <button className={"tle-mini" + (volOf(c) === 0 ? " on" : "")} data-tl="mute" title={volOf(c) === 0 ? "取消静音（M）" : "静音（M）"} onClick={() => toggleMute()}><Icon name={volOf(c) === 0 ? "mute" : "volume"} size="xs" /></button>)}
-          {field("淡入", Math.round(fadeOf(c).in * 10) / 10, (v) => patchSel({ fadeIn: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "fadein" })}
-          {field("淡出", Math.round(fadeOf(c).out * 10) / 10, (v) => patchSel({ fadeOut: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "fadeout" })}
-          {tr === "audio" ? row("自动压低", <select className="tle-sel" data-tl="duck" title="画面里的视频有声音时，把这段（通常是背景音乐）自动降下去" value={String(c.duck && c.duck < 1 ? c.duck : 1)} onChange={(e) => { const v = Number(e.target.value); patchSel({ duck: v < 1 ? v : undefined }, true); }}><option value="1">关</option><option value="0.4">人声时降到 40%</option><option value="0.25">人声时降到 25%</option><option value="0.1">人声时降到 10%</option></select>) : null}
-        </>, tr !== "audio" ? <span className="tle-dim">视频自带的声音</span> : null) : null}
-        {tr === "video" ? sec("转场", <>
-          {row("进场", <select className="tle-sel" data-tl="trans" value={c.trans || "none"} onChange={(e) => patchSel({ trans: e.target.value as TransKind, transMs: c.transMs || 500 }, true)}>{Object.entries(TRANS_LABEL).map(([k2, v]) => <option key={k2} value={k2}>{v}</option>)}</select>)}
-          {c.trans && c.trans !== "none" ? field("时长", c.transMs || 500, (v) => patchSel({ transMs: v }), { min: 100, max: 2000, step: 100, unit: "毫秒", key: "transms" }) : null}
-        </>) : null}
-        {vis && f ? sec("画面", <>
-          <div className="tle-row"><span className="tle-rl">位置</span><div className="tle-rc">{pct("", "x", f.x, { min: -100, max: 200, step: 1 }, "X")}{pct("", "y", f.y, { min: -100, max: 200, step: 1 }, "Y")}</div></div>
-          {pct("缩放", "s", f.s, { min: 5, max: 500, step: 1 })}
-          {pct("不透明", "o", f.o, { min: 0, max: 100, step: 5 })}
-          {pct("旋转", "r", f.r, { min: -360, max: 360, step: 1, mul: 1, unit: "°" })}
-          <p className="tle-note">也可以在预览画面里直接拖动、滚轮缩放。点 ◆ 打关键帧做动画。</p>
-        </>, kfBar) : null}
-        {vis ? sec("调色", <>
-          {field("亮度", Number(c.color?.b ?? 100), (v) => patchSel({ color: { ...(c.color || {}), b: v } }), { min: 0, max: 200, step: 5, unit: "%", key: "col-b" })}
-          {field("对比", Number(c.color?.c ?? 100), (v) => patchSel({ color: { ...(c.color || {}), c: v } }), { min: 0, max: 200, step: 5, unit: "%", key: "col-c" })}
-          {field("饱和", Number(c.color?.s ?? 100), (v) => patchSel({ color: { ...(c.color || {}), s: v } }), { min: 0, max: 300, step: 5, unit: "%", key: "col-s" })}
-        </>, c.color ? <button className="tle-mini" data-tl="col-reset" title="恢复原色" onClick={() => patchSel({ color: undefined }, true)}><Icon name="undo" size="xs" /></button> : null) : null}
+          : (() => { const curK = rateOf(c); const extra = SPEEDS.some((v) => Math.abs(v - curK) < 1e-6) ? null : <option key="cur" value={String(curK)}>{r3s(curK)}×（联动变速）</option>; return sec("速度", row("变速", <select className="tle-sel" data-tl="speed" value={String(curK)} onChange={(e) => patchSel({ speed: Number(e.target.value) }, true)}>{extra}{SPEEDS.map((v) => <option key={v} value={String(v)}>{v === 1 ? "1×（原速）" : v + "×"}</option>)}</select>)); })()}
+            {c.mediaKind !== "image" ? sec(tr === "audio" ? "声音" : "原声", <>
+              {field("音量", Math.round(volOf(c) * 100), (v) => patchSel({ volume: v / 100 }), { min: 0, max: 200, step: 5, unit: "%", key: "volume" },
+                <button className={"tle-mini" + (volOf(c) === 0 ? " on" : "")} data-tl="mute" title={volOf(c) === 0 ? "取消静音（M）" : "静音（M）"} onClick={() => toggleMute()}><Icon name={volOf(c) === 0 ? "mute" : "volume"} size="xs" /></button>)}
+              {field("淡入", Math.round(fadeOf(c).in * 10) / 10, (v) => patchSel({ fadeIn: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "fadein" })}
+              {field("淡出", Math.round(fadeOf(c).out * 10) / 10, (v) => patchSel({ fadeOut: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "fadeout" })}
+              {tr === "audio" ? row("自动压低", <select className="tle-sel" data-tl="duck" title="画面里的视频有声音时，把这段（通常是背景音乐）自动降下去" value={String(c.duck && c.duck < 1 ? c.duck : 1)} onChange={(e) => { const v = Number(e.target.value); patchSel({ duck: v < 1 ? v : undefined }, true); }}><option value="1">关</option><option value="0.4">人声时降到 40%</option><option value="0.25">人声时降到 25%</option><option value="0.1">人声时降到 10%</option></select>) : null}
+            </>, tr !== "audio" ? <span className="tle-dim">视频自带的声音</span> : null) : null}
+            {tr === "video" ? sec("转场", <>
+              {row("进场", <select className="tle-sel" data-tl="trans" value={c.trans || "none"} onChange={(e) => patchSel({ trans: e.target.value as TransKind, transMs: c.transMs || 500 }, true)}>{Object.entries(TRANS_LABEL).map(([k2, v]) => <option key={k2} value={k2}>{v}</option>)}</select>)}
+              {c.trans && c.trans !== "none" ? field("时长", c.transMs || 500, (v) => patchSel({ transMs: v }), { min: 100, max: 2000, step: 100, unit: "毫秒", key: "transms" }) : null}
+            </>) : null}
+            {vis && f ? sec("画面", <>
+              <div className="tle-row"><span className="tle-rl">位置</span><div className="tle-rc">{pct("", "x", f.x, { min: -100, max: 200, step: 1 }, "X")}{pct("", "y", f.y, { min: -100, max: 200, step: 1 }, "Y")}</div></div>
+              {pct("缩放", "s", f.s, { min: 5, max: 500, step: 1 })}
+              {pct("不透明", "o", f.o, { min: 0, max: 100, step: 5 })}
+              {pct("旋转", "r", f.r, { min: -360, max: 360, step: 1, mul: 1, unit: "°" })}
+              <p className="tle-note">也可以在预览画面里直接拖动、滚轮缩放。点 ◆ 打关键帧做动画。</p>
+            </>, kfBar) : null}
+            {vis ? sec("调色", <>
+              {field("亮度", Number(c.color?.b ?? 100), (v) => patchSel({ color: { ...(c.color || {}), b: v } }), { min: 0, max: 200, step: 5, unit: "%", key: "col-b" })}
+              {field("对比", Number(c.color?.c ?? 100), (v) => patchSel({ color: { ...(c.color || {}), c: v } }), { min: 0, max: 200, step: 5, unit: "%", key: "col-c" })}
+              {field("饱和", Number(c.color?.s ?? 100), (v) => patchSel({ color: { ...(c.color || {}), s: v } }), { min: 0, max: 300, step: 5, unit: "%", key: "col-s" })}
+            </>, c.color ? <button className="tle-mini" data-tl="col-reset" title="恢复原色" onClick={() => patchSel({ color: undefined }, true)}><Icon name="undo" size="xs" /></button> : null) : null}
         <div className="tle-side-acts">
           {c.sourceNodeId && !orphan ? <button className="pill" data-tl="locate" onClick={() => locate(c.id)}><Icon name="fit" size="xs" />定位源节点</button> : null}
           {vis ? <button className="pill" data-tl="layer" onClick={() => toggleLayer(c)}><Icon name="layers" size="xs" />{tr === "overlay" ? "移回主画面" : "改成画中画"}</button> : null}
@@ -2784,7 +2817,7 @@ const ClipBlock = memo(function ClipBlock({ p, prev, pps, selected, dx, wave, pa
   const be = store.backend; const [grab, setGrab] = useState("");
   useEffect(() => { if ((t !== "video" && t !== "overlay") || isImg || c.thumb || !c.url) return; let alive = true; void resolveMediaUrl(be, c.url).then((u) => (u ? grabThumb(u, c.inPoint + 0.05) : "")).then((d) => { if (alive) setGrab(d); }); return () => { alive = false; }; }, [t, isImg, c.thumb, c.url, c.inPoint, be]);
   const thumb = cover || grab;
-  const tr = t === "video" ? transOf(c, prev) : null; const vis = t === "video" || t === "overlay"; const k = speedOf(c); const fd = fadeOf(c);
+  const tr = t === "video" ? transOf(c, prev) : null; const vis = t === "video" || t === "overlay"; const k = rateOf(c); const fd = fadeOf(c);
   const width = Math.max(6, (p.end - p.start) * pps);
   const strip = !isImg && vis && !!c.url;
   const cells = useFilmstrip(strip ? c.url : "", c.inPoint, c.outPoint, width, paused);

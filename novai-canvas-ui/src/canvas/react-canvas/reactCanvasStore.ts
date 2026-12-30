@@ -146,13 +146,16 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
     const subtitle = row.type === "subtitle" || isText;
     const hasStart = Number.isFinite(Number(row.start));
     const start = Math.max(0, Number(row.start) || inPoint);
-    const end = Math.max(start + 0.1, Number(row.end) || outPoint);
+    // 字幕 / 文字的真实 end 必须原样保留：变速后可短于 MIN_LEN（显示最小时长不删除 / 不撑大数据）
+    const rawEnd = Number(row.end);
+    const end = Number.isFinite(rawEnd) ? Math.max(start, rawEnd) : Math.max(start + 0.1, outPoint);
     // 剪辑时间线的附加字段（源时长 / 音量 / 变速 / 转场 / 标题 / 封面）原样保留：以前这里只认基础字段，重新打开画布后音量、转场全丢
     const num = (v: unknown, lo: number, hi: number) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : undefined; };
     const extra: Record<string, unknown> = {};
     const srcDur = num(row.srcDur, 0, 86400); if (srcDur) extra.srcDur = srcDur;
     const volume = num(row.volume, 0, 2); if (volume !== undefined) extra.volume = volume;
-    const speed = num(row.speed, 0.25, 4); if (speed !== undefined && speed !== 1) extra.speed = speed;
+    // 关联素材跟随主轨变速时可到 1/16–16×（超出产品可选 0.25–4×，但必须无损保存往返）
+    const speed = num(row.speed, 1 / 16, 16); if (speed !== undefined && speed !== 1) extra.speed = speed;
     if (typeof row.trans === "string" && ["fade", "dissolve", "wipe", "slide", "zoom"].includes(row.trans)) { extra.trans = row.trans; extra.transMs = num(row.transMs, 0, 2000) ?? 500; }
     // 画中画（自由摆放，靠 start 定位）、画面变换 / 关键帧、调色、背景音乐自动压低：以前这里不认，刷新后画中画跑回主轨、变换调色全丢
     if (row.layer === "overlay") { extra.layer = "overlay"; extra.start = Math.max(0, Number(row.start) || 0); }
@@ -178,6 +181,11 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
       const kf = row.kf.slice(0, 200).map((k) => { const t = Number((k as Record<string, unknown>)?.t); return Number.isFinite(t) ? { t: Math.max(0, t), ...tfOf(k) } : null; }).filter(Boolean);
       if (kf.length) extra.kf = kf;
     }
+    // 分割 / 裁剪 / 变速后保留下来的段外关键帧锚点（t 可为负或在片段时长之外）：刷新后也要保留，否则原曲线断掉
+    if (Array.isArray(row.kfAnchors)) {
+      const anchors = row.kfAnchors.slice(0, 200).map((k) => { const t = Number((k as Record<string, unknown>)?.t); return Number.isFinite(t) ? { t: Math.max(-100000, Math.min(100000, t)), ...tfOf(k) } : null; }).filter(Boolean);
+      if (anchors.length) extra.kfAnchors = anchors;
+    }
     if (row.color && typeof row.color === "object") {
       const c: Record<string, number> = {};
       for (const k of ["b", "c", "s"]) { const n = num((row.color as Record<string, unknown>)[k], 0, 300); if (n !== undefined) c[k] = n; }
@@ -188,6 +196,9 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
     if (typeof row.thumb === "string" && row.thumb && row.thumb.length < 300000) extra.thumb = row.thumb;
     if (row.pad === true) extra.pad = true;
     if (row.independent === true) extra.independent = true;
+    // 主轨联动归属：明确归属的主轨片段 ID / 独立联动标记必须落盘，否则转场重叠区刷新后丢失原归属
+    if (typeof row.linkOwnerId === "string" && row.linkOwnerId) extra.linkOwnerId = row.linkOwnerId.slice(0, 80);
+    if (row.linkDetached === true) extra.linkDetached = true;
     const media = row.mediaKind === "audio" ? "audio" as const : row.mediaKind === "image" ? "image" as const : "video" as const;
     const order = Number.isFinite(Number(row.order)) ? Number(row.order) : index;
     return { id: String(row.id || "clip_" + index).slice(0, 80), sourceNodeId: String(row.sourceNodeId || "").slice(0, 80), url: String(row.url || "").slice(0, 2000), mediaKind: media, inPoint, outPoint, order, ...(subtitle ? { type: (isText ? "text" : "subtitle") as "subtitle" | "text", text: String(row.text || (isText ? "双击编辑文字" : "字幕")).slice(0, 500), start, end } : {}), fadeIn: Math.max(0, Math.min(5000, Number(row.fadeIn) || 0)), fadeOut: Math.max(0, Math.min(5000, Number(row.fadeOut) || 0)), ...extra };

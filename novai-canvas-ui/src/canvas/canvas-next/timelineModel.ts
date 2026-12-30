@@ -62,12 +62,18 @@ export type Clip = Omit<TimelineClip, "mediaKind" | "type"> & {
   tf?: Partial<Tf>;
   /** 关键帧：t 是片段内的相对秒数；两帧之间缓入缓出插值 */
   kf?: Key[];
+  /** 段外锚点关键帧（裁剪 / 分割 / 变速后保留下来的原曲线锚点，不显示在片段内，只参与插值） */
+  kfAnchors?: Key[];
   /** 调色：亮度 / 对比度 / 饱和度（百分比，100 = 原样） */
   color?: { b?: number; c?: number; s?: number };
   /** 背景音乐自动压低：画面里有声音的片段播放时，这段音量降到 duck 倍（0–1），前后 0.3 秒渐变 */
   duck?: number;
   /** 明确标记为独立素材（例如贯穿全片的背景音乐）：主轨联动不移动 / 不删除它 */
   independent?: boolean;
+  /** 关联内容明确归属的主轨片段 ID（保存到工程里；转场重叠时也按它保持原归属，不靠当前区间猜测） */
+  linkOwnerId?: string;
+  /** 跨多个主轨 / 重叠归属不明而被判定为独立联动素材（不跟随主轨；手工移回唯一主轨内会重新归属） */
+  linkDetached?: boolean;
 };
 export type Tf = { x: number; y: number; s: number; o: number; r: number };
 export type Key = { t: number } & Partial<Tf>;
@@ -79,16 +85,25 @@ export const isFree = (t: Track) => t === "subtitle" || t === "text" || t === "o
 export type Placed = { clip: Clip; start: number; end: number; index: number };
 
 export const MIN_LEN = 0.1;
+/** 用户可选倍速 */
 export const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
+/** 内部支持倍速：关联素材跟随主轨变速时，自身倍速 = 自身倍速 × 主轨新/旧速度，可短暂超过 4×，但必须能无损往返 */
+export const SPEED_MIN = 1 / 16;
+export const SPEED_MAX = 16;
+export const clampSpeed = (v: number) => Math.max(SPEED_MIN, Math.min(SPEED_MAX, v));
 /** 图片片段默认时长（秒） */
 export const IMAGE_LEN = 3;
 export const MAX_TRANS_MS = 2000;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
+const r6 = (v: number) => Math.round(v * 1000000) / 1000000;
 
 export const trackOf = (c: Clip): Track => (c.type === "text" ? "text" : c.type === "subtitle" ? "subtitle" : c.mediaKind === "audio" ? "audio" : c.layer === "overlay" ? "overlay" : "video");
+/** 用户可选的倍速（0.25–4×）；关联素材内部换算可能用到更高倍速，见 rateOf */
 export const speedOf = (c: Clip) => { const v = Number(c.speed); return Number.isFinite(v) && v > 0 ? Math.max(0.25, Math.min(4, v)) : 1; };
+/** 实际播放 / 布局使用的有效倍速（关联素材跟随主轨变速时可达 16×，最低 1/16×） */
+export const rateOf = (c: Clip) => { const v = Number(c.speed); return Number.isFinite(v) && v > 0 ? clampSpeed(v) : 1; };
 /** 时间线上的长度（已按变速换算） */
-export const lenOf = (c: Clip) => Math.max(0, c.outPoint - c.inPoint) / speedOf(c);
+export const lenOf = (c: Clip) => Math.max(0, c.outPoint - c.inPoint) / rateOf(c);
 /** 音频淡入 / 淡出（秒）；字段沿用旧版 fadeIn / fadeOut（毫秒） */
 export const fadeOf = (c: Clip) => ({ in: Math.max(0, Number(c.fadeIn) || 0) / 1000, out: Math.max(0, Number(c.fadeOut) || 0) / 1000 });
 export const volOf = (c: Clip) => (Number.isFinite(Number(c.volume)) ? Math.max(0, Math.min(2, Number(c.volume))) : 1);
@@ -145,7 +160,7 @@ export function activeAt(clips: Clip[], t: Track, time: number): Placed[] {
 }
 
 /** 片段内的源时间 */
-export const srcTime = (p: Placed, time: number) => p.clip.inPoint + Math.max(0, Math.min(lenOf(p.clip), time - p.start)) * speedOf(p.clip);
+export const srcTime = (p: Placed, time: number) => p.clip.inPoint + Math.max(0, Math.min(lenOf(p.clip), time - p.start)) * rateOf(p.clip);
 
 /** 重新编号 order（每条轨各自从 0 开始，字幕按开始时间） */
 /** 历史数据兼容：保证片段 ID 唯一（只重命名重复项，第一条保留原 ID；正常数据零改动） */
@@ -183,15 +198,16 @@ export function splitAt(clips: Clip[], time: number, id?: string, mkId: (c: Clip
       let a: Clip, b: Clip;
       if (t === "subtitle" || t === "text") { a = { ...c, end: r3(time) }; b = { ...c, id: nid, start: r3(time) }; }
       else if (t === "overlay") {
-        const cut = r3(c.inPoint + (time - p.start) * speedOf(c)); const at = time - p.start;
-        a = { ...c, outPoint: cut, ...(c.kf ? { kf: c.kf.filter((k) => k.t <= at) } : {}) };
-        b = { ...c, id: nid, inPoint: cut, start: r3(time), ...(c.kf ? { kf: c.kf.filter((k) => k.t >= at).map((k) => ({ ...k, t: r3(k.t - at) })) } : {}) };
+        const cut = r3(c.inPoint + (time - p.start) * rateOf(c)); const at = time - p.start;
+        // 关键帧保留原曲线：左段保留全部关键帧（超出段尾的作为插值锚点），右段整体平移 -at，不裁掉段外锚点。
+        a = partitionKeys({ ...c, outPoint: cut }, keysOf(c));
+        b = remapKeys({ ...c, id: nid, inPoint: cut, start: r3(time) }, (kt) => kt - at);
       }
       else {
-        const cut = r3(c.inPoint + (time - p.start) * speedOf(c));
+        const cut = r3(c.inPoint + (time - p.start) * rateOf(c));
         const at = time - p.start;
-        a = { ...c, outPoint: cut, ...(c.kf ? { kf: c.kf.filter((k) => k.t <= at) } : {}) };
-        b = { ...c, id: nid, inPoint: cut, trans: "none", transMs: 0, order: c.order + 0.5, ...(Number.isFinite(Number(c.start)) ? { start: r3(time) } : {}), ...(c.kf ? { kf: c.kf.filter((k) => k.t >= at).map((k) => ({ ...k, t: r3(k.t - at) })) } : {}) };
+        a = partitionKeys({ ...c, outPoint: cut }, keysOf(c));
+        b = remapKeys({ ...c, id: nid, inPoint: cut, trans: "none", transMs: 0, order: c.order + 0.5, ...(Number.isFinite(Number(c.start)) ? { start: r3(time) } : {}) }, (kt) => kt - at);
         // 切口落在入场重叠转场内部时，左段变短会让 transOf 把有效转场压短，place 重算出的左段起点右移、切口偏离播放头。
         // 此时钉住左段原起点（保留真实时间位置），右段仍从播放头开始，保证切口与播放头一致。
         if (t === "video" && !Number.isFinite(Number(c.start)) && OVERLAP_TRANS.includes(transOf(a, prev && prev.clip).kind)) {
@@ -248,30 +264,34 @@ export function trimEdge(c: Clip, edge: "l" | "r", dt: number): Clip {
     const s0 = Number(c.start) || 0;
     if (c.mediaKind === "image") {
       const len = c.outPoint - c.inPoint;
-      if (edge === "r") return { ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(MIN_LEN, len + dt))) };
+      if (edge === "r") return partitionKeys({ ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(MIN_LEN, len + dt))) }, keysOf(c));
       const d = Math.max(-s0, Math.min(len - MIN_LEN, dt));
-      return { ...c, inPoint: 0, outPoint: r3(len - d), start: r3(s0 + d) };
+      return remapKeys({ ...c, inPoint: 0, outPoint: r3(len - d), start: r3(s0 + d) }, (t) => t - d);
     }
-    const max = Number(c.srcDur) > 0 ? Number(c.srcDur) : Infinity; const k = speedOf(c);
-    if (edge === "r") return { ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(max, c.outPoint + dt * k))) };
+    const max = Number(c.srcDur) > 0 ? Number(c.srcDur) : Infinity; const k = rateOf(c);
+    if (edge === "r") return partitionKeys({ ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(max, c.outPoint + dt * k))) }, keysOf(c));
     const d = Math.max(-s0, -c.inPoint / k, Math.min((c.outPoint - c.inPoint - MIN_LEN) / k, dt));
-    return { ...c, inPoint: r3(c.inPoint + d * k), start: r3(s0 + d) };
+    // 左边收进去 d 秒（时间轴）：片段内相对时间整体左移 d，保留段外关键帧作为曲线锚点
+    return remapKeys({ ...c, inPoint: r3(c.inPoint + d * k), start: r3(s0 + d) }, (t) => t - d);
   }
   // 图片没有源时长：只改显示时长（出点），左边修剪等价于缩短
   const pinned = Number.isFinite(Number(c.start));
   if (c.mediaKind === "image") {
     const len = c.outPoint - c.inPoint;
-    if (edge === "r") return { ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(MIN_LEN, len + dt))) };
+    if (edge === "r") return partitionKeys({ ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(MIN_LEN, len + dt))) }, keysOf(c));
     const next = Math.min(600, Math.max(MIN_LEN, len - dt)); const applied = len - next;
-    return { ...c, inPoint: 0, outPoint: r3(next), ...(pinned ? { start: r3(Math.max(0, (Number(c.start) || 0) + applied)) } : {}) };
+    const base = { ...c, inPoint: 0, outPoint: r3(next), ...(pinned ? { start: r3(Math.max(0, (Number(c.start) || 0) + applied)) } : {}) };
+    return pinned ? remapKeys(base, (t) => t - applied) : partitionKeys(base, keysOf(c));
   }
-  const max = Number(c.srcDur) > 0 ? Number(c.srcDur) : Infinity; const k = speedOf(c);
+  const max = Number(c.srcDur) > 0 ? Number(c.srcDur) : Infinity; const k = rateOf(c);
   if (edge === "l") {
     const ni = r3(Math.max(0, Math.min(c.outPoint - MIN_LEN, c.inPoint + dt * k)));
     const applied = (ni - c.inPoint) / k;
-    return { ...c, inPoint: ni, ...(pinned ? { start: r3(Math.max(0, (Number(c.start) || 0) + applied)) } : {}) };
+    // 源入点前移 applied 秒，片段内相对时间整体左移 applied，保证同一源帧的关键帧值不变
+    const base = { ...c, inPoint: ni, ...(pinned ? { start: r3(Math.max(0, (Number(c.start) || 0) + applied)) } : {}) };
+    return remapKeys(base, (t) => t - applied);
   }
-  return { ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(max, c.outPoint + dt * k))) };
+  return partitionKeys({ ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(max, c.outPoint + dt * k))) }, keysOf(c));
 }
 
 /** 复制一段：放在原片段后面（吸附轨），字幕接在原字幕后面 */
@@ -317,30 +337,70 @@ type RelinkOpts = {
   skipIds?: Iterable<string>;
   mkId?: (c: Clip, cut: number) => string;
 };
-/** 附属片段在时间线上的区间（start 是它保存的绝对时间） */
+/** 附属片段在时间线上的区间（start 是它保存的绝对时间）。字幕 / 文字使用保存的真实 end，不被显示最小时长撑大 */
 export function freeInterval(c: Clip): { start: number; end: number } {
   const tr = trackOf(c); const s = Math.max(0, Number(c.start) || 0);
-  if (tr === "subtitle" || tr === "text") return { start: s, end: Math.max(s + MIN_LEN, Number(c.end) || 0) };
-  return { start: s, end: r3(s + Math.max(MIN_LEN, lenOf(c))) };
+  if (tr === "subtitle" || tr === "text") {
+    const raw = Number(c.end);
+    return { start: s, end: Number.isFinite(raw) && raw > s ? raw : s + 1e-6 };
+  }
+  return { start: s, end: r3(s + Math.max(0, lenOf(c))) };
 }
 /**
- * 附属片段的归属：完整落在某一个主轨片段内 → 属于它；跨多个主轨片段、超出边界或标记了 independent → 独立素材（不跟随 / 不随主轨删除）。
- * 同一时间命中多个主轨（重叠画面）不做猜测，按独立处理。
+ * 附属片段的归属（仅用于旧数据 / 新建内容的首次推断）：完整落在某一个主轨片段内 → 属于它；
+ * 跨多个主轨片段、超出边界、重叠命中多个主轨 → 不做猜测，按独立处理。
+ * 一旦明确归属，linkOwnerId 会写进片段并随工程保存，后续转场重叠不再按当前区间重新猜测。
  */
 export function linkOwner(iv: { start: number; end: number }, mains: Placed[]): Placed | null {
   const hits = mains.filter((m) => iv.start >= m.start - 0.05 && iv.end <= m.end + 0.05);
   return hits.length === 1 ? hits[0] : null;
 }
+/** 按当前区间明确归属：唯一主轨内则写入 linkOwnerId，跨段 / 重叠 / 越界则清掉旧归属 */
+export function withLinkOwner(c: Clip, clips: Clip[], mains?: Placed[]): Clip {
+  const tr = trackOf(c);
+  if (tr === "video" || c.independent) return c;
+  const list = mains || place(clips.filter((x) => x.id !== c.id), "video");
+  const owner = linkOwner(freeInterval(c), list);
+  if (!owner) {
+    if (!c.linkOwnerId && c.linkDetached) return c;
+    const { linkOwnerId: _drop, ...rest } = c; return { ...rest, linkDetached: true };
+  }
+  if (c.linkOwnerId === owner.clip.id && !c.linkDetached) return c;
+  const { linkDetached: _d, ...rest } = c;
+  return { ...rest, linkOwnerId: owner.clip.id };
+}
+/** 变速时保持同一源帧的关键帧：片段内相对时间按旧/新速度缩放（t' = t × 旧速度 / 新速度），保留段外锚点 */
+export function setClipSpeed(c: Clip, nextSpeed: number): Clip {
+  const oldK = rateOf(c); const nextK = clampSpeed(Number(nextSpeed) || 1);
+  if (Math.abs(nextK - oldK) < 1e-9) return c;
+  // 关键帧按源时间保持：t' = t × 旧速度 / 新速度，保留段外锚点
+  const next: Clip = { ...c, speed: nextK };
+  return remapKeys(next, (t) => t * oldK / nextK);
+}
 /**
  * 把附属片段按所属主轨「保留的素材源时间区间」重映射：
  * 旧时间轴区间 → 旧主轨素材源时间 → 与编辑后主轨素材源区间求交 → 新主轨时间轴区间。
- * 这样左裁会丢掉被裁掉的源内容并把剩余内容移到新时间轴位置（而不是按起点差平移再按终点截断）；
- * 变速时片段内部内容按素材时间压缩/拉伸，后续片段及其附属内容按真实时长差平移。
- * 保留区间为空返回 null（删除）。主轨/关联片段的入出点、速度、关键帧一起换算。
+ * 保留区间为空才删除；变速后即使时间轴显示时长小于 MIN_LEN 也保留真实数据（显示最小长度不删除数据）。
+ * 关联音频 / 画中画的自身倍速随主轨缩放，素材源入点 / 出点保持内容区间不变，不因倍速上限截断 outPoint。
  */
+function checkRemap(c: Clip, tr: Track, iv: { start: number; end: number }, oldOwner: Placed, newOwner: Placed): { keep: boolean; error?: string } {
+  const oc = oldOwner.clip, nc = newOwner.clip;
+  const oldK = rateOf(oc), newK = rateOf(nc);
+  const oldIn = Number(oc.inPoint) || 0, newIn = Number(nc.inPoint) || 0, newOut = Number(nc.outPoint) || 0;
+  const A = oldIn + (iv.start - oldOwner.start) * oldK;
+  const B = oldIn + (iv.end - oldOwner.start) * oldK;
+  const A2 = Math.max(A, newIn), B2 = Math.min(B, newOut);
+  if (!(B2 - A2 > 1e-6)) return { keep: false };
+  if (tr === "subtitle" || tr === "text" || c.mediaKind === "image") return { keep: true };
+  const wantK = rateOf(c) * newK / oldK;
+  if (wantK > SPEED_MAX + 1e-6 || wantK < SPEED_MIN - 1e-6) {
+    return { keep: true, error: `关联素材需要 ${r3(wantK)}× 倍速，超出 ${SPEED_MIN}×–${SPEED_MAX}× 支持范围，已阻止本次有损操作` };
+  }
+  return { keep: true };
+}
 function remapLinked(c: Clip, tr: Track, iv: { start: number; end: number }, oldOwner: Placed, newOwner: Placed): Clip | null {
   const oc = oldOwner.clip, nc = newOwner.clip;
-  const oldK = speedOf(oc), newK = speedOf(nc);
+  const oldK = rateOf(oc), newK = rateOf(nc);
   const oldIn = Number(oc.inPoint) || 0, newIn = Number(nc.inPoint) || 0, newOut = Number(nc.outPoint) || 0;
   const A = oldIn + (iv.start - oldOwner.start) * oldK;
   const B = oldIn + (iv.end - oldOwner.start) * oldK;
@@ -348,60 +408,64 @@ function remapLinked(c: Clip, tr: Track, iv: { start: number; end: number }, old
   const ns = newOwner.start + (A2 - newIn) / newK;
   const ne = newOwner.start + (B2 - newIn) / newK;
   const newDur = ne - ns;
-  if (!(newDur >= MIN_LEN - 1e-4)) return null;
-  if (tr === "subtitle" || tr === "text") return { ...c, start: r3(ns), end: r3(ne) };
-  const k = speedOf(c);
-  const mapKf = (dur: number) => (c.kf && c.kf.length
-    ? c.kf.map((x) => ({ ...x, t: r3(((A + x.t * oldK) - A2) / newK) }))
-        .filter((x) => x.t >= -1e-6 && x.t <= dur + 1e-6)
-        .map((x) => ({ ...x, t: r3(Math.max(0, Math.min(dur, x.t))) }))
-    : c.kf);
+  if (!(B2 - A2 > 1e-6) || !(newDur > 1e-6)) return null;
+  if (tr === "subtitle" || tr === "text") return { ...c, start: r6(ns), end: r6(ne) };
+  const k = rateOf(c);
+  // 关键帧按内容源时间仿射映射，保留所有关键帧（含段外锚点）以保证画面曲线与编辑前一致
+  const mapKey = (t: number) => ((A + t * oldK) - A2) / newK;
   if (c.mediaKind === "image") {
-    const kf = mapKf(newDur);
-    return { ...c, start: r3(ns), inPoint: 0, outPoint: r3(newDur * k), ...(kf ? { kf } : {}) };
+    return remapKeys({ ...c, start: r6(ns), inPoint: 0, outPoint: r6(newDur * k) }, mapKey);
   }
   const ownIn = (Number(c.inPoint) || 0) + k * (A2 - A) / oldK;
   const ownOut = (Number(c.inPoint) || 0) + k * (B2 - A) / oldK;
-  const wantK = k * newK / oldK;
-  const kNew = Math.max(0.25, Math.min(4, wantK));
-  const outPoint = Math.abs(wantK - kNew) < 1e-6 ? ownOut : ownIn + kNew * newDur;
-  const kf = mapKf(newDur);
-  return { ...c, start: r3(ns), inPoint: r3(ownIn), outPoint: r3(outPoint), ...(Math.abs(kNew - k) > 1e-6 ? { speed: r3(kNew) } : {}), ...(kf ? { kf } : {}) };
+  const wantK = clampSpeed(k * newK / oldK);
+  return remapKeys({ ...c, start: r6(ns), inPoint: r6(ownIn), outPoint: r6(ownOut), ...(Math.abs(wantK - k) > 1e-6 ? { speed: r6(wantK) } : {}) }, mapKey);
 }
 /** 主轨在 cut 处切开的镜头：跨 cut 的联动附属片段同步切开（左段保留原 id，右段新 id） */
 function splitLinked(c: Clip, tr: Track, cut: number, nid: string): [Clip, Clip] {
   const oldS = Math.max(0, Number(c.start) || 0);
   if (tr === "subtitle" || tr === "text") {
-    const end = Math.max(oldS + MIN_LEN, Number(c.end) || 0);
+    const end = Math.max(oldS + 1e-6, Number(c.end) || 0);
     return [{ ...c, end: r3(cut) }, { ...c, id: nid, start: r3(cut), end: r3(end) }];
   }
   const at = cut - oldS;
-  const cutOut = c.mediaKind === "image" ? r3(c.inPoint + at) : r3(c.inPoint + at * speedOf(c));
-  const kfL = c.kf ? c.kf.filter((k) => k.t <= at) : undefined;
-  const kfR = c.kf ? c.kf.filter((k) => k.t >= at).map((k) => ({ ...k, t: r3(k.t - at) })) : undefined;
-  const left: Clip = { ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(c.outPoint, cutOut))), ...(c.kf ? { kf: kfL } : {}) };
-  const right: Clip = { ...c, id: nid, start: r3(cut), inPoint: r3(Math.min(c.outPoint - MIN_LEN, Math.max(c.inPoint, cutOut))), ...(c.kf ? { kf: kfR } : {}) };
+  const cutOut = c.mediaKind === "image" ? r3(c.inPoint + at) : r3(c.inPoint + at * rateOf(c));
+  // 左段保留全部关键帧（含段尾之后的插值锚点），右段整体平移 -at，保证切口两侧画面连续
+  const left = partitionKeys({ ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(c.outPoint, cutOut))) }, keysOf(c));
+  const right = remapKeys({ ...c, id: nid, start: r3(cut), inPoint: r3(Math.min(c.outPoint - MIN_LEN, Math.max(c.inPoint, cutOut))) }, (t) => t - at);
   return [left, right];
 }
-/**
- * 时间线编辑事务：一次操作里主轨从 oldClips 变成 nextClips，附属片段只做一次归属映射。
- * - 锁定轨、未开启联动的轨、independent 素材、跨多个主轨的素材：完全不动
- * - 所属主轨移动：按该主轨片段前后 start 差平移
- * - 所属主轨变短（右/左修剪、变速、替换变短等）：只保留落在新主轨区间内的部分，超出被裁掉
- * - 所属主轨被删除：联动开启时连同删除
- * - 所属主轨被 split 切开：整段在左/右的改随对应段；跨 cut 的同步切开（左段保留原 id，右段新 id）
- */
-export function relinkAfterEdit(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
+type RelinkOutcome = { clips: Clip[]; errors: string[] };
+function relinkPlan(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): RelinkOutcome {
   const oldMains = place(oldClips, "video"); const newMains = place(nextClips, "video");
+  const oldById = new Map(oldMains.map((p) => [p.clip.id, p]));
   const newById = new Map(newMains.map((p) => [p.clip.id, p]));
   const splitByOld = new Map((opts.split || []).map((sp) => [sp.oldId, sp]));
   const skip = opts.skipIds instanceof Set ? opts.skipIds : new Set(opts.skipIds || []);
+  const errors: string[] = [];
   const out: Clip[] = [];
   for (const c of nextClips) {
     const tr = trackOf(c);
-    if (tr === "video" || c.independent || skip.has(c.id) || !opts.linkOn || opts.locked?.[tr] || !opts.linkOpts[tr as keyof LinkOpts] || (opts.protectHidden && opts.protectHidden[tr])) { out.push(c); continue; }
-    const oldC = oldClips.find((x) => x.id === c.id); if (!oldC) { out.push(c); continue; }
-    const iv = freeInterval(oldC); const owner = linkOwner(iv, oldMains); if (!owner) { out.push(c); continue; }
+    if (tr === "video" || c.independent || c.linkDetached || skip.has(c.id) || !opts.linkOn || opts.locked?.[tr] || !opts.linkOpts[tr as keyof LinkOpts] || (opts.protectHidden && opts.protectHidden[tr])) { out.push(c); continue; }
+    const oldC = oldClips.find((x) => x.id === c.id);
+    if (!oldC) {
+      // 新建 / 粘贴的附属片段：无法唯一归属（跨段 / 重叠）时不猜，并记为独立
+      const ownerNew = linkOwner(freeInterval(c), newMains);
+      if (ownerNew) { const { linkDetached: _d, ...rest } = c; out.push({ ...rest, linkOwnerId: ownerNew.clip.id }); }
+      else { const { linkOwnerId: _o, ...rest } = c; out.push({ ...rest, linkDetached: true }); }
+      continue;
+    }
+    const iv = freeInterval(oldC);
+    // 明确归属优先（转场重叠期间仍保留原主轨片段归属）；旧数据没有归属字段才按编辑前区间推断一次
+    const explicitId = oldC.linkOwnerId;
+    const explicit = explicitId ? oldById.get(explicitId) : undefined;
+    const owner = explicit || linkOwner(iv, oldMains);
+    if (!owner) {
+      // 跨段 / 重叠且没有明确归属：保留其独立素材身份，保存后下次编辑不会误绑到别的主轨
+      const { linkOwnerId: _drop, ...rest } = c;
+      out.push({ ...rest, linkDetached: true });
+      continue;
+    }
     const sp = splitByOld.get(owner.clip.id);
     if (sp && iv.start < sp.cut - 0.02 && iv.end > sp.cut + 0.02) {
       // 跨分割点：随主轨同步切开（隐藏轨 / 锁定轨已在上面跳过）
@@ -409,26 +473,48 @@ export function relinkAfterEdit(oldClips: Clip[], nextClips: Clip[], opts: Relin
       const base = c.id + "_s" + Math.round(sp.cut * 1000);
       const mk = opts.mkId || ((x: Clip, _cut: number) => x.id + "_s" + Math.round(sp.cut * 1000));
       let nid = mk(c, sp.cut); if (!nid || nid === c.id) nid = base; const used = new Set(out.map((x) => x.id).concat(nextClips.map((x) => x.id)));
-      let k = 1; while (used.has(nid)) { nid = base + "_" + k; k += 1; }
-      const [l, r] = splitLinked(c, tr, sp.cut, nid); out.push(l, r); continue;
+      let n = 1; while (used.has(nid)) { nid = base + "_" + n; n += 1; }
+      const [l, r] = splitLinked(c, tr, sp.cut, nid);
+      out.push({ ...l, linkOwnerId: owner.clip.id }, { ...r, linkOwnerId: sp.newId });
+      continue;
     }
     const rightSplit = !!sp && iv.start >= sp.cut - 0.02;
     const ownerId = rightSplit ? sp!.newId : owner.clip.id;
     const no = newById.get(ownerId);
     if (!no) { continue; } // 所属主轨被删除：只删除归属于它的附属片段
-    // 所属主轨完全没有变化（同 id 且起止/入出点/速度都没变）：保持原对象不动，避免无关片段被重算舍入
+    const linked = c.linkOwnerId === ownerId ? c : { ...c, linkOwnerId: ownerId };
+    // 所属主轨完全没有变化（同 id 且起止/入出点/速度都没变）：保持原对象不动，只补写归属
     if (!rightSplit) {
       const oc = owner.clip, nc = no.clip;
       const same = Math.abs(no.start - owner.start) < 1e-9 && Math.abs(no.end - owner.end) < 1e-9
         && Math.abs((Number(nc.inPoint) || 0) - (Number(oc.inPoint) || 0)) < 1e-9
         && Math.abs((Number(nc.outPoint) || 0) - (Number(oc.outPoint) || 0)) < 1e-9
-        && Math.abs(speedOf(nc) - speedOf(oc)) < 1e-9;
-      if (same) { out.push(c); continue; }
+        && Math.abs(rateOf(nc) - rateOf(oc)) < 1e-9;
+      if (same) { out.push(linked); continue; }
     }
+    const chk = checkRemap(c, tr, iv, owner, no);
+    if (!chk.keep) continue;
+    if (chk.error) { errors.push(chk.error); out.push(linked); continue; }
     const mapped = remapLinked(c, tr, iv, owner, no);
-    if (mapped) out.push(mapped);
+    if (mapped) out.push({ ...mapped, linkOwnerId: ownerId });
   }
-  return out;
+  if (errors.length) return { clips: oldClips, errors };
+  return { clips: out, errors };
+}
+/**
+ * 时间线编辑事务：一次操作里主轨从 oldClips 变成 nextClips，附属片段只做一次归属映射。
+ * - 锁定轨、未开启联动的轨、independent 素材、跨多个主轨且无归属的素材：完全不动
+ * - 明确归属优先（linkOwnerId），转场重叠区不再依赖当前区间重新推断
+ * - 所属主轨移动 / 变速 / 裁短：按素材源时间区间求交映射，保留真实数据
+ * - 所属主轨被删除：联动开启时连同删除
+ * - 所属主轨被 split 切开：整段在左/右的改随对应段；跨 cut 的同步切开（左段保留原 id，右段新 id）
+ * - 若关联素材速度会超出内部支持范围：返回错误并保留编辑前原样（调用方提示并阻止有损操作）
+ */
+export function relinkAfterEditResult(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): RelinkOutcome {
+  return relinkPlan(oldClips, nextClips, opts);
+}
+export function relinkAfterEdit(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
+  return relinkPlan(oldClips, nextClips, opts).clips;
 }
 /** 主轨移动 / 重排（兼容入口） */
 export function relinkAfterMove(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
@@ -449,9 +535,33 @@ export function baseTf(c: Clip): Tf {
 }
 const num = (v: unknown, d: number) => (Number.isFinite(Number(v)) ? Number(v) : d);
 const ease = (k: number) => k * k * (3 - 2 * k);
+/** 片段当前的全部关键帧（片段内可见的 kf + 段外曲线锚点 kfAnchors） */
+export const keysOf = (c: Clip): Key[] => [...(c.kf || []), ...(c.kfAnchors || [])];
+/** 把一组关键帧按当前片段时长分成片段内可见帧与段外锚点：段外锚点保留原曲线，不显示在片段内 */
+function partitionKeys(base: Clip, keys: Key[] | undefined): Clip {
+  if (!keys || !keys.length) {
+    const { kf: _k, kfAnchors: _a, ...rest } = base;
+    return rest as Clip;
+  }
+  const dur = lenOf(base); const eps = 1e-6;
+  const visible: Key[] = []; const anchors: Key[] = [];
+  for (const k of keys) {
+    if (!Number.isFinite(k.t)) continue;
+    if (k.t < -eps || k.t > dur + eps) anchors.push(k); else visible.push(k);
+  }
+  visible.sort((a, b) => a.t - b.t); anchors.sort((a, b) => a.t - b.t);
+  const { kf: _k, kfAnchors: _a, ...rest } = base;
+  return { ...rest, ...(visible.length ? { kf: visible } : {}), ...(anchors.length ? { kfAnchors: anchors } : {}) } as Clip;
+}
+/** 所有关键帧按同一仿射变换重写，再按新时长重新分区 */
+function remapKeys(base: Clip, map: (t: number) => number): Clip {
+  const keys = keysOf(base);
+  if (!keys.length) return base;
+  return partitionKeys(base, keys.map((k) => ({ ...k, t: r6(map(k.t)) })));
+}
 /** 片段内相对时间 lt 处的变换：没有关键帧就是静态 tf；有关键帧时各属性在相邻两帧之间缓入缓出 */
 export function tfAt(c: Clip, lt: number): Tf {
-  const base = baseTf(c); const keys = (c.kf || []).filter((k) => Number.isFinite(k.t)).sort((a, b) => a.t - b.t);
+  const base = baseTf(c); const keys = keysOf(c).filter((k) => Number.isFinite(k.t)).sort((a, b) => a.t - b.t);
   if (!keys.length) return base;
   const out = { ...base };
   for (const prop of ["x", "y", "s", "o", "r"] as const) {
@@ -468,14 +578,14 @@ export function tfAt(c: Clip, lt: number): Tf {
 /** 在相对时间 lt 处写一帧（同一帧位 ±1/60 秒内视为同一帧，合并属性） */
 export function upsertKey(c: Clip, lt: number, patch: Partial<Tf>): Clip {
   const t = r3(Math.max(0, Math.min(lenOf(c), lt)));
-  const keys = [...(c.kf || [])]; const i = keys.findIndex((k) => Math.abs(k.t - t) < 1 / 60);
+  const keys = keysOf(c).map((k) => ({ ...k })); const i = keys.findIndex((k) => Math.abs(k.t - t) < 1 / 60);
   if (i >= 0) keys[i] = { ...keys[i], ...patch }; else keys.push({ t, ...tfAt(c, t), ...patch });
-  return { ...c, kf: keys.sort((a, b) => a.t - b.t) };
+  return partitionKeys(c, keys);
 }
 export const keyAt = (c: Clip, lt: number) => (c.kf || []).find((k) => Math.abs(k.t - lt) < 1 / 60) || null;
 /** 是否用到了后端 ffmpeg 渲染不了的东西（画中画 / 变换 / 关键帧）：用到了就走浏览器逐帧合成导出 */
 export function needsCompositor(clips: Clip[]): boolean {
-  return clips.some((c) => trackOf(c) === "text" || trackOf(c) === "overlay" || (c.kf && c.kf.length) || (c.tf && Object.keys(c.tf).length)
+  return clips.some((c) => trackOf(c) === "text" || trackOf(c) === "overlay" || (c.kf && c.kf.length) || (c.kfAnchors && c.kfAnchors.length) || (c.tf && Object.keys(c.tf).length)
     || (c.trans && c.trans !== "none" && c.trans !== "fade" && c.trans !== "dissolve") || colorFilter(c) !== "" || duckOf(c) < 1);
 }
 
@@ -514,15 +624,15 @@ export function prevOf(clips: Clip[], id: string): Clip | null {
 }
 /** 两段之间剪辑点能挪的范围（时间线秒）：左段出点不超过素材 / 不短于最小长度，右段入点同理 */
 function rollRange(a: Clip, b: Clip): [number, number] {
-  const ka = speedOf(a), kb = speedOf(b);
+  const ka = rateOf(a), kb = rateOf(b);
   const aMax = a.mediaKind === "image" ? 600 : (srcMax(a) - a.outPoint) / ka;
   const aMin = -(a.outPoint - a.inPoint - MIN_LEN) / ka;
   const bMax = b.mediaKind === "image" ? (b.outPoint - b.inPoint - MIN_LEN) : (b.outPoint - b.inPoint - MIN_LEN) / kb;
   const bMin = b.mediaKind === "image" ? -600 : -b.inPoint / kb;
   return [Math.max(aMin, bMin), Math.min(aMax, bMax)];
 }
-function shiftOut(c: Clip, dt: number): Clip { return c.mediaKind === "image" ? { ...c, inPoint: 0, outPoint: r3(c.outPoint - c.inPoint + dt) } : { ...c, outPoint: r3(c.outPoint + dt * speedOf(c)) }; }
-function shiftIn(c: Clip, dt: number): Clip { return c.mediaKind === "image" ? { ...c, inPoint: 0, outPoint: r3(c.outPoint - c.inPoint - dt) } : { ...c, inPoint: r3(c.inPoint + dt * speedOf(c)) }; }
+function shiftOut(c: Clip, dt: number): Clip { return c.mediaKind === "image" ? { ...c, inPoint: 0, outPoint: r3(c.outPoint - c.inPoint + dt) } : { ...c, outPoint: r3(c.outPoint + dt * rateOf(c)) }; }
+function shiftIn(c: Clip, dt: number): Clip { return c.mediaKind === "image" ? { ...c, inPoint: 0, outPoint: r3(c.outPoint - c.inPoint - dt) } : { ...c, inPoint: r3(c.inPoint + dt * rateOf(c)) }; }
 /** 滚动编辑：挪 a 和它下一段之间的剪辑点，左段变长右段等量变短（总长不变） */
 export function rollEdit(clips: Clip[], leftId: string, dt: number): Clip[] {
   const a = clips.find((x) => x.id === leftId); const b = a ? nextOf(clips, leftId) : null; if (!a || !b) return clips;
@@ -532,14 +642,14 @@ export function rollEdit(clips: Clip[], leftId: string, dt: number): Clip[] {
 /** 滑移：片段位置和长度不变，只换用素材里的哪一段（往右拖 = 用更早的画面） */
 export function slipEdit(c: Clip, dt: number): Clip {
   if (c.mediaKind === "image" || trackOf(c) === "subtitle") return c;
-  const k = speedOf(c); const d = Math.max(-(srcMax(c) - c.outPoint), Math.min(c.inPoint, dt * k));
+  const k = rateOf(c); const d = Math.max(-(srcMax(c) - c.outPoint), Math.min(c.inPoint, dt * k));
   return { ...c, inPoint: r3(c.inPoint - d), outPoint: r3(c.outPoint - d) };
 }
 /** 滑动：片段本身不变，在前后两段之间左右挪（前一段出点、后一段入点跟着变） */
 export function slideEdit(clips: Clip[], id: string, dt: number): Clip[] {
   const a = prevOf(clips, id), c = clips.find((x) => x.id === id), b = nextOf(clips, id);
   if (!a || !b || !c) return clips;
-  const ka = speedOf(a), kb = speedOf(b);
+  const ka = rateOf(a), kb = rateOf(b);
   // 前一段出点能挪的范围 ∩ 后一段入点能挪的范围（c 自身长度不变，所以只看 a、b）
   const aLo = -(a.outPoint - a.inPoint - MIN_LEN) / ka, aHi = a.mediaKind === "image" ? 600 : (srcMax(a) - a.outPoint) / ka;
   const bLo = b.mediaKind === "image" ? -600 : -b.inPoint / kb, bHi = (b.outPoint - b.inPoint - MIN_LEN) / (b.mediaKind === "image" ? 1 : kb);
@@ -602,7 +712,7 @@ export function renderPlan(clips: Clip[]): { clips: RenderClip[]; durationMs: nu
     const placed = place(clips, t).filter((p) => p.clip.type !== "text" && p.clip.type !== "subtitle" && !!p.clip.url);
     placed.forEach((p, i) => {
       const tr = transOf(p.clip, placed[i - 1]?.clip);
-      const startMs = Math.round(p.start * 1000); const durMs = Math.max(100, Math.round(lenOf(p.clip) * 1000)); const inMs = Math.round(p.clip.inPoint * 1000); const k = speedOf(p.clip);
+      const startMs = Math.round(p.start * 1000); const durMs = Math.max(100, Math.round(lenOf(p.clip) * 1000)); const inMs = Math.round(p.clip.inPoint * 1000); const k = rateOf(p.clip);
       out.push({ id: p.clip.id, url: p.clip.url, track: t, kind: p.clip.mediaKind, timelineStartMs: startMs, durationMs: durMs, sourceInMs: inMs, sourceOutMs: inMs + Math.round(durMs * k), speed: k, volume: volOf(p.clip), fadeInMs: Math.round(fadeOf(p.clip).in * 1000), fadeOutMs: Math.round(fadeOf(p.clip).out * 1000), ...(tr.kind !== "none" && tr.sec > 0 ? { transitionIn: { type: tr.kind === "fade" ? "fade" : "dissolve", durationMs: Math.round(tr.sec * 1000) } } : {}) });
     });
   }

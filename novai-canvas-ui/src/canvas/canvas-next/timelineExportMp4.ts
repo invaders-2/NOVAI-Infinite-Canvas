@@ -11,7 +11,7 @@ import {
   ALL_FORMATS, AudioBufferSource, BufferTarget, CanvasSource, Input, Mp4OutputFormat, Output, QUALITY_HIGH, UrlSource, VideoSampleSink,
   getFirstEncodableAudioCodec, getFirstEncodableVideoCodec, type VideoSample,
 } from "mediabunny";
-import { FPS, OVERLAP_TRANS, duckGain, duckOf, fadeOf, lenOf, place, speedOf, srcTime, totalOf, transOf, voiceSpans, volOf, type Clip, type Placed } from "./timelineModel";
+import { FPS, OVERLAP_TRANS, duckGain, duckOf, fadeOf, lenOf, place, rateOf, srcTime, totalOf, transOf, voiceSpans, volOf, type Clip, type Placed } from "./timelineModel";
 import { composeFrame, type SubStyle } from "./timelinePlayer";
 
 type Frames = { next(t: number): Promise<CanvasImageSource | null>; close(): void };
@@ -74,7 +74,7 @@ async function mixAudio(clips: Clip[], total: number, resolve: (u: string) => Pr
       if (!c.url || c.mediaKind === "image" || volOf(c) <= 0) continue;
       const buf = await decode(c.url); if (!buf) continue;
       any = true;
-      const k = speedOf(c); const len = lenOf(c);
+      const k = rateOf(c); const len = lenOf(c);
       const src = ctx.createBufferSource(); src.buffer = buf; src.playbackRate.value = k;
       const g = ctx.createGain(); src.connect(g); g.connect(ctx.destination);
       const vol = volOf(c); const t0 = p.start; const t1 = p.end;

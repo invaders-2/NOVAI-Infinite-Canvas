@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { colorFilter, OVERLAP_TRANS, speedOf, TRANS_LABEL, type Clip, type TransKind } from "../timelineModel";
+import { colorFilter, OVERLAP_TRANS, rateOf, TRANS_LABEL, type Clip, type TransKind } from "../timelineModel";
 import { composeFrame } from "../timelinePlayer";
 import { Icon } from "./Icon";
 import { useAssetUrl } from "./useAsset";
@@ -24,7 +24,7 @@ function useSource(clip: Clip | null, index: number, active: boolean) {
   const image = !!source && clip?.mediaKind === "image";
   const start = source && clip ? clip.inPoint : 0;
   const end = source && clip ? clip.outPoint : 3;
-  const speed = source && clip ? speedOf(clip) : 1;
+  const speed = source && clip ? rateOf(clip) : 1;
   const [frame, setFrame] = useState<HTMLVideoElement | HTMLImageElement | null>(null);
   useEffect(() => {
     if (!active) return;

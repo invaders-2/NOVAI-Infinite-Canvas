@@ -6,7 +6,7 @@
  *   · 声音走 WebAudio：每段一个增益（音量 0–2 + 转场淡入淡出），预览接扬声器，导出接录制流
  *   · 时间以墙上时钟为准；元素落后/超前超过 0.25s 就校正
  */
-import { activeAt, colorFilter, duckGain, duckOf, fadeOf, frameSec, lenOf, OVERLAP_TRANS, place, speedOf, srcTime, tfAt, totalOf, transOf, voiceSpans, volOf, type Clip, type MediaSize, type Placed, type Track, type TransKind } from "./timelineModel";
+import { activeAt, colorFilter, duckGain, duckOf, fadeOf, frameSec, lenOf, OVERLAP_TRANS, place, rateOf, srcTime, tfAt, totalOf, transOf, voiceSpans, volOf, type Clip, type MediaSize, type Placed, type Track, type TransKind } from "./timelineModel";
 
 /** 图片片段用 <img>，其余用 <video>/<audio>；isMedia 区分两类 */
 type Slot = { clip: Clip; url: string; el: HTMLMediaElement; img: HTMLImageElement | null; gain: GainNode | null; ready: Promise<boolean> };
@@ -199,7 +199,7 @@ export class TimelinePlayer {
           if (p.start > t && p.start - t < 1.2 && Math.abs(s.el.currentTime - p.clip.inPoint) > 0.05) s.el.currentTime = p.clip.inPoint;
           return;
         }
-        const want = srcTime(p, t); const rate = speedOf(p.clip);
+        const want = srcTime(p, t); const rate = rateOf(p.clip);
         if (Math.abs(s.el.playbackRate - rate) > 1e-3) s.el.playbackRate = rate;
         if (hard || Math.abs(s.el.currentTime - want) > 0.25 * rate) s.el.currentTime = want;
         if (s.el.paused) void s.el.play().catch(() => undefined);
