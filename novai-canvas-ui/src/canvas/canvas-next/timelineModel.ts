@@ -66,14 +66,16 @@ export type Clip = Omit<TimelineClip, "mediaKind" | "type"> & {
   color?: { b?: number; c?: number; s?: number };
   /** 背景音乐自动压低：画面里有声音的片段播放时，这段音量降到 duck 倍（0–1），前后 0.3 秒渐变 */
   duck?: number;
+  /** 明确标记为独立素材（例如贯穿全片的背景音乐）：主轨联动不移动 / 不删除它 */
+  independent?: boolean;
 };
 export type Tf = { x: number; y: number; s: number; o: number; r: number };
 export type Key = { t: number } & Partial<Tf>;
 export type Track = "video" | "overlay" | "audio" | "text" | "subtitle";
 /** 所有轨道（排版 / 归一化 / 统计用的顺序） */
 export const ALL_TRACKS: Track[] = ["video", "overlay", "audio", "text", "subtitle"];
-/** 自由摆放的轨道（每段有自己的 start）；其余是首尾相接的吸附轨 */
-export const isFree = (t: Track) => t === "subtitle" || t === "text" || t === "overlay";
+/** 自由摆放的轨道（每段有自己的 start）；只有画面主轨是主轨磁吸的首尾相接吸附轨 */
+export const isFree = (t: Track) => t === "subtitle" || t === "text" || t === "overlay" || t === "audio";
 export type Placed = { clip: Clip; start: number; end: number; index: number };
 
 export const MIN_LEN = 0.1;
@@ -109,6 +111,17 @@ export function place(clips: Clip[], t: Track): Placed[] {
   const list = trackClips(clips, t);
   if (t === "subtitle" || t === "text") return list.map((clip, index) => ({ clip, index, start: Math.max(0, Number(clip.start) || 0), end: Math.max((Number(clip.start) || 0) + MIN_LEN, Number(clip.end) || 0) }));
   if (t === "overlay") return list.map((clip, index) => { const start = r3(Math.max(0, Number(clip.start) || 0)); return { clip, index, start, end: r3(start + Math.max(MIN_LEN, lenOf(clip))) }; });
+  if (t === "audio") {
+    // 音频轨独立定位：带 start 按 start 排，可留空隙；旧数据没有 start 时按顺序接在上一个之后
+    let cursor = 0; const out: Placed[] = [];
+    list.forEach((clip, index) => {
+      const pinned = Number.isFinite(Number(clip.start)) ? r3(Math.max(0, Number(clip.start))) : null;
+      const start = pinned != null ? pinned : cursor;
+      const end = r3(start + lenOf(clip));
+      out.push({ clip, index, start, end }); cursor = Math.max(cursor, end);
+    });
+    return out;
+  }
   let cursor = 0; const out: Placed[] = [];
   list.forEach((clip, index) => {
     const tr = transOf(clip, list[index - 1]);
@@ -263,9 +276,61 @@ export function snapTo(v: number, pts: number[], tol: number): { v: number; hit:
 /** 平移字幕 / 画中画（自由轨） */
 export function shiftSub(c: Clip, dt: number): Clip {
   const s = Number(c.start) || 0; const d = Math.max(-s, dt);
-  if (trackOf(c) === "overlay") return { ...c, start: r3(s + d) };
+  if (trackOf(c) === "overlay" || trackOf(c) === "audio") return { ...c, start: r3(s + d) };
   const e = Number(c.end) || s + 1;
   return { ...c, start: r3(s + d), end: r3(e + d) };
+}
+
+/* ---------------- 主轨联动（P0 返工：按每个主轨片段的前后位置差映射，锁定轨永远不动） ---------------- */
+export type LinkOpts = Partial<Record<"overlay" | "audio" | "text" | "subtitle", boolean>>;
+type RelinkOpts = { linkOn: boolean; linkOpts: LinkOpts; locked?: Partial<Record<Track, boolean>> };
+/** 附属片段在时间线上的区间（start 是它保存的绝对时间） */
+export function freeInterval(c: Clip): { start: number; end: number } {
+  const tr = trackOf(c); const s = Math.max(0, Number(c.start) || 0);
+  if (tr === "subtitle" || tr === "text") return { start: s, end: Math.max(s + MIN_LEN, Number(c.end) || 0) };
+  return { start: s, end: r3(s + Math.max(MIN_LEN, lenOf(c))) };
+}
+/**
+ * 附属片段的归属：完整落在某一个主轨片段内 → 属于它；跨多个主轨片段、超出边界或标记了 independent → 独立素材（不跟随 / 不随主轨删除）。
+ * 同一时间命中多个主轨（重叠画面）不做猜测，按独立处理。
+ */
+export function linkOwner(iv: { start: number; end: number }, mains: Placed[]): Placed | null {
+  const hits = mains.filter((m) => iv.start >= m.start - 0.05 && iv.end <= m.end + 0.05);
+  return hits.length === 1 ? hits[0] : null;
+}
+/** 主轨移动 / 重排后：每个附属片段按它所属主轨片段的实际位移平移；不累加、不影响未移动主轨的附属片段 */
+export function relinkAfterMove(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
+  if (!opts.linkOn) return nextClips;
+  const oldMains = place(oldClips, "video"); const newMains = place(nextClips, "video");
+  const newById = new Map(newMains.map((p) => [p.clip.id, p]));
+  return nextClips.map((c) => {
+    const tr = trackOf(c);
+    if (tr === "video" || c.independent) return c;
+    if (opts.locked?.[tr] || !opts.linkOpts[tr as keyof LinkOpts]) return c;
+    const iv = freeInterval(c); const owner = linkOwner(iv, oldMains); if (!owner) return c;
+    const no = newById.get(owner.clip.id); if (!no) return c;
+    const d = no.start - owner.start; if (Math.abs(d) < 1e-4) return c;
+    const start = r3(Math.max(0, iv.start + d));
+    if (tr === "subtitle" || tr === "text") return { ...c, start, end: r3(Math.max(start + MIN_LEN, iv.end + d)) };
+    return { ...c, start };
+  });
+}
+/** 主轨删除后：属于被删主轨的附属片段随删除；属于幸存主轨的按幸存主轨的实际位移跟随；跨段 / 独立 / 锁定轨不动 */
+export function relinkAfterDelete(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
+  if (!opts.linkOn) return nextClips;
+  const oldMains = place(oldClips, "video"); const newMains = place(nextClips, "video");
+  const newIds = new Set(newMains.map((p) => p.clip.id)); const newById = new Map(newMains.map((p) => [p.clip.id, p]));
+  const out: Clip[] = [];
+  for (const c of nextClips) {
+    const tr = trackOf(c);
+    if (tr === "video" || c.independent || opts.locked?.[tr] || !opts.linkOpts[tr as keyof LinkOpts]) { out.push(c); continue; }
+    const iv = freeInterval(c); const owner = linkOwner(iv, oldMains); if (!owner) { out.push(c); continue; }
+    if (!newIds.has(owner.clip.id)) continue; // 所属主轨片段被删：只删除归属于它的附属片段
+    const no = newById.get(owner.clip.id)!; const d = no.start - owner.start; if (Math.abs(d) < 1e-4) { out.push(c); continue; }
+    const start = r3(Math.max(0, iv.start + d));
+    out.push(tr === "subtitle" || tr === "text" ? { ...c, start, end: r3(Math.max(start + MIN_LEN, iv.end + d)) } : { ...c, start });
+  }
+  return out;
 }
 
 /* ---------------- 画面变换 / 关键帧 ---------------- */

@@ -59,7 +59,7 @@ export const NODE_SIZE: Record<NodeKind, { w: number; h: number }> = {
   table: { w: 650, h: 360 },
   "smart-batch": { w: 320, h: 160 },
   "smart-loop": { w: 320, h: 160 },
-  timeline: { w: 560, h: 280 },
+  timeline: { w: 760, h: 428 },
   scene3d: { w: 640, h: 400 },
   text: { w: 320, h: 320 },
   note: { w: 220, h: 168 },
@@ -187,6 +187,7 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
     if (typeof row.title === "string" && row.title) extra.title = row.title.slice(0, 120);
     if (typeof row.thumb === "string" && row.thumb && row.thumb.length < 300000) extra.thumb = row.thumb;
     if (row.pad === true) extra.pad = true;
+    if (row.independent === true) extra.independent = true;
     const media = row.mediaKind === "audio" ? "audio" as const : row.mediaKind === "image" ? "image" as const : "video" as const;
     const order = Number.isFinite(Number(row.order)) ? Number(row.order) : index;
     return { id: String(row.id || "clip_" + index).slice(0, 80), sourceNodeId: String(row.sourceNodeId || "").slice(0, 80), url: String(row.url || "").slice(0, 2000), mediaKind: media, inPoint, outPoint, order, ...(subtitle ? { type: (isText ? "text" : "subtitle") as "subtitle" | "text", text: String(row.text || (isText ? "双击编辑文字" : "字幕")).slice(0, 500), start, end } : {}), fadeIn: Math.max(0, Math.min(5000, Number(row.fadeIn) || 0)), fadeOut: Math.max(0, Math.min(5000, Number(row.fadeOut) || 0)), ...extra };

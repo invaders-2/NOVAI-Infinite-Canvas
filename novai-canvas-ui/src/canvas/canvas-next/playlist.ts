@@ -87,7 +87,7 @@ export function createTimelineFrom(store: CanvasStore, nodes: CanvasNode[]): Can
 export function timelineFromOrdered(store: CanvasStore, nodes: CanvasNode[], name = "剪辑时间线"): CanvasNode | null {
   const src = nodes.filter(clipable); if (!src.length) return null;
   const right = Math.max(...nodes.map((n) => n.x + n.w)); const top = Math.min(...nodes.map((n) => n.y));
-  const w = 760, h = 540; let x = right + 120, y = top;
+  const w = 760, h = 428; let x = right + 120, y = top;
   const hit = () => store.state.doc.nodes.some((o) => o.kind !== "group" && x < o.x + o.w + 20 && x + w + 20 > o.x && y < o.y + o.h + 44 && y + h + 44 > o.y);
   for (let i = 0; i < 40 && hit(); i++) y += 60;
   const tl = { id: uid("n"), kind: "timeline", x, y, w, h, text: name, clips: normalize(src.map(clipFromNode)) } as unknown as CanvasNode;

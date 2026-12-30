@@ -416,5 +416,5 @@ export function Scene3DBody({ node }: { node: CanvasNode }) {
 }
 
 export const LEGACY_DEFAULT: Record<string, { w: number; h: number; text: string }> = {
-  timeline: { w: 760, h: 540, text: "剪辑时间线" }, model3d: { w: 420, h: 400, text: "" }, scene3d: { w: 640, h: 520, text: "3D 片场" }, note: { w: 240, h: 180, text: "" },
+  timeline: { w: 760, h: 428, text: "剪辑时间线" }, model3d: { w: 420, h: 400, text: "" }, scene3d: { w: 640, h: 520, text: "3D 片场" }, note: { w: 240, h: 180, text: "" },
 };

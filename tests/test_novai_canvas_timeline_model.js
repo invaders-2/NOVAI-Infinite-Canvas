@@ -198,3 +198,46 @@ assert.strictEqual(gTrim.start + M.lenOf(gTrim), 2);
 const noStart = [g1, g2, g3].map((c) => { const { start, ...rest } = c; return rest; });
 assert.deepStrictEqual(M.place(noStart, 'video').map((p) => [p.start, p.end]), [[0, 2], [2, 4], [4, 5]]);
 console.log('PASS  文字轨 / 主轨空隙 / 带位置切分复制与左修剪');
+
+// P0 返工：主轨联动按所属镜头映射 / 删除补位 / 跨镜头保护 / 锁定轨保护 / 音频独立
+const mkClip = (id, extra = {}) => ({ id, sourceNodeId: '', url: '/v/' + id + '.mp4', mediaKind: 'video', inPoint: 0, outPoint: 4, order: 0, ...extra });
+const A = mkClip('A', { outPoint: 4 });
+const B = mkClip('B', { outPoint: 4, order: 1 });
+const C0 = mkClip('C', { outPoint: 2, order: 2 });
+const S1 = { id: 'S1', sourceNodeId: '', url: '', mediaKind: 'video', inPoint: 0, outPoint: 2, order: 0, type: 'subtitle', text: 'S1', start: 0.5, end: 3.4 };
+const S2 = { id: 'S2', sourceNodeId: '', url: '', mediaKind: 'video', inPoint: 0, outPoint: 2, order: 1, type: 'subtitle', text: 'S2', start: 4, end: 7.2 };
+const bgm = { id: 'bgm', sourceNodeId: '', url: '/a.mp3', mediaKind: 'audio', inPoint: 0, outPoint: 9, order: 0, start: 0.2, independent: true };
+const longPip = { id: 'pip', sourceNodeId: '', url: '/p.png', mediaKind: 'image', inPoint: 0, outPoint: 7, order: 0, layer: 'overlay', start: 0.5 };
+const oldList = [A, B, C0, S1, S2, bgm, longPip];
+// 拖动 A 到 B、C 后面：B→0, C→4, A→6
+const reordered = [ { ...B, order: 0 }, { ...C0, order: 1 }, { ...A, order: 2 }, S1, S2, bgm, longPip ];
+const movedRework = M.relinkAfterMove(oldList, reordered, { linkOn: true, linkOpts: { subtitle: true, audio: true, overlay: true } });
+const pickClip = (list, id) => list.find((c) => c.id === id);
+assert.deepStrictEqual([pickClip(movedRework, 'S1').start, pickClip(movedRework, 'S1').end], [6.5, 9.4], 'A 的字幕跟随 A 到 6–10');
+assert.deepStrictEqual([pickClip(movedRework, 'S2').start, pickClip(movedRework, 'S2').end], [0, 3.2], 'B 的字幕跟随 B 到 0–4');
+assert.strictEqual(pickClip(movedRework, 'bgm').start, 0.2, '独立背景音乐不跟随');
+assert.strictEqual(pickClip(movedRework, 'pip').start, 0.5, '跨镜头画中画不跟随');
+// 关闭字幕联动、锁定字幕轨：字幕都不动
+assert.deepStrictEqual(M.relinkAfterMove(oldList, reordered, { linkOn: true, linkOpts: { subtitle: false } }).filter((c) => c.type === 'subtitle').map((c) => [c.id, c.start]), [['S1', 0.5], ['S2', 4]]);
+assert.deepStrictEqual(M.relinkAfterMove(oldList, reordered, { linkOn: true, linkOpts: { subtitle: true }, locked: { subtitle: true } }).filter((c) => c.type === 'subtitle').map((c) => [c.id, c.start]), [['S1', 0.5], ['S2', 4]]);
+// 删除 A：B 前移到 0，C 前移到 4；S1 随 A 删除，S2 跟随 B 前移到 0–3.2；bgm/长画中画保留
+const afterDel = [ { ...B, order: 0 }, { ...C0, order: 1 }, S1, S2, bgm, longPip ];
+const delLinked = M.relinkAfterDelete(oldList, afterDel, { linkOn: true, linkOpts: { subtitle: true, audio: true, overlay: true } });
+assert.strictEqual(pickClip(delLinked, 'S1'), undefined, '属于被删 A 的字幕随 A 删除');
+assert.deepStrictEqual([pickClip(delLinked, 'S2').start, pickClip(delLinked, 'S2').end], [0, 3.2], 'B 的字幕随主轨补位前移');
+assert.ok(pickClip(delLinked, 'bgm') && pickClip(delLinked, 'bgm').start === 0.2, '跨镜头独立背景音乐保留原位');
+assert.ok(pickClip(delLinked, 'pip') && pickClip(delLinked, 'pip').start === 0.5, '跨镜头画中画保留原位');
+// 锁定字幕轨：删除 A 时不删 S1、不动 S2
+const delLocked = M.relinkAfterDelete(oldList, afterDel, { linkOn: true, linkOpts: { subtitle: true }, locked: { subtitle: true } });
+assert.ok(pickClip(delLocked, 'S1') && pickClip(delLocked, 'S1').start === 0.5 && pickClip(delLocked, 'S2').start === 4, '锁定字幕轨优先于联动');
+// 关闭主轨联动：删除 A 不动任何字幕
+const delUnlinked = M.relinkAfterDelete(oldList, afterDel, { linkOn: false, linkOpts: { subtitle: true } });
+assert.ok(pickClip(delUnlinked, 'S1') && pickClip(delUnlinked, 'S1').start === 0.5 && pickClip(delUnlinked, 'S2').start === 4);
+// 音频轨独立定位：带 start 可按任意位置留空隙；切换主轨磁吸只改画面轨不动音频
+const aud1 = { id: 'aud1', sourceNodeId: '', url: '/a.wav', mediaKind: 'audio', inPoint: 0, outPoint: 2, order: 0, start: 1 };
+const aud2 = { id: 'aud2', sourceNodeId: '', url: '/b.wav', mediaKind: 'audio', inPoint: 0, outPoint: 2, order: 1, start: 5 };
+assert.deepStrictEqual(M.place([aud1, aud2], 'audio').map((p) => [p.start, p.end]), [[1, 3], [5, 7]]);
+assert.ok(M.isFree('audio'));
+const g1a = mkClip('ga', { start: 0, outPoint: 2 }); const g2a = mkClip('gb', { start: 3, outPoint: 2, order: 1 });
+assert.deepStrictEqual(M.place([g1a, g2a, aud1, aud2], 'audio').map((p) => [p.start, p.end]), [[1, 3], [5, 7]], '音频独立位置不受主轨影响');
+console.log('PASS  主轨联动归属映射 / 删除补位 / 跨镜头与锁定保护 / 音频独立定位');

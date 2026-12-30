@@ -61,8 +61,15 @@ export class Ctl {
         pad = Math.min(pad, height * 0.16);
       }
     }
-    const k = clamp(Math.min((width - pad * 2) / bb.w, (height - pad * 2) / bb.h), .15, maxK);
-    const target = { k, x: width / 2 - (bb.x + bb.w / 2) * k, y: height / 2 - (bb.y + bb.h / 2) * k };
+    // 轻剪浮窗时还要避开左侧浮动工具栏：可用区域从工具栏右缘开始，避免节点被工具栏压住
+    let leftInset = 0;
+    if (this.store.state.ui.timelinePanel?.mode === "quick") {
+      const lb = document.getElementById("lb")?.getBoundingClientRect();
+      if (lb && lb.width > 0 && lb.right < r.left + width * 0.35) leftInset = Math.max(0, lb.right - r.left + 12);
+    }
+    const availW = Math.max(1, width - leftInset);
+    const k = clamp(Math.min((availW - pad * 2) / bb.w, (height - pad * 2) / bb.h), .15, maxK);
+    const target = { k, x: leftInset + availW / 2 - (bb.x + bb.w / 2) * k, y: height / 2 - (bb.y + bb.h / 2) * k };
     if (!anim || matchMedia("(prefers-reduced-motion: reduce)").matches) { this.store.setView(target); return; }
     const from = { ...this.store.state.view }; const t0 = performance.now();
     const step = (t: number) => { const p = Math.min(1, (t - t0) / 300); const e = 1 - Math.pow(1 - p, 3); this.store.setView({ k: from.k + (target.k - from.k) * e, x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e }); if (p < 1) requestAnimationFrame(step); };

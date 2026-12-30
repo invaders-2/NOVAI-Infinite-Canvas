@@ -4935,3 +4935,173 @@ body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 .cn-root .tle-annot-list{display:flex;flex-direction:column;gap:4px}
 .cn-root .tle-annot-row{display:flex;align-items:center;gap:4px}
 .cn-root .tle-annot-row .tle-sub-row{flex:1;min-width:0}
+
+/* ===== P0 返工：预览完整适应（不再只按宽度撑开被裁切）+ 旋转/缩放手柄完整可点 ===== */
+.cn-root .tle-studio .tle-mon{padding:44px 20px 20px;box-sizing:border-box}
+.cn-root .tle-dock .tle-mon{padding:16px;box-sizing:border-box}
+.cn-root .tle-inline-node .tle-mon,.cn-root .tle-canvas-preview .tle-mon{padding:0!important}
+.cn-root .tle .tle-frame{flex:none;max-width:none;max-height:none;overflow:visible}
+.cn-root .tle .tle-frame>.tle-screen{display:block;max-width:none;max-height:none;min-width:0;min-height:0}
+.cn-root .tle .tle-handles{z-index:8}
+.cn-root .tle .tle-hd{width:12px;height:12px;border:0;background:#fff;box-shadow:0 1px 5px rgba(0,0,0,.55);pointer-events:auto}
+.cn-root .tle .tle-hd.nw{left:-6px;top:-6px}.cn-root .tle .tle-hd.ne{right:-6px;top:-6px}
+.cn-root .tle .tle-hd.sw{left:-6px;bottom:-6px}.cn-root .tle .tle-hd.se{right:-6px;bottom:-6px}
+.cn-root .tle .tle-hd.rot{left:50%;top:-34px;width:24px;height:24px;transform:translateX(-50%);display:grid;place-items:center;color:#111;cursor:grab;touch-action:none}
+.cn-root .tle .tle-hd.rot:before{content:"";position:absolute;top:100%;left:50%;width:1.5px;height:12px;margin-left:-.75px;background:rgba(255,255,255,.8);pointer-events:none}
+.cn-root .tle .tle-hd.rot svg{pointer-events:none}
+
+
+/* ===== P0 第二轮返工：按真实 LibTV 连续工作区重排（顶栏 48 / 左栏 64 / 连续舞台 / 底部三段工具栏 / 轻量浮窗避让） ===== */
+.cn-root .tle-full:not(.tle-dock){background:var(--bg)}
+.cn-root .tle-full .tle.tle-studio{padding:0;gap:0;--tle-surface:var(--bg);background:var(--bg);height:100%;min-height:0}
+.cn-root .tle-studio .tle-top{height:48px;padding:0 14px 0 12px;gap:8px;flex:none;background:var(--bg);overflow:visible}
+.cn-root .tle-brand{width:28px;height:28px;flex:none;display:grid;place-items:center;border-radius:8px;background:rgba(var(--ink),.07);color:var(--fg)}
+.cn-root .tle-studio .tle-project-name{height:30px;padding:0 8px;background:transparent;border:none;border-radius:8px;font-size:13px;font-weight:600;width:clamp(100px,13vw,220px)}
+.cn-root .tle-studio .tle-project-name:hover,.cn-root .tle-studio .tle-project-name:focus{background:rgba(var(--ink),.06);box-shadow:none}
+.cn-root .tle-top .pill.strong.tle-export-btn{height:30px;padding:0 12px;gap:5px;border-radius:9px;background:var(--fg);color:var(--bg);font-weight:600;font-size:12px}
+.cn-root .tle-top .pill.strong.tle-export-btn:hover:not(:disabled){background:var(--fg);opacity:.88}
+.cn-root .tle-top .pill.strong.tle-export-btn:disabled{opacity:.4}
+.cn-root .tle-top .ib{width:30px;height:30px;border-radius:8px;color:var(--fg2)}
+.cn-root .tle-top .ib:hover:not(:disabled){background:var(--hover);color:var(--fg)}
+.cn-root .tle-top .tle-ai-badge-btn{height:28px;padding:0 10px;border-radius:8px;background:rgba(var(--ink),.06);font-size:12px;color:var(--fg)}
+.cn-root .tle-studio .tle-main{gap:0;background:transparent;border-radius:0;overflow:hidden;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;flex:1;min-height:0}
+.cn-root .tle-studio .tle-nav{width:64px;flex:none;display:flex;flex-direction:column;gap:2px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(var(--ink),.22) transparent;padding:8px 4px 6px;background:var(--bg)}
+.cn-root .tle-studio .tle-nav::-webkit-scrollbar{width:4px}
+.cn-root .tle-studio .tle-nav::-webkit-scrollbar-thumb{background:rgba(var(--ink),.22);border-radius:4px}
+.cn-root .tle-studio .tle-nav button{flex:0 0 50px;height:50px;min-height:50px;max-height:50px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;border-radius:10px;color:var(--fg2);font-size:10.5px;line-height:1.2;transition:background var(--d-quick),color var(--d-quick)}
+.cn-root .tle-studio .tle-nav button svg.i{width:18px;height:18px;flex:none}
+.cn-root .tle-studio .tle-nav button:hover{background:rgba(var(--ink),.06);color:var(--fg)}
+.cn-root .tle-studio .tle-nav button[aria-pressed=true]{background:rgba(var(--ink),.1);color:var(--hi);font-weight:600;backdrop-filter:none;box-shadow:none}
+.cn-root .tle-studio .tle-nav button:focus-visible{outline:2px solid rgba(var(--ink),.25);outline-offset:-2px}
+.cn-root .tle-nav-sp{flex:1 1 auto;min-height:6px}
+.cn-root .tle.full.tle-studio .tle-side{display:flex;flex:none;width:var(--tle-side-w,clamp(300px,25vw,360px));height:auto;background:rgba(var(--ink),.022);backdrop-filter:none;-webkit-backdrop-filter:none;border-radius:0;padding:16px 14px;gap:12px;box-shadow:none;overflow-y:auto;scrollbar-width:thin}
+.cn-root .tle-studio .tle-side-resizer{width:4px;background:transparent}
+.cn-root .tle-studio .tle-side-resizer i{width:2px;height:28px;background:rgba(var(--ink),.1)}
+.cn-root .tle-studio .tle-stage{padding:10px 16px 6px;gap:8px;min-height:0;min-width:0;background:var(--bg)}
+.cn-root .tle-studio .tle-mon,.cn-root .tle-studio.tle-blank .tle-stage .tle-mon{background:color-mix(in srgb,var(--bg) 94%,var(--ink));border-radius:0;min-height:100px;padding:30px 22px 16px;box-sizing:border-box}
+.cn-root .tle-dock .tle-mon{padding:14px;box-sizing:border-box}
+.cn-root .tle-studio .tle-mon.editable{cursor:default}
+.cn-root .tle-studio .tle-screen{box-shadow:0 6px 30px rgba(0,0,0,.22);border-radius:2px}
+.cn-root .tle-blank .tle-screen{visibility:hidden}
+.cn-root .tle-studio.tle-blank .tle-hint{display:flex;color:var(--fg2);gap:12px;font-size:13px;max-width:calc(100% - 32px)}
+.cn-root .tle-blank .tle-hint>svg{opacity:.55}
+.cn-root .tle-blank .tle-hint .pill{pointer-events:auto;height:32px;padding:0 14px;border-radius:10px;background:var(--solid);color:var(--on-solid);font-size:12px;display:inline-flex;align-items:center;gap:6px}
+.cn-root .tle-blank .tle-hint .pill:hover{background:var(--solid);opacity:.88}
+.cn-root .tle-studio .tle-ctl{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:38px;padding:0 2px;flex:none}
+.cn-root .tle-studio .tle-ctl-group{gap:4px}
+.cn-root .tle-studio .tle-cbtn{height:28px;padding:0 8px;border-radius:8px;display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--fg2);background:transparent;transition:background .15s,color .15s}
+.cn-root .tle-studio .tle-cbtn:hover{background:var(--hover);color:var(--fg)}
+.cn-root .tle-studio .tle-cbtn.on{background:rgba(var(--ink),.12);color:var(--hi);font-weight:600}
+.cn-root .tle-studio .tle-pzoom,.cn-root .tle-studio .tle-pvol{background:transparent;border-radius:8px}
+.cn-root .tle-studio .tle-pzoom:hover,.cn-root .tle-studio .tle-pvol:hover{background:rgba(var(--ink),.05)}
+.cn-root .tle-studio .tle-pzoom .tnum{min-width:38px;font-size:11px}
+.cn-root .tle-studio .tle-vol{width:64px}
+
+/* 底部时间线：默认约 32vh，连续背景；工具栏三列 grid，中段以整个编辑器为基准居中 */
+.cn-root .tle-studio .tle-bottom{flex:none;display:flex;flex-direction:column;gap:0;min-height:0;height:clamp(252px,32vh,360px);position:relative;background:var(--bg)}
+.cn-root .tle-studio .tle-tl-resizer{height:8px;flex:none;background:transparent}
+.cn-root .tle-studio .tle-tl-resizer i{width:40px;height:3px;background:rgba(var(--ink),.14)}
+.cn-root .tle-studio .tle-tbar,.cn-root .tle-dock .tle-tbar{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px;flex:none;background:var(--bg);border-radius:0;padding:4px 14px 4px;box-shadow:none;min-height:44px;overflow:visible;backdrop-filter:none;border:0}
+.cn-root .tle-studio .tle-tb-left{display:flex;align-items:center;gap:3px;min-width:0;justify-self:start;flex:none}
+.cn-root .tle-studio .tle-tb-center{grid-column:2;display:flex;align-items:center;gap:3px;justify-self:center;flex:none}
+.cn-root .tle-studio .tle-tb-right{display:flex;align-items:center;gap:3px;min-width:0;justify-self:end;flex:none}
+.cn-root .tle-studio .tle-tb-left .ib,.cn-root .tle-studio .tle-tb-right .ib{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--fg2);flex:none}
+.cn-root .tle-studio .tle-tb-left .ib:hover:not(:disabled),.cn-root .tle-studio .tle-tb-right .ib:hover:not(:disabled){background:var(--hover);color:var(--fg)}
+.cn-root .tle-studio .tle-tbar .ib:disabled{opacity:.32}
+.cn-root .tle-studio .tle-tbar .ib.on{background:rgba(var(--ink),.11);color:var(--fg)}
+.cn-root .tle-tbtn{height:28px;padding:0 8px;border-radius:8px;display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--fg2);flex:none;white-space:nowrap;transition:background .15s,color .15s}
+.cn-root .tle-tbtn:hover:not(:disabled){background:var(--hover);color:var(--fg)}
+.cn-root .tle-tbtn:disabled{opacity:.36}
+.cn-root .tle-tbtn svg.i{flex:none}
+.cn-root .tle-studio .tle-sep{width:1px;height:18px;flex:none;background:rgba(var(--ink),.12);margin:0 4px}
+.cn-root .tle-sw-ic{width:30px;height:30px;flex:none;display:inline-grid;place-items:center;border-radius:8px;color:var(--fg2);background:transparent;transition:background .15s,color .15s}
+.cn-root .tle-sw-ic:hover{background:var(--hover);color:var(--fg)}
+.cn-root .tle-sw-ic[aria-pressed=true]{background:rgba(var(--ink),.12);color:var(--hi)}
+.cn-root .tle-sw-ic:disabled{opacity:.4}
+.cn-root .tle-studio .tle-tb-center .tle-time{display:inline-flex;align-items:center;gap:3px;margin:0 4px;font-size:12px}
+.cn-root .tle-studio .tle-tb-center .tle-tc{height:26px;padding:0 6px;border-radius:7px;background:transparent;color:var(--fg);font-variant-numeric:tabular-nums;font-size:12.5px}
+.cn-root .tle-studio .tle-tb-center .tle-tc:hover:not(:disabled){background:var(--hover)}
+.cn-root .tle-studio .tle-tb-center .tle-total{font-size:12px;color:var(--fg3);font-variant-numeric:tabular-nums;padding:0 2px}
+.cn-root .tle-studio .tle-tb-center .tle-play{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--solid);color:var(--on-solid);box-shadow:none;flex:none}
+.cn-root .tle-studio .tle-tb-center .tle-play:hover:not(:disabled){background:var(--solid);opacity:.86}
+.cn-root .tle-studio .tle-tb-center .tle-play:disabled{opacity:.35}
+.cn-root .tle-studio .tle-tb-right .tle-zoom-slider{appearance:none;-webkit-appearance:none;width:clamp(74px,7.5vw,120px);height:4px;border-radius:4px;background:rgba(var(--ink),.2);accent-color:var(--fg);cursor:pointer;flex:none}
+.cn-root .tle-studio .tle-bottom .tle-lanes{flex:1;min-height:0;max-height:none;overflow:auto;background:var(--bg);border-radius:0;padding:0 10px 8px;scrollbar-width:thin;scrollbar-color:rgba(var(--ink),.2) transparent}
+.cn-root .tle-studio .tle-lab,.cn-root .tle-studio .tle-ruler-lab,.cn-root .tle-studio .tle-ruler{background:var(--bg)}
+.cn-root .tle-studio .tle-lab,.cn-root .tle-float .tle-lab,.cn-root .tle-studio .tle-ruler-lab,.cn-root .tle-float .tle-ruler-lab{width:96px}
+.cn-root .tle-studio .tle-lab,.cn-root .tle-float .tle-lab{padding-left:4px;gap:2px}
+.cn-root .tle-studio .tle-lab-n,.cn-root .tle-float .tle-lab-n{overflow:hidden;text-overflow:ellipsis;font-size:10.5px}
+.cn-root .tle-studio .tle-tick.sub{opacity:.62;font-size:10px}
+.cn-root .tle-lanes-empty{left:96px}
+.cn-root .tle-studio .tle-assistant-fab{position:absolute;right:18px;bottom:12px;z-index:12;height:32px;padding:0 11px 0 9px;gap:6px;border-radius:16px;display:inline-flex;align-items:center;font-size:12px;color:var(--fg);background:color-mix(in srgb,var(--panel) 90%,transparent);backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);box-shadow:0 6px 22px rgba(0,0,0,.16);transition:background .15s,transform .1s}
+.cn-root .tle-studio .tle-assistant-fab:hover{background:color-mix(in srgb,var(--panel) 100%,transparent)}
+.cn-root .tle-studio .tle-assistant-fab:active{transform:scale(.97)}
+.cn-root .tle-assistant-menu{width:308px}
+.cn-root .tle-assistant-note{margin:2px 0 4px;font-size:11.5px;line-height:1.6;color:var(--fg2);white-space:normal}
+.cn-root .tle-panel-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px}
+
+/* 常见分辨率不隐藏重要功能（覆盖旧容器查询） */
+.cn-root .tle-studio .tle-tbar .tle-tools{display:flex}
+.cn-root .tle-studio .tle-quickcut{display:inline-flex}
+.cn-root .tle-studio .tle-zoom-slider{display:inline-block}
+.cn-root .tle-studio .tle-zoom{display:inline-block}
+.cn-root .tle-studio .tle-sw span{display:inline}
+.cn-root .tle-studio .tle-tools .tle-tool-t{display:inline}
+@container (max-width:1180px){
+  .cn-root .tle-studio .tle-tbar{gap:5px;padding-left:10px;padding-right:10px}
+  .cn-root .tle-studio .tle-tbtn{padding:0 6px;gap:4px}
+  .cn-root .tle-studio .tle-tb-left .ib,.cn-root .tle-studio .tle-tb-right .ib{width:28px}
+  .cn-root .tle-studio .tle-sw-ic{width:28px}
+  .cn-root .tle-studio .tle-tb-right .tle-zoom-slider{width:60px}
+}
+@container (max-width:1024px){
+  .cn-root .tle-studio .tle-tbtn span{display:none}
+  .cn-root .tle-studio .tle-tb-right .tle-zoom-slider{display:none}
+}
+
+/* 轻量时间线：约 20–24% 视口高，可手动调高；位置由 JS 按左工具栏 / 右侧 Agent 动态计算 */
+.cn-root .tle.tle-float{position:fixed;inset:auto 16px 12px 76px;height:clamp(150px,21vh,220px);max-height:40vh;z-index:50;padding:0 10px 8px;gap:4px;border-radius:16px;border:0;background:color-mix(in srgb,var(--panel) 90%,transparent);backdrop-filter:blur(40px) saturate(170%);-webkit-backdrop-filter:blur(40px) saturate(170%);box-shadow:0 16px 50px rgba(0,0,0,.24),0 2px 10px rgba(0,0,0,.1);container-type:inline-size;display:flex;flex-direction:column;overflow:hidden}
+.cn-root .tle-float .tle-float-resize{height:10px}
+.cn-root .tle-float .tle-float-controls{min-height:32px;gap:6px}
+.cn-root .tle-float .tle-float-controls button{height:28px;padding:0 6px}
+.cn-root .tle-float .tle-float-left{gap:2px}
+.cn-root .tle-float .tle-float-right{gap:2px}
+.cn-root .tle-float .tle-float-controls .tle-float-title{max-width:14vw;font-size:11.5px}
+.cn-root .tle-float .tle-lanes{flex:1;min-height:0;overflow:auto;background:transparent;border-radius:0;padding:0 4px 2px}
+.cn-root .tle-float .tle-ruler,.cn-root .tle-float .tle-ruler-lab,.cn-root .tle-float .tle-lab{background:transparent}
+.cn-root .tle-float .tle-lanes-empty{left:96px;top:28px}
+.cn-root .tle-float .tle-inner{min-height:100%}
+.cn-root .tle-float .tle-lanes> .tle-inner{padding-top:0}
+
+/* 内联节点空态：只留中央图标+提示+添加素材，不重复按钮 */
+.cn-root .tle.tle-inline-node.tle-blank .tle-mon{background:var(--sunken);border-radius:inherit}
+.cn-root .tle-inline-node .tle-hint{color:var(--fg2);font-size:12px;gap:8px;max-width:86%}
+.cn-root .tle-inline-node .tle-hint .pill{background:rgba(var(--ink),.08);color:var(--fg);backdrop-filter:none;box-shadow:none}
+.cn-root .tle-inline-node .tle-hint .pill:hover{background:rgba(var(--ink),.14)}
+.cn-root .tle-inline-node .tle-open-inline{right:10px;bottom:10px}
+
+/* 浅色主题：保持中性灰，不着蓝青 */
+.cn-root[data-theme=light] .tle-studio .tle-mon{background:color-mix(in srgb,var(--bg) 92%,var(--ink))}
+.cn-root[data-theme=light] .tle-studio .tle-assistant-fab{background:rgba(255,255,255,.92)}
+.cn-root[data-theme=light] .tle.tle-float{background:rgba(255,255,255,.94)}
+
+/* 内联空态：右下角打开剪辑入口悬停才出现，不抢中央「添加素材」 */
+.cn-root .tle-inline-node.tle-blank .tle-open-inline{opacity:0}
+.cn-root .tle-inline-node.tle-blank:hover .tle-open-inline,.cn-root .tle-inline-node.tle-blank .tle-open-inline:focus-visible{opacity:.9}
+
+/* 空态：隐藏黑色占位画布，只显示中性背景 + 提示 */
+.cn-root .tle-studio.tle-blank .tle-screen,.cn-root .tle.tle-blank .tle-screen{visibility:hidden}
+.cn-root .tle-studio.tle-blank .tle-mon{background:color-mix(in srgb,var(--bg) 94%,var(--ink))}
+/* 中段：时间与总时长等宽，播放按钮严格位于整个编辑器中心 */
+.cn-root .tle-studio .tle-tb-center .tle-time{width:66px;justify-content:flex-end;flex:none;margin:0}
+.cn-root .tle-studio .tle-tb-center .tle-total{display:inline-flex;width:66px;justify-content:flex-start;flex:none;margin:0}
+
+/* 预览顶/底部留够旋转手柄空间；轨道标签 96px 下去掉重复轨型图标，保证轨名完整可读 */
+.cn-root .tle-studio .tle-mon{padding:46px 22px 18px}
+.cn-root .tle-lab-i{display:none}
+.cn-root .tle-studio .tle-lab,.cn-root .tle-float .tle-lab{gap:1px;padding-left:2px}
+.cn-root .tle-studio .tle-lab .tle-tb,.cn-root .tle-float .tle-lab .tle-tb{width:17px;height:17px}
+.cn-root .tle-studio .tle-lab-n,.cn-root .tle-float .tle-lab-n{flex:1;min-width:0;text-align:left}
+.cn-root .tle-studio.tle-blank .tle-hint .pill{display:none}
+
+.cn-root .tle-studio .tle-zoom{min-width:34px;text-align:right;font-size:11px;color:var(--fg3);flex:none;font-variant-numeric:tabular-nums}

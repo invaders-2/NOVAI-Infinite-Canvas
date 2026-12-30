@@ -350,9 +350,14 @@ async function closeEditor(page) {
         await shot(page, '4-in-out-loop');
 
         const control = (name) => page.locator('[data-tl="' + name + '"]');
+        const openMoreItem = async (key) => { await control('tb-more').click(); await sleep(220); await page.locator('.tle-moretools [data-tl="' + key + '"]').click(); await sleep(280); };
         const timecode = () => control('timecode').textContent();
-        await control('loop').click();
-        check('关闭循环保留区间并取消高亮', await control('loop').getAttribute('aria-pressed') === 'false' && await control('io').count() === 1);
+        await control('tb-more').click(); await sleep(180);
+        await page.locator('.tle-moretools [data-tl="loop"]').click(); await sleep(200);
+        await control('tb-more').click(); await sleep(180);
+        const loopPressed = await page.locator('.tle-moretools [data-tl="loop"]').getAttribute('aria-pressed');
+        await page.mouse.click(6, 6); await sleep(150);
+        check('关闭循环保留区间并取消高亮', loopPressed === 'false' && await control('io').count() === 1);
         await control('timecode').click();
         await page.locator('.tle-tc-input').fill('00:01:15');
         await page.keyboard.press('Enter');
@@ -377,9 +382,12 @@ async function closeEditor(page) {
         await page.locator('[data-tl=quick-more]').click();
         await page.waitForSelector('.tle-studio');
         await sleep(300);
+        await control('tb-more').click(); await sleep(180);
+        const loopOffInFull = await page.locator('.tle-moretools [data-tl="loop"]').getAttribute('aria-pressed');
+        await page.mouse.click(6, 6); await sleep(150);
         check('全屏保留位置、缩放、选区和工具状态', await timecode() === '00:01:15' &&
             await page.locator('[data-tl-zoom]').textContent() === zoom && await control('io').count() === 1 &&
-            await page.locator('.tle-clip.on').count() === 1 && await control('loop').getAttribute('aria-pressed') === 'false' &&
+            await page.locator('.tle-clip.on').count() === 1 && loopOffInFull === 'false' &&
             JSON.stringify(await page.evaluate(() => Array.from(window.__cn.state.ui.sel))) === JSON.stringify(selBefore));
         await shot(page, '5-full');
         // 全屏预览必须走应用内浮层：调用原生 Fullscreen 在 macOS 上会切到独立全屏空间（切屏）
@@ -434,7 +442,7 @@ async function closeEditor(page) {
         for (const key of ['q', 'e', 'c', 'd']) await page.keyboard.press(key);
         check('锁定选中画面后快捷键不会改动任何轨道', original === await clipData());
         await control('lock-video').click();
-        await control('cut-right').click();
+        await openMoreItem('cut-right');
         const nextTime = await timecode();
         await page.keyboard.press('ArrowUp');
         check('前后剪辑点导航', nextTime !== '00:01:15' && await timecode() === '00:00:00', [nextTime, await timecode()]);
@@ -447,7 +455,7 @@ async function closeEditor(page) {
         await page.waitForSelector('.tle-studio');
         await sleep(260);
 
-        await control('end').click();
+        await openMoreItem('end');
         await sleep(600);
         check('片尾保留最后一帧', (await previewLit(page)) > 40);
         await page.evaluate(() => window.__cn.setView({ x: 24, y: 16, k: 0.52 }));
@@ -511,7 +519,9 @@ async function closeEditor(page) {
             ...n, clips: items, data: { ...n.data, tlMarks: [{ t: 1.9 }] },
         })), { id: ids.tl, items });
         const openAI = async (kind) => {
-            await control('ai').click();
+            // 新布局：AI 快捷工具收进「智能剪辑」面板（顶栏只保留待确认徽标）；面板未打开时先切到 smart
+            if (!(await control('ai').count()) || !(await control('ai').first().isVisible())) { await page.locator('[data-panel=smart]').click(); await sleep(280); }
+            await control('ai').first().click();
             await page.locator('[data-ai="' + kind + '"]').click({ timeout: 4000 });
         };
         const audioClip = JSON.parse(await clipData()).find((c) => c.mediaKind === 'audio');

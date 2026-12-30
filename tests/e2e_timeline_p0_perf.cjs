@@ -1,164 +1,316 @@
 #!/usr/bin/env node
 'use strict';
 /*
- * P0 时间剪辑器性能实测（3951 真实客户端 + 无头 Chromium，临时画布用后删除）。
- * 覆盖 10 / 50 / 100 片段、多轨视频/音频/字幕/文字、多个转场、连续拖动、连续缩放、连续移动播放头与长时播放。
- * 指标为浏览器真实 requestAnimationFrame 采样（平均 FPS / p50 帧间隔 / p95 帧间隔 / 长帧数）与 JS 堆、DOM/媒体元素计数。
+ * P0 第二轮：时间剪辑器性能实测（3951 真实客户端 + 无头 Chromium，临时画布/临时素材用后清理）
+ *
+ * 与上一轮不同的点：
+ * - 真实媒体：ffmpeg 生成 1280x720 带声视频（6s）与独立 WAV（8s），用 ffprobe 校验后通过真实编辑器上传一次，所有片段复用其 URL
+ * - 片段规模：真实 10 / 50 / 100 段主轨（4s/段）+ 固定音频 / 画中画 / 字幕 / 文字多轨
+ * - 指标分开测量，不再只用 rAF：
+ *   1) UI 刷新：rAF 帧间隔 / 平均 FPS / p95 / 长帧数
+ *   2) 预览画面更新：被动监听每个 <video>.play() 后的 requestVideoFrameCallback 真实呈现帧数 / 帧时间
+ *   3) 视频解码：getVideoPlaybackQuality 的 totalVideoFrames / droppedVideoFrames
+ *   4) 拖动响应：真实鼠标拖动主轨片段，采集 pointermove 事件时间戳 → 下一帧 rAF 的时间（输入到绘制）
+ *   5) 播放头跟随：MutationObserver 监听时间码 DOM 更新，和墙上时钟的偏差（ms）
+ *   6) 缩放长任务：PerformanceObserver('longtask') 覆盖连续缩放滑杆操作
+ *   7) 内存 / DOM / 媒体元素：performance.memory + CDP Performance/Memory 指标（Chrome 不暴露显存，报告里如实说明）
+ *   8) 音画同步：播放中定时比较 显示时间码 / 活动视频 currentTime / 独立音频 currentTime 的偏差
+ * - 长时播放：100 段 × 4s = 400s 时间线，连续播放 P0_LONG_SECONDS 秒（默认 300s = 5 分钟），每 10s 采样内存 / 漂移
+ *
+ * 跑法：NODE_PATH=/Users/wepingli/node_modules node tests/e2e_timeline_p0_perf.cjs
+ * 可调：P0_LONG_SECONDS=300 P0_PERF_OUT=... P0_NOVAI_BASE=http://127.0.0.1:3999（拒绝 3000）
  */
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { chromium, request } = require('playwright');
+
 const BASE = (process.env.NOVAI_BASE || 'http://127.0.0.1:3951').replace(/\/$/, '');
 if (/:3000(\D|$)/.test(BASE)) { console.error('拒绝使用 3000 正式端口'); process.exit(2); }
-const OUT = process.env.P0_PERF_OUT || path.join(__dirname, '..', '_verify', 'timeline-p0-perf');
+const OUT = process.env.P0_PERF_OUT || path.join(__dirname, '..', '_verify', 'timeline-p0r2-perf');
 fs.mkdirSync(OUT, { recursive: true });
+const ASSETS = process.env.P0_ASSETS || '/tmp/p0r2-behavior-assets';
+const SRC_IMG = path.join(__dirname, '..', 'tools', 'market-art', 'sources', 'fashion-editorial.jpg');
+const LONG_SECONDS = Number(process.env.P0_LONG_SECONDS || 300);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 function chromiumExecutable() {
-    const list = [
-        process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
-        (() => { try { return chromium.executablePath(); } catch { return ''; } })(),
-        path.join(process.env.HOME || '', 'Library/Caches/ms-playwright/chromium-1223/chrome-mac-arm64', 'Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing'),
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    ].filter(Boolean);
-    const hit = list.find((p) => fs.existsSync(p));
+    const list = [process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
+    const hit = list.filter(Boolean).find((p) => fs.existsSync(p));
     if (!hit) throw new Error('找不到 Chromium');
     return hit;
 }
-async function startFps(page) {
+function ensureAssets() {
+    fs.mkdirSync(ASSETS, { recursive: true });
+    const has = (f) => fs.existsSync(path.join(ASSETS, f));
+    if (!has('img-land.png')) execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', SRC_IMG, '-vf', 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720', '-frames:v', '1', path.join(ASSETS, 'img-land.png')]);
+    if (!has('land.mp4')) execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path.join(ASSETS, 'land.mp4')]);
+    if (!has('bgm.wav')) execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=330:duration=8', '-c:a', 'pcm_s16le', path.join(ASSETS, 'bgm.wav')]);
+    const probe = {};
+    for (const f of ['img-land.png', 'land.mp4', 'bgm.wav']) {
+        probe[f] = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type,codec_name,width,height,channels', '-of', 'json', path.join(ASSETS, f)]).toString());
+    }
+    const v = probe['land.mp4'].streams || [];
+    if (!v.some((s) => s.codec_type === 'video' && s.width === 1280) || !v.some((s) => s.codec_type === 'audio')) throw new Error('带声视频素材无效');
+    if (!(probe['bgm.wav'].streams || []).some((s) => s.codec_type === 'audio')) throw new Error('独立音频素材无效');
+    return probe;
+}
+const INIT = () => {
+    // 1) 记录 TimelinePlayer 创建的媒体元素（它用 document.createElement 但不挂 DOM）
+    window.__tlMediaEls = [];
+    const origCreate = document.createElement.bind(document);
+    document.createElement = function (tag, opts) {
+        const el = origCreate(tag, opts);
+        const t = String(tag).toLowerCase();
+        if (t === 'video' || t === 'audio') { el.__tlId = window.__tlMediaEls.length; window.__tlMediaEls.push(el); }
+        return el;
+    };
+    // 2) 被动帧呈现：video.play 后挂 requestVideoFrameCallback（不改变播放行为）
+    window.__p0f = { presented: 0, byEl: {}, frames: [], start: performance.now() };
+    const origPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+        const el = this;
+        if (el.tagName === 'VIDEO' && !el.__rvfc && typeof el.requestVideoFrameCallback === 'function') {
+            el.__rvfc = true;
+            const cb = (now, meta) => {
+                const f = window.__p0f; f.presented += 1; f.byEl[el.__tlId] = (f.byEl[el.__tlId] || 0) + 1;
+                f.frames.push({ t: Math.round(now), media: Math.round((meta.mediaTime || 0) * 1000) / 1000 });
+                if (f.frames.length > 40000) f.frames.splice(0, 10000);
+                el.requestVideoFrameCallback(cb);
+            };
+            el.requestVideoFrameCallback(cb);
+        }
+        return origPlay.apply(this, arguments);
+    };
+    // 3) 长时间任务 & 内存采集
+    window.__p0long = { list: [], armed: false };
+    try {
+        new PerformanceObserver((list) => {
+            if (!window.__p0long.armed) return;
+            for (const e of list.getEntries()) window.__p0long.list.push({ start: Math.round(e.startTime), dur: Math.round(e.duration) });
+        }).observe({ type: 'longtask', buffered: false });
+    } catch (e) { /* 浏览器不支持 longtask */ }
+    // 4) 时间码 DOM 更新 → 墙上时钟偏差（播放头跟随延迟）
+    window.__p0lag = { samples: [], active: false, playStart: 0 };
+    window.__p0installLag = () => {
+        const el = document.querySelector('.tle-studio [data-tl=timecode]') || document.querySelector('.tle-float [data-tl=quick-timecode]');
+        if (!el || el.__lagObs) return !!el;
+        el.__lagObs = true;
+        const parse = (s) => { const m = /^(\d+):(\d+):(\d+)$/.exec((s || '').trim()); return m ? Number(m[1]) * 60 + Number(m[2]) + Number(m[3]) / 30 : null; };
+        const mo = new MutationObserver(() => {
+            const L = window.__p0lag; if (!L.active) return;
+            const sec = parse(el.textContent); if (sec == null) return;
+            const wall = (performance.now() - L.playStart) / 1000;
+            L.samples.push({ wall: Math.round(wall * 1000), tc: Math.round(sec * 1000), lagMs: Math.round((wall - sec) * 1000), at: Math.round(performance.now()) });
+            if (L.samples.length > 6000) L.samples.splice(0, 1000);
+        });
+        mo.observe(el, { childList: true, characterData: true, subtree: true });
+        return true;
+    };
+};
+function stats(arr) {
+    if (!arr.length) return null;
+    const d = [...arr].sort((a, b) => a - b);
+    const mean = d.reduce((a, b) => a + b, 0) / d.length;
+    const q = (f) => d[Math.min(d.length - 1, Math.floor(d.length * f))];
+    return { n: d.length, avg: Math.round(mean * 100) / 100, p50: Math.round(q(0.5) * 100) / 100, p90: Math.round(q(0.9) * 100) / 100, p95: Math.round(q(0.95) * 100) / 100, p99: Math.round(q(0.99) * 100) / 100, max: Math.round(d[d.length - 1] * 100) / 100 };
+}
+async function startRaf(page) {
     await page.evaluate(() => {
-        window.__perf = { times: [], run: true };
-        const tick = (ts) => { if (!window.__perf || !window.__perf.run) return; window.__perf.times.push(ts); requestAnimationFrame(tick); };
+        window.__p0raf = { run: true, times: [] };
+        const tick = (ts) => { if (!window.__p0raf || !window.__p0raf.run) return; window.__p0raf.times.push(ts); requestAnimationFrame(tick); };
         requestAnimationFrame(tick);
     });
 }
-async function stopFps(page) {
+async function stopRaf(page) {
     return page.evaluate(() => {
-        const p = window.__perf; p.run = false;
-        const d = []; for (let i = 1; i < p.times.length; i += 1) d.push(p.times[i] - p.times[i - 1]);
-        const sorted = [...d].sort((a, b) => a - b);
-        const mean = d.length ? d.reduce((a, b) => a + b, 0) / d.length : 0;
-        const q = (f) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * f))] : 0;
-        return { frames: p.times.length, durationMs: p.times.length ? p.times[p.times.length - 1] - p.times[0] : 0,
-            avgFps: mean ? 1000 / mean : 0, frameMsP50: q(0.5), frameMsP95: q(0.95), maxFrameMs: sorted.length ? sorted[sorted.length - 1] : 0,
-            longFrames25ms: d.filter((x) => x > 25).length };
+        const r = window.__p0raf; r.run = false;
+        const d = []; for (let i = 1; i < r.times.length; i += 1) d.push(r.times[i] - r.times[i - 1]);
+        window.__p0rafD = d; return { frames: r.times.length, durationMs: r.times.length ? r.times[r.times.length - 1] - r.times[0] : 0 };
     });
 }
+const rafStats = (page) => page.evaluate(() => {
+    const d = window.__p0rafD || []; const mean = d.length ? d.reduce((a, b) => a + b, 0) / d.length : 0;
+    const s = [...d].sort((a, b) => a - b); const q = (f) => s.length ? s[Math.min(s.length - 1, Math.floor(s.length * f))] : 0;
+    return { frames: d.length + 1, avgFps: mean ? Math.round((1000 / mean) * 10) / 10 : 0, frameMsP50: Math.round(q(0.5) * 10) / 10, frameMsP95: Math.round(q(0.95) * 10) / 10, frameMsMax: s.length ? Math.round(s[s.length - 1] * 10) / 10 : 0, longFrames25ms: d.filter((x) => x > 25).length, longFrames50ms: d.filter((x) => x > 50).length };
+});
 (async () => {
-    const report = { base: BASE, at: new Date().toISOString(), ua: '', scenarios: {}, errors: [] };
+    const assetsProbe = ensureAssets();
+    const report = { base: BASE, at: new Date().toISOString(), longSeconds: LONG_SECONDS, assets: assetsProbe, env: { ua: '', cores: null, deviceMemory: null }, scenarios: {}, longPlay: null, errors: [] };
     const api = await request.newContext({ baseURL: BASE });
-    const created = await api.post('/api/canvases', { data: { title: 'P0-TIMELINE-PERF-' + Date.now(), kind: 'classic' } });
+    const created = await api.post('/api/canvases', { data: { title: 'P0R2-PERF-' + Date.now(), kind: 'classic' } });
     if (created.status() !== 200) throw new Error('创建临时画布失败：' + created.status());
     const canvasId = (await created.json()).canvas.id;
     let browser = null;
     try {
-        browser = await chromium.launchPersistentContext('/tmp/tl-p0-perf-' + Date.now(), { headless: true, executablePath: chromiumExecutable(), viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, args: ['--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info'] });
+        browser = await chromium.launchPersistentContext('/tmp/tl-p0r2-perf-' + Date.now(), {
+            headless: true, executablePath: chromiumExecutable(), viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1,
+            args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--enable-precise-memory-info'],
+        });
+        await browser.addInitScript(INIT);
         const page = browser.pages()[0] || await browser.newPage();
-        page.on('pageerror', (e) => report.errors.push(String(e && e.message || e)));
+        page.on('pageerror', (e) => report.errors.push(String((e && e.message) || e)));
+        const cdp = await browser.newCDPSession(page);
+        await cdp.send('Performance.enable').catch(() => {});
+        const mem = async () => {
+            const c = await cdp.send('Performance.getMetrics').catch(() => ({ metrics: [] }));
+            const m = {}; for (const x of c.metrics || []) m[x.name] = x.value;
+            return page.evaluate(() => ({ jsHeapMB: performance.memory ? Math.round((performance.memory.usedJSHeapSize / 1048576) * 100) / 100 : null, domNodes: document.querySelectorAll('*').length, timelineClipNodes: document.querySelectorAll('.tle-clip').length, trackedMedia: (window.__tlMediaEls || []).length, playingMedia: (window.__tlMediaEls || []).filter((e) => !e.paused && !e.ended).length })).then((x) => ({ ...x, cdpJSHeapMB: m.JSHeapUsedSize != null ? Math.round((m.JSHeapUsedSize / 1048576) * 100) / 100 : null, cdpNodes: m.Nodes != null ? Math.round(m.Nodes) : null, layoutCount: m.LayoutCount != null ? Math.round(m.LayoutCount) : null, recalcStyleCount: m.RecalcStyleCount != null ? Math.round(m.RecalcStyleCount) : null }));
+        };
         await page.goto(BASE + '/static/canvas.html?id=' + encodeURIComponent(canvasId), { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => !!(window.__cn && window.__cn.state && window.__cn.state.doc), null, { timeout: 30000 });
-        report.ua = await page.evaluate(() => navigator.userAgent);
-        await sleep(600);
-        const tlId = await page.evaluate(() => {
-            const st = window.__cn;
-            const tl = { id: 'tl-p0-perf', kind: 'timeline', x: 300, y: 40, w: 760, h: 620, text: '性能验收', clips: [] };
-            st.addNodes([tl], [], { select: false });
-            st.setUI({ theme: 'dark' });
-            return tl.id;
-        });
-        await sleep(300);
-        const buildClips = async (n, opts = {}) => page.evaluate(({ id, n, opts }) => {
+        await sleep(700);
+        report.env = { ua: await page.evaluate(() => navigator.userAgent), cores: await page.evaluate(() => navigator.hardwareConcurrency), deviceMemory: await page.evaluate(() => navigator.deviceMemory || null) };
+
+        // 真实 UI 创建剪辑节点 + 真实上传真实素材（一次）
+        await page.click('#addBtn'); await sleep(400);
+        await page.evaluate(() => { const el = [...document.querySelectorAll('button,div,li,a,span')].filter((e) => e.children.length <= 2 && e.textContent && e.textContent.trim().startsWith('剪辑时间线')).sort((a, b) => a.textContent.length - b.textContent.length)[0]; if (el) el.click(); });
+        await sleep(1100);
+        const tlId = await page.evaluate(() => window.__cn.state.doc.nodes.find((n) => n.kind === 'timeline').id);
+        await page.locator('[data-tl=quick]').first().click({ force: true }); await page.waitForSelector('.tle-float'); await sleep(350);
+        await page.locator('[data-tl=quick-more]').click(); await page.waitForSelector('.tle-studio'); await sleep(700);
+        const input = page.locator('.tle-studio input[type=file]');
+        for (const f of ['land.mp4', 'img-land.png', 'bgm.wav']) { await input.setInputFiles(path.join(ASSETS, f)); await sleep(1600); }
+        await sleep(1200);
+        const urls = await page.evaluate((id) => { const cs = window.__cn.node(id).clips; const v = cs.find((c) => c.mediaKind === 'video'); const i = cs.find((c) => c.mediaKind === 'image'); const a = cs.find((c) => c.mediaKind === 'audio'); return { video: v && v.url, image: i && i.url, audio: a && a.url }; }, tlId);
+        if (!urls.video || !urls.image || !urls.audio) throw new Error('真实素材上传失败：' + JSON.stringify(urls));
+
+        const buildClips = (n) => page.evaluate(({ id, n, urls }) => {
             const clips = [];
-            const videoUrls = ['/static/images/timeline/glasses.mp4', '/static/images/timeline/runway.mp4', '/static/images/templates/product-video.mp4'];
-            const imgUrl = '/static/images/logo.png';
-            const videoCount = opts.videoCount != null ? opts.videoCount : Math.min(n, Math.max(10, Math.round(n * 0.4)));
-            for (let i = 0; i < n; i += 1) {
-                const isVideo = i < videoCount;
-                if (isVideo) clips.push({ id: 'v' + i, sourceNodeId: '', url: videoUrls[i % videoUrls.length], mediaKind: 'video', inPoint: 0, outPoint: 0.6, order: i, title: '镜头 ' + (i + 1), thumb: '/static/images/timeline/glasses.mp4', trans: i % 7 === 0 ? 'dissolve' : i % 5 === 0 ? 'fade' : i % 11 === 0 ? 'wipe' : undefined, transMs: 300, tf: i % 9 === 0 ? { x: 0.5, y: 0.5, s: i % 18 === 0 ? 1.02 : 1, o: 1, r: 0 } : undefined });
-                else clips.push({ id: 'i' + i, sourceNodeId: '', url: imgUrl, mediaKind: 'image', inPoint: 0, outPoint: 0.8, order: i, title: '图片 ' + (i + 1), trans: i % 9 === 0 ? 'dissolve' : undefined, transMs: 300 });
-            }
-            // 多轨音频
-            clips.push({ id: 'a1', sourceNodeId: '', url: '/static/images/timeline/glasses.mp4', mediaKind: 'audio', inPoint: 0, outPoint: 6, order: 0, title: '背景音乐 A', volume: 0.4, fadeIn: 400, fadeOut: 400, duck: 0.4 });
-            clips.push({ id: 'a2', sourceNodeId: '', url: '/static/images/timeline/runway.mp4', mediaKind: 'audio', inPoint: 0, outPoint: 4, order: 1, title: '背景音乐 B', volume: 0.35, trans: 'fade', transMs: 300 });
-            // 多轨画中画
-            clips.push({ id: 'o1', sourceNodeId: '', url: '/static/images/timeline/glasses.mp4', mediaKind: 'video', inPoint: 0, outPoint: 3, order: 0, layer: 'overlay', start: 1, title: '画中画 1', tf: { x: 0.78, y: 0.26, s: 0.34, o: 1, r: 0 } });
-            clips.push({ id: 'o2', sourceNodeId: '', url: '/static/images/logo.png', mediaKind: 'image', inPoint: 0, outPoint: 2.5, order: 1, layer: 'overlay', start: 5, title: '画中画 2', tf: { x: 0.24, y: 0.76, s: 0.3, o: 1, r: 0 } });
-            // 字幕叠加（20 条）
-            for (let i = 0; i < 20; i += 1) clips.push({ id: 's' + i, sourceNodeId: '', mediaKind: 'video', url: '', inPoint: 0, outPoint: 1, order: i, type: 'subtitle', text: '字幕 ' + (i + 1) + '：Shotpad 剪辑时间线', start: i * 1.2, end: i * 1.2 + 1.1 });
-            // 文字叠加（5 条）
-            for (let i = 0; i < 5; i += 1) clips.push({ id: 't' + i, sourceNodeId: '', mediaKind: 'video', url: '', inPoint: 0, outPoint: 2, order: i, type: 'text', text: '标题 ' + (i + 1) + ' · 新品上市', start: i * 3, end: i * 3 + 2.2, fontSize: 6, fontWeight: 700, textColor: '#ffffff', strokeColor: '#000000', strokeWidth: 1, maxWidth: 60, lineHeight: 1.3, opacity: 100, tf: { x: 0.5, y: 0.22, s: 1, o: 1, r: 0 } });
+            for (let i = 0; i < n; i += 1) clips.push({ id: 'v' + i, sourceNodeId: '', url: urls.video, mediaKind: 'video', inPoint: 0, outPoint: 4, order: i, title: '镜头 ' + (i + 1) });
+            clips.push({ id: 'au', sourceNodeId: '', url: urls.audio, mediaKind: 'audio', inPoint: 0, outPoint: 8, order: 0, title: '背景音乐', start: 0, volume: 0.4 });
+            clips.push({ id: 'o1', sourceNodeId: '', url: urls.image, mediaKind: 'image', inPoint: 0, outPoint: 3, order: 0, layer: 'overlay', start: 0.5, title: '画中画 1', tf: { x: 0.78, y: 0.26, s: 0.3, o: 1, r: 0 } });
+            clips.push({ id: 'o2', sourceNodeId: '', url: urls.image, mediaKind: 'image', inPoint: 0, outPoint: 2.5, order: 1, layer: 'overlay', start: 2, title: '画中画 2', tf: { x: 0.24, y: 0.76, s: 0.26, o: 1, r: 0 } });
+            for (let i = 0; i < 12; i += 1) clips.push({ id: 's' + i, sourceNodeId: '', mediaKind: 'video', url: '', inPoint: 0, outPoint: 1, order: i, type: 'subtitle', text: '字幕 ' + (i + 1) + '：Shotpad 剪辑时间线性能验收', start: i * 2.4 + 0.2, end: i * 2.4 + 1.2 });
+            for (let i = 0; i < 4; i += 1) clips.push({ id: 't' + i, sourceNodeId: '', mediaKind: 'video', url: '', inPoint: 0, outPoint: 2, order: i, type: 'text', text: '标题 ' + (i + 1), start: 1 + i * 3, end: 2.2 + i * 3, style: { size: 32, color: '#ffffff' } });
             window.__cn.updateNode(id, (node) => ({ ...node, clips }));
-            return { total: clips.length };
-        }, { id: tlId, n, opts });
-        const openFull = async () => {
-            await page.evaluate((id) => window.__cn.setUI({ timelinePanel: { id, mode: 'full' }, sel: new Set([id]), edge: null }), tlId);
-            await page.waitForSelector('.tle-studio'); await sleep(500);
-        };
-        const metrics = async () => page.evaluate(() => ({ heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576 * 10) / 10 : null, nodes: document.querySelectorAll('*').length, videos: document.querySelectorAll('video').length, audios: document.querySelectorAll('audio').length, canvases: document.querySelectorAll('canvas').length }));
-        // 基础信息
+            return { main: n, total: clips.length };
+        }, { id: tlId, n, urls });
+
+        const startQuality = () => page.evaluate(() => {
+            window.__p0q = { t0: performance.now(), start: window.__tlMediaEls.map((e) => { try { return e.getVideoPlaybackQuality ? { t: e.getVideoPlaybackQuality().totalVideoFrames, d: e.getVideoPlaybackQuality().droppedVideoFrames } : { t: 0, d: 0 }; } catch (x) { return { t: 0, d: 0 }; } }), end: null };
+        });
+        const endQuality = () => page.evaluate(() => {
+            const now = window.__tlMediaEls.map((e) => { try { return e.getVideoPlaybackQuality ? { t: e.getVideoPlaybackQuality().totalVideoFrames, d: e.getVideoPlaybackQuality().droppedVideoFrames } : { t: 0, d: 0 }; } catch (x) { return { t: 0, d: 0 }; } });
+            let tot = 0, drop = 0; for (let i = 0; i < now.length; i += 1) { const s = window.__p0q.start[i] || { t: 0, d: 0 }; tot += Math.max(0, now[i].t - s.t); drop += Math.max(0, now[i].d - s.d); }
+            const secs = (performance.now() - window.__p0q.t0) / 1000;
+            return { videoFramesDecoded: tot, droppedVideoFrames: drop, droppedRatio: tot ? Math.round((drop / tot) * 10000) / 10000 : null, decodedFps: Math.round((tot / Math.max(0.1, secs)) * 10) / 10, seconds: Math.round(secs * 10) / 10 };
+        });
+        const freezeFrameStats = () => page.evaluate(() => { const f = window.__p0f; const rv = { presented: f.presented, byElCount: Object.keys(f.byEl).length, byElTop: Object.entries(f.byEl).sort((a, b) => b[1] - a[1]).slice(0, 5) }; rv.presentedFps = null; window.__p0f.presented = 0; f.frames = []; f.start = performance.now(); return rv; });
+        const frameStats = (secs) => page.evaluate((secs) =>({ presented: window.__p0f.presented, presentedFps: Math.round((window.__p0f.presented / Math.max(0.1, secs)) * 10) / 10, videoElementsWithFrames: Object.keys(window.__p0f.byEl).length }), secs);
+        const lagReset = () => page.evaluate(() => { window.__p0lag.samples = []; window.__p0lag.active = true; window.__p0lag.playStart = performance.now(); window.__p0installLag(); });
+        const lagStop = () => page.evaluate(() => { const l = window.__p0lag; l.active = false; const s = l.samples.map((x) => x.lagMs); return s; });
+        const sampleDrift = (secs, withAudio) => page.evaluate(async ({ secs, withAudio }) => {
+            const out = []; const t0 = performance.now();
+            while ((performance.now() - t0) / 1000 < secs) {
+                await new Promise((r) => setTimeout(r, 400));
+                const tcEl = document.querySelector('.tle-studio [data-tl=timecode]');
+                const m = /^(\d+):(\d+):(\d+)$/.exec((tcEl ? tcEl.textContent : '').trim()); if (!m) continue;
+                const playerT = Number(m[1]) * 60 + Number(m[2]) + Number(m[3]) / 30;
+                const els = window.__tlMediaEls || [];
+                const vids = els.filter((e) => e.tagName === 'VIDEO' && !e.paused && e.readyState >= 2 && e.currentTime > 0);
+                const auds = els.filter((e) => e.tagName === 'AUDIO' && !e.paused && e.readyState >= 2 && e.currentTime > 0);
+                let dv = null, da = null, vv = null, aa = null;
+                if (vids.length) { vv = vids.reduce((a, b) => (b.currentTime > a.currentTime ? b : a), vids[0]); const idx = Math.floor(playerT / 4); const expected = playerT - idx * 4; dv = Math.round((vv.currentTime - expected) * 1000); }
+                if (withAudio && auds.length) { aa = auds[0]; da = Math.round((aa.currentTime - playerT) * 1000); }
+                out.push({ at: Math.round((performance.now() - t0) / 100) / 10, playerT: Math.round(playerT * 1000) / 1000, videoCurrent: vv ? Math.round(vv.currentTime * 1000) / 1000 : null, audioCurrent: aa ? Math.round(aa.currentTime * 1000) / 1000 : null, avDriftMs: dv, audioDriftMs: da, avGapMs: vv && aa ? Math.round((aa.currentTime - vv.currentTime) * 1000) : null });
+            }
+            return out;
+        }, { secs, withAudio });
+        const summarize = (samples, key) => { const a = samples.map((s) => s[key]).filter((x) => x != null); if (!a.length) return null; const abs = a.map(Math.abs); return { n: a.length, maxAbsMs: Math.max(...abs), p95AbsMs: [...abs].sort((x, y) => x - y)[Math.min(abs.length - 1, Math.floor(abs.length * 0.95))], meanMs: Math.round((a.reduce((x, y) => x + y, 0) / a.length) * 100) / 100 }; };
+
         const sizes = [10, 50, 100];
         for (const n of sizes) {
             const built = await buildClips(n);
-            await sleep(400);
-            if (n === 10) await openFull(); else await sleep(300);
-            const laneReady = await page.locator('.tle-track.k-video .tle-clip').count();
-            const summary = { clipsInMain: n, laneClipsRendered: laneReady, allClips: built.total, ...(await metrics()) };
-            // 播放 4.5 秒 rAF
-            await page.locator('[data-tl=play]').click();
             await sleep(600);
-            await startFps(page); await sleep(4500); const play = await stopFps(page);
-            await page.locator('[data-tl=play]').click().catch(() => null);
-            summary.playback = play;
-            // 连续拖动：拖动主轨中间片段来回 1.8 秒
-            await page.evaluate((id) => { window.__cn.setUI({ sel: new Set([id]), edge: null }); }, tlId);
-            const clip = page.locator('.tle-track.k-video .tle-clip').nth(Math.min(n - 1, Math.floor(n / 3)));
+            await page.locator('.tle-studio [data-tl=zoom-fit]').click().catch(() => {}); await sleep(300);
+            await page.evaluate(() => { const r = document.querySelector('.tle-studio [data-tl=ruler]'); }); await page.locator('.tle-studio .tle-lanes').evaluate((el) => { el.scrollTop = 0; });
+            // 回到 0
+            await page.locator('.tle-studio [data-tl=timecode]').click(); await page.locator('.tle-tc-input').fill('00:00:00'); await page.keyboard.press('Enter'); await sleep(400);
+            const summary = { mainClips: built.main, totalClips: built.total, memoryBefore: await mem() };
+            // 播放
+            await startRaf(page);
+            await freezeFrameStats();
+            await startQuality();
+            await lagReset();
+            await page.locator('.tle-studio [data-tl=play]').click();
+            const playSecs = n === 100 ? 24 : 18;
+            const driftPromise = sampleDrift(playSecs, true);
+            await sleep(playSecs * 1000);
+            const drift = await driftPromise;
+            const playLags = await lagStop();
+            await page.locator('.tle-studio [data-tl=play]').click().catch(() => null);
+            const raf = await stopRaf(page);
+            summary.playback = { seconds: playSecs, raf: await rafStats(page), previewFrames: await frameStats(playSecs), decode: await endQuality(), playheadLag: stats(playLags.map((x) => Math.abs(x))), avSync: { videoDrift: summarize(drift, 'avDriftMs'), audioDrift: summarize(drift, 'audioDriftMs'), audioVsVideoGap: summarize(drift, 'avGapMs'), samples: drift.slice(0, 6) } };
+            summary.memoryAfterPlay = await mem();
+            // 拖动响应：真实拖动主轨中间片段 60 步，采集 pointermove.timeStamp → 下一帧 rAF
+            await page.evaluate(() => { window.__p0drag = { lat: [], active: true, moveEvents: 0 }; const onMove = (e) => { if (!window.__p0drag || !window.__p0drag.active) return; window.__p0drag.moveEvents += 1; const ts = e.timeStamp; requestAnimationFrame((now) => { window.__p0drag.lat.push(Math.max(0, now - ts)); }); }; window.addEventListener('pointermove', onMove, true); });
+            const targetIdx = Math.min(n - 1, Math.floor(n / 3));
+            const clip = page.locator('.tle-track.k-video .tle-clip').nth(targetIdx);
             await clip.scrollIntoViewIfNeeded(); const cb = await clip.boundingBox();
-            await page.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2);
-            await page.mouse.down();
-            await startFps(page);
-            for (let i = 0; i < 90; i += 1) { const dx = Math.round(Math.sin(i / 9) * 70); await page.mouse.move(cb.x + cb.width / 2 + dx, cb.y + cb.height / 2); await sleep(20); }
-            await page.mouse.up(); summary.drag = await stopFps(page);
-            // 连续缩放：⌘/Ctrl + 滚轮来回 1.8 秒
-            const laneBox = await page.locator('[data-tl=lanes]').boundingBox();
-            await page.mouse.move(laneBox.x + laneBox.width / 2, laneBox.y + 80);
-            await page.keyboard.down('Control');
-            await startFps(page);
-            for (let i = 0; i < 80; i += 1) { await page.mouse.wheel(0, i < 40 ? -90 : 90); await sleep(20); }
-            await page.keyboard.up('Control'); summary.zoom = await stopFps(page);
-            // 连续移动播放头：在刻度尺上来回拖动 1.6 秒
-            await page.locator('[data-tl=zoom-fit]').click().catch(() => null); await sleep(200);
-            const ruler = await page.locator('[data-tl=ruler]').boundingBox();
-            await page.mouse.move(ruler.x + 130, ruler.y + ruler.height / 2);
-            await page.mouse.down();
-            await startFps(page);
-            for (let i = 0; i < 80; i += 1) { const f = (Math.sin(i / 8) + 1) / 2; await page.mouse.move(ruler.x + 130 + f * Math.min(900, ruler.width - 160), ruler.y + ruler.height / 2); await sleep(20); }
-            await page.mouse.up(); summary.scrub = await stopFps(page);
+            await page.mouse.move(cb.x + cb.width / 2, cb.y + cb.height / 2); await page.mouse.down();
+            const tDrag0 = Date.now();
+            for (let i = 0; i < 60; i += 1) { const dx = Math.round(Math.sin(i / 8) * 50); await page.mouse.move(cb.x + cb.width / 2 + dx, cb.y + cb.height / 2); await sleep(20); }
+            await page.mouse.up();
+            const dragLat = await page.evaluate(() => { window.__p0drag.active = false; return { moveEvents: window.__p0drag.moveEvents, lat: window.__p0drag.lat }; });
+            summary.drag = { wallMs: Date.now() - tDrag0, pointerMoves: dragLat.moveEvents, inputToNextFrameMs: stats(dragLat.lat) };
+            await page.locator('.tle-studio [data-tl=undo]').click().catch(() => {}); await sleep(250);
+            // 缩放长任务
+            await page.evaluate(() => { window.__p0long.list = []; window.__p0long.armed = true; });
+            const zin = page.locator('.tle-studio [data-tl=zoom-in]'); const zout = page.locator('.tle-studio [data-tl=zoom-out]');
+            for (let i = 0; i < 14; i += 1) { await zin.click(); await sleep(35); }
+            for (let i = 0; i < 14; i += 1) { await zout.click(); await sleep(35); }
+            const longTasks = await page.evaluate(() => { window.__p0long.armed = false; return window.__p0long.list; });
+            summary.zoomLongTasks = { count: longTasks.length, totalMs: Math.round(longTasks.reduce((a, b) => a + b.dur, 0)), maxMs: longTasks.length ? Math.max(...longTasks.map((x) => x.dur)) : 0, tasks: longTasks.slice(0, 8) };
+            await page.locator('.tle-studio [data-tl=zoom-fit]').click().catch(() => {}); await sleep(250);
+            summary.memoryAfterAll = await mem();
             report.scenarios[n] = summary;
-            console.log('N=' + n, JSON.stringify({ play: summary.playback, drag: summary.drag, zoom: summary.zoom, scrub: summary.scrub, heapMB: summary.heapMB, nodes: summary.nodes }));
+            console.log('N=' + n, JSON.stringify({ play: summary.playback.raf, preview: summary.playback.previewFrames, decode: summary.playback.decode, lag: summary.playback.playheadLag, sync: summary.playback.avSync.videoDrift, drag: summary.drag.inputToNextFrameMs, zoomLong: summary.zoomLongTasks.count + '/' + summary.zoomLongTasks.maxMs + 'ms', heapMB: summary.memoryAfterAll.jsHeapMB }));
         }
-        // 长时播放稳定性：50 片段播放 15 秒，记录前后内存 / DOM / 媒体元素
-        await buildClips(50);
-        await page.evaluate((id) => window.__cn.setUI({ timelinePanel: { id, mode: 'full' }, sel: new Set([id]), edge: null }), tlId);
-        await sleep(400); await page.locator('[data-tl=zoom-fit]').click().catch(() => null);
-        await page.locator('.tle').focus();
-        await page.keyboard.press('Home'); await sleep(200);
-        const m0 = await metrics();
-        await startFps(page);
-        await page.locator('[data-tl=play]').click();
-        await sleep(15000);
-        const longPlay = await stopFps(page);
-        const playingState = await page.locator('[data-tl=play]').getAttribute('aria-label');
-        await page.locator('[data-tl=play]').click().catch(() => null);
-        await sleep(400);
-        const m1 = await metrics();
-        report.longPlay = { seconds: 15, fps: longPlay, before: m0, after: m1, stillPlaying: playingState, heapDeltaMB: m0.heapMB != null && m1.heapMB != null ? Math.round((m1.heapMB - m0.heapMB) * 10) / 10 : null };
-        console.log('LONG', JSON.stringify(report.longPlay));
-        report.errors = report.errors.slice(0, 5);
-        report.videoElements = await page.evaluate(() => ({ v: document.querySelectorAll('video').length, a: document.querySelectorAll('audio').length }));
+
+        // 长时播放：100 段 × 4s（400s 时间线）连续播放 LONG_SECONDS（默认 300s）
+        const builtLong = await buildClips(100);
+        await sleep(700);
+        await page.locator('.tle-studio [data-tl=zoom-fit]').click().catch(() => {}); await sleep(250);
+        await page.locator('.tle-studio [data-tl=timecode]').click(); await page.locator('.tle-tc-input').fill('00:00:00'); await page.keyboard.press('Enter'); await sleep(500);
+        const beforeLong = await mem();
+        await startRaf(page);
+        await freezeFrameStats();
+        await startQuality();
+        await lagReset();
+        await page.locator('.tle-studio [data-tl=play]').click();
+        const longStart = Date.now();
+        const ticker = [];
+        const samples = [];
+        let curDrift = sampleDrift(LONG_SECONDS, true);
+        let done = false; curDrift.then((v) => { samples.push(...v); done = true; });
+        // 每 10s 采一次内存；期间不阻塞播放
+        while (Date.now() - longStart < LONG_SECONDS * 1000) {
+            await sleep(Math.min(10000, Math.max(1000, LONG_SECONDS * 1000 - (Date.now() - longStart))));
+            const el = Math.round((Date.now() - longStart) / 1000);
+            ticker.push({ at: el, mem: await mem() });
+            if (el % 30 === 0) console.log('LONG progress', el + 's', JSON.stringify(ticker[ticker.length - 1].mem));
+        }
+        await curDrift;
+        const longLags = await lagStop();
+        const stillPlaying = await page.locator('.tle-studio [data-tl=play]').getAttribute('aria-label');
+        await page.locator('.tle-studio [data-tl=play]').click().catch(() => null);
+        const longRaf = await stopRaf(page);
+        const afterLong = await mem();
+        const longSecs = (Date.now() - longStart) / 1000;
+        report.longPlay = { mainClips: builtLong.main, totalClips: builtLong.total, requestedSeconds: LONG_SECONDS, actualSeconds: Math.round(longSecs * 10) / 10, timelineSeconds: 100 * 4, stillPlayingLabel: stillPlaying,
+            raf: await rafStats(page), previewFrames: await frameStats(longSecs), decode: await endQuality(), playheadLag: stats(longLags.map((x) => Math.abs(x))),
+            avSync: { videoDrift: summarize(samples, 'avDriftMs'), audioDrift: summarize(samples, 'audioDriftMs'), audioVsVideoGap: summarize(samples, 'avGapMs'), samples: samples.slice(0, 8), sampleCount: samples.length },
+            memoryBefore: beforeLong, memoryAfter: afterLong, heapDeltaMB: (beforeLong.jsHeapMB != null && afterLong.jsHeapMB != null) ? Math.round((afterLong.jsHeapMB - beforeLong.jsHeapMB) * 100) / 100 : null,
+            memoryTicker: ticker.map((x) => ({ at: x.at, jsHeapMB: x.mem.jsHeapMB, cdpJSHeapMB: x.mem.cdpJSHeapMB, domNodes: x.mem.domNodes, trackedMedia: x.mem.trackedMedia })) };
+        console.log('LONG', JSON.stringify({ seconds: report.longPlay.actualSeconds, raf: report.longPlay.raf, preview: report.longPlay.previewFrames, decode: report.longPlay.decode, lag: report.longPlay.playheadLag, sync: report.longPlay.avSync.videoDrift, heapBefore: beforeLong.jsHeapMB, heapAfter: afterLong.jsHeapMB, heapDelta: report.longPlay.heapDeltaMB }));
+        report.errors = report.errors.slice(0, 10);
+        fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2));
+        console.log('OUT ' + OUT);
     } finally {
         if (browser) await browser.close().catch(() => undefined);
         await api.delete('/api/canvases/' + encodeURIComponent(canvasId)).catch(() => null);
-        await api.dispose();
+        await api.dispose().catch(() => null);
     }
-    fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2));
-    console.log('OUT ' + OUT);
-})().catch((e) => { console.error(e); process.exit(1); });
+    process.exit(0);
+})().catch((e) => { console.error('PERF-FATAL', e && e.stack || e); process.exit(1); });
