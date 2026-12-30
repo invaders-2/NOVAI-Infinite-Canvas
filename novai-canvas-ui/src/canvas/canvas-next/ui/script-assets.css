@@ -1,0 +1,114 @@
+/* 准备资产：紧凑资产行 / 紧凑编辑区 / 应用镜头弹层 / 从剧本提取资产弹窗。
+ * 与 canvas-next.css 的既有 sn-asset-* 规则共存：本文件在构建顺序上更早，
+ * 所以覆盖既有类的选择器都带上 .sn-am（更高特异性），不改动旧类本身。 */
+
+/* ---------- 分类与紧凑资产行 ---------- */
+.cn-root .sn-step-body.sn-am{gap:14px}
+.cn-root .sn-am-head{gap:10px}
+.cn-root .sn-am-extract-btn{background:var(--sp-fill-1);color:var(--sp-ink-2)}
+.cn-root .sn-am-extract-btn:hover{background:var(--sp-fill-2);color:var(--sp-ink)}
+.cn-root .sn-am-section{gap:6px}
+.cn-root .sn-am-sec-head{gap:8px;min-height:30px}
+.cn-root .sn-am-sec-head .sp{flex:1}
+.cn-root .sn-am-add{height:28px;padding:0 9px;background:var(--sp-fill-1);color:var(--sp-ink-2);flex:none}
+.cn-root .sn-am-add:hover{background:var(--sp-fill-2);color:var(--sp-ink)}
+.cn-root .sn-am .sn-am-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;align-items:start}
+.cn-root .sn-am .sn-am-grid.is-empty{display:none}
+.cn-root .sn-am .sn-am-grid > .sn-asset-card.sn-am-card{display:flex;flex-direction:row;align-items:center;gap:10px;min-width:0;padding:6px 8px;border-radius:12px;background:var(--sp-fill-1);text-align:left;transition:background-color var(--sp-duration-fast) var(--sp-ease-out),transform var(--sp-duration-base) var(--sp-ease-out)}
+.cn-root .sn-am .sn-am-grid > .sn-asset-card.sn-am-card:hover{background:var(--sp-fill-2)}
+.cn-root .sn-am .sn-am-grid > .sn-asset-card.sn-am-card.on{background:var(--sp-fill-2);box-shadow:var(--sp-shadow-float)}
+.cn-root .sn-am .sn-am-grid > .sn-asset-card.sn-am-card:active{transform:scale(.985)}
+.cn-root .sn-am .sn-am-card .sn-am-card-thumb{width:52px;height:52px;flex:none;border-radius:10px;background:var(--sp-fill-2);box-shadow:none;display:grid;place-items:center;overflow:hidden}
+.cn-root .sn-am .sn-am-card:hover .sn-am-card-thumb,
+.cn-root .sn-am .sn-am-card.on .sn-am-card-thumb{background:var(--sp-fill-3);box-shadow:none}
+.cn-root .sn-am .sn-am-card .sn-am-card-thumb .sn-thumb{width:100%!important;height:100%!important;border-radius:10px;background:var(--sp-fill-1)}
+.cn-root .sn-am .sn-am-card .sn-am-card-thumb .sn-asset-art svg.i{width:22px!important;height:22px!important;stroke-width:1.2}
+.cn-root .sn-am .sn-am-card .sn-am-card-meta{display:flex;flex-direction:column;gap:1px;min-width:0;padding:0;flex:1}
+.cn-root .sn-am .sn-am-card .sn-am-card-meta b{font:500 13px/18px var(--sp-font);color:var(--sp-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .sn-am .sn-am-card .sn-am-card-meta small{font:400 12px/16px var(--sp-font);color:var(--sp-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cn-root .sn-am-card-shots{display:block;font:400 11px/15px var(--sp-mono);letter-spacing:.01em;color:var(--sp-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+/* ---------- 资产编辑区 ---------- */
+.cn-root .sn-am-editor{gap:16px;border-radius:16px;background:var(--sp-fill-1);padding:14px 16px;box-shadow:none}
+.cn-root .sn-am-editor .sn-asset-editor-media{width:104px;gap:8px}
+.cn-root .sn-am-editor .sn-asset-ph{width:104px;height:104px;border-radius:14px;background:var(--sp-fill-2)}
+.cn-root .sn-am-editor .sn-am-src{font:400 11px/15px var(--sp-font);color:var(--sp-ink-3);text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:104px}
+.cn-root .sn-am-editor .sn-am-editor-main{gap:8px}
+.cn-root .sn-am-editor-top{display:flex;align-items:center;gap:8px;min-width:0}
+.cn-root .sn-am-editor-top .sn-asset-name{flex:1;min-width:0;font-weight:500}
+.cn-root .sn-am-kind-tag{flex:none;font:400 11px/1 var(--sp-mono);letter-spacing:.02em;color:var(--sp-ink-3);background:var(--sp-fill-1);padding:5px 7px;border-radius:6px}
+.cn-root .sn-am-editor .sn-asset-actions{gap:6px;align-items:center}
+.cn-root .sn-am-editor .sn-asset-actions .sn-ghost-btn:disabled{opacity:.42;cursor:not-allowed}
+.cn-root .sn-am-usage-label{font:400 12px/18px var(--sp-font);color:var(--sp-ink-3)}
+.cn-root .sn-am-editor .sn-usage-chip{height:24px;padding:0 8px;border-radius:6px;background:var(--sp-fill-2);color:var(--sp-ink-2)}
+
+/* ---------- 应用镜头弹层补充 ---------- */
+.cn-root .sn-asset-apply .sn-am-apply-head{display:flex;align-items:center;gap:8px}
+.cn-root .sn-asset-apply .sn-am-apply-head .sp{flex:1}
+.cn-root .sn-asset-apply .sn-am-apply-head .tnum{color:var(--sp-ink-3);font:400 11px/1 var(--sp-mono)}
+.cn-root .sn-apply-actions{align-items:center;flex-wrap:wrap}
+.cn-root .sn-apply-actions .linkbtn:disabled{opacity:.42;cursor:not-allowed}
+.cn-root .sn-apply-actions .linkbtn:disabled:hover{background:transparent;color:var(--sp-ink-2)}
+
+/* ---------- 从剧本提取资产弹窗 ---------- */
+.cn-root .modal-bg.sn-config-modal.sn-am-extract-modal{-webkit-backdrop-filter:var(--sp-material-thin);backdrop-filter:var(--sp-material-thin)}
+.cn-root .modal.sn-config-modal.sn-am-extract-modal{width:min(780px,100%);max-height:min(88vh,900px);display:flex;flex-direction:column;padding:20px 22px 18px;border-radius:16px;background:color-mix(in srgb,var(--sp-solid) 92%,transparent);-webkit-backdrop-filter:var(--sp-material-thick);backdrop-filter:var(--sp-material-thick);box-shadow:var(--sp-shadow-dialog);color:var(--sp-ink)}
+.cn-root .sn-am-extract{display:flex;flex-direction:column;gap:12px;min-height:0;flex:1}
+.cn-root .sn-am-extract-total{font:400 12px/16px var(--sp-mono);color:var(--sp-ink-3);margin-right:4px}
+.cn-root .sn-am-extract-body{display:flex;flex-direction:column;gap:10px;overflow:auto;max-height:min(58vh,620px);min-height:0;padding-right:4px;scrollbar-width:thin}
+.cn-root .sn-am-cand-list{display:flex;flex-direction:column;gap:8px}
+.cn-root .sn-am-cand{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:12px;background:var(--sp-fill-1);transition:background-color var(--sp-duration-fast) var(--sp-ease-out)}
+.cn-root .sn-am-cand.on{background:var(--sp-fill-2)}
+.cn-root .sn-am-cand-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cn-root .sn-am-check{display:grid;place-items:center;width:20px;height:20px;flex:none;cursor:pointer}
+.cn-root .sn-am-check input{width:14px;height:14px;margin:0}
+.cn-root .sn-am-cand .sn-field{min-height:30px;height:30px;padding:5px 9px;font-size:12px;line-height:18px;background:var(--sp-solid)}
+.cn-root .sn-am-cand .sn-field:hover,
+.cn-root .sn-am-cand .sn-field:focus{background:color-mix(in srgb,var(--sp-solid) 92%,var(--sp-ink) 8%)}
+.cn-root .sn-am-cand-name{flex:1;min-width:140px;font-weight:500}
+.cn-root .sn-am-cand-kind{flex:none;width:78px;padding-right:24px;appearance:none;-webkit-appearance:none;background-image:var(--select-caret);background-repeat:no-repeat;background-position:calc(100% - 8px) 50%;background-size:10px 10px;cursor:pointer}
+.cn-root .sn-am-cand-desc{width:100%}
+.cn-root .sn-am-badge{flex:none;font:400 11px/1 var(--sp-mono);letter-spacing:.02em;color:var(--sp-ink-2);background:var(--sp-fill-2);padding:5px 7px;border-radius:6px;white-space:nowrap}
+.cn-root .sn-am-cand-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.cn-root .sn-am-merge{display:inline-flex;align-items:center;gap:6px;min-width:0;font:400 12px/16px var(--sp-font);color:var(--sp-ink-3)}
+.cn-root .sn-am-merge .sn-field{width:auto;max-width:200px;min-width:120px;padding-right:24px;appearance:none;-webkit-appearance:none;background-image:var(--select-caret);background-repeat:no-repeat;background-position:calc(100% - 8px) 50%;background-size:10px 10px;cursor:pointer}
+.cn-root .sn-am-evidence{font:400 12px/16px var(--sp-font);color:var(--sp-ink-3);min-width:0;overflow-wrap:anywhere}
+.cn-root .sn-am-evidence.muted{color:var(--sp-ink-4)}
+.cn-root .sn-am-cand-shots{display:flex;flex-direction:column;gap:6px}
+.cn-root .sn-am-cand-shots-head{display:flex;align-items:center;gap:6px;font:400 12px/16px var(--sp-font);color:var(--sp-ink-2)}
+.cn-root .sn-am-cand-shots-head .sp{flex:1}
+.cn-root .sn-am-cand-shots-head .tnum{font:400 11px/1 var(--sp-mono);color:var(--sp-ink-3)}
+.cn-root .sn-am-cand-shots-head .linkbtn{padding:3px 6px;font-size:12px}
+.cn-root .sn-am-shot-chips{display:flex;flex-wrap:wrap;gap:5px}
+.cn-root .sn-am-shot-chip{display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:6px;background:var(--sp-fill-1);color:var(--sp-ink-3);font:400 12px/1 var(--sp-font);transition:background-color var(--sp-duration-fast) var(--sp-ease-out),color var(--sp-duration-fast) var(--sp-ease-out)}
+.cn-root .sn-am-shot-chip:hover{background:var(--sp-fill-2);color:var(--sp-ink)}
+.cn-root .sn-am-shot-chip.on{background:var(--sp-accent);color:var(--sp-on-accent);font-weight:500}
+.cn-root .sn-am-shot-chip.ev:not(.on)::after{content:"";display:inline-block;width:4px;height:4px;border-radius:50%;background:var(--sp-success);margin-left:4px}
+.cn-root .sn-am-extract-empty{padding:18px;font-size:12px}
+.cn-root .sn-am-ai-panel{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:12px;background:var(--sp-fill-1)}
+.cn-root .sn-am-ai-scope{display:flex;flex-direction:column;gap:4px;min-width:0}
+.cn-root .sn-am-ai-scope b{font:500 12px/16px var(--sp-font);color:var(--sp-ink)}
+.cn-root .sn-am-ai-scope > span{font:400 12px/18px var(--sp-font);color:var(--sp-ink-3);overflow-wrap:anywhere}
+.cn-root .sn-am-scope-detail{font:400 12px/18px var(--sp-font);color:var(--sp-ink-2)}
+.cn-root .sn-am-scope-detail summary{display:inline-flex;align-items:center;gap:4px;list-style:none;cursor:pointer;padding:3px 4px;border-radius:6px;color:var(--sp-ink-2)}
+.cn-root .sn-am-scope-detail summary::-webkit-details-marker{display:none}
+.cn-root .sn-am-scope-detail summary:hover{background:var(--sp-fill-1);color:var(--sp-ink)}
+.cn-root .sn-am-scope-detail summary svg.i{transition:transform var(--sp-duration-fast) var(--sp-ease-out)}
+.cn-root .sn-am-scope-detail[open] summary svg.i{transform:rotate(180deg)}
+.cn-root .sn-am-scope-detail pre{margin:6px 0 0;max-height:150px;overflow:auto;padding:8px 10px;border-radius:8px;background:var(--sp-solid);color:var(--sp-ink-2);font:400 11px/17px var(--sp-mono);white-space:pre-wrap;overflow-wrap:anywhere;scrollbar-width:thin}
+.cn-root .sn-am-ai-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.cn-root .sn-am-extract-foot{align-items:center;gap:8px;flex-wrap:wrap}
+.cn-root .sn-am-extract-foot .sp{flex:1}
+.cn-root .sn-am-count{font:400 12px/16px var(--sp-mono);color:var(--sp-ink-3)}
+.cn-root .sn-am-extract .btn{height:30px;padding:0 11px;font-size:12px}
+
+@media (max-width:760px){
+  .cn-root .sn-am .sn-am-grid{grid-template-columns:1fr}
+  .cn-root .sn-am-editor{flex-direction:column}
+  .cn-root .sn-am-editor .sn-asset-editor-media{width:100%;flex-direction:row;align-items:center;flex-wrap:wrap}
+  .cn-root .modal.sn-config-modal.sn-am-extract-modal{width:calc(100vw - 24px);max-height:92vh;padding:16px}
+  .cn-root .sn-am-cand-kind{width:72px}
+}
+@media (prefers-reduced-motion:reduce){
+  .cn-root .sn-am-card,.cn-root .sn-am-card-shots,.cn-root .sn-am-cand,.cn-root .sn-am-shot-chip,.cn-root .sn-am-scope-detail summary svg.i{transition:none}
+}
