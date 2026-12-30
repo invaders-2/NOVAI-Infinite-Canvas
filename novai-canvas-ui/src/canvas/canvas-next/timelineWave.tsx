@@ -46,6 +46,8 @@ export function peaksOf(url: string): Promise<Peaks | null> {
     } catch { return null; }
   })();
   cache.set(url, job);
+  // 解码失败（并发解码太多 / 临时错误）不留缓存，下次还能重试；成功结果才长期缓存
+  void job.then((pk) => { if (!pk && cache.get(url) === job) cache.delete(url); });
   if (cache.size > MAX_ENTRIES) { const first = cache.keys().next().value; if (first && first !== url) cache.delete(first); }
   return job;
 }

@@ -5105,3 +5105,84 @@ body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 .cn-root .tle-studio.tle-blank .tle-hint .pill{display:none}
 
 .cn-root .tle-studio .tle-zoom{min-width:34px;text-align:right;font-size:11px;color:var(--fg3);flex:none;font-variant-numeric:tabular-nums}
+
+/* ===== P0 第三轮返工：深色工作区层级 / 媒体资源 / 联动设置多选 / 轨道显示 ===== */
+.cn-root:not([data-theme=light]) .tle-studio{--bg:#18191d;--tle-surface:#15161a;--fg2:#b7b7be;--fg3:#94949c;background:#121316;color:#f2f2f4}
+.cn-root:not([data-theme=light]) .tle-studio .tle-top{background:#121316}
+.cn-root:not([data-theme=light]) .tle-studio .tle-nav{background:#121316}
+.cn-root:not([data-theme=light]) .tle-studio .tle-main{background:#15161a}
+.cn-root:not([data-theme=light]) .tle-studio .tle-side{background:#1a1b1f}
+.cn-root:not([data-theme=light]) .tle-studio .tle-stage{background:#202127}
+.cn-root:not([data-theme=light]) .tle-studio .tle-mon{background:#0c0d0f}
+.cn-root:not([data-theme=light]) .tle-studio.tle-blank .tle-mon{background:#1c1d22}
+.cn-root:not([data-theme=light]) .tle-studio .tle-bottom{background:#131417}
+.cn-root:not([data-theme=light]) .tle-studio .tle-tbar{background:#1b1c20}
+.cn-root:not([data-theme=light]) .tle-studio .tle-bottom .tle-lanes{background:#15161a}
+.cn-root:not([data-theme=light]) .tle-studio .tle-lab,.cn-root:not([data-theme=light]) .tle-studio .tle-ruler,.cn-root:not([data-theme=light]) .tle-studio .tle-ruler-lab{background:#15161a}
+.cn-root:not([data-theme=light]) .tle-studio .tle-lab,.cn-root:not([data-theme=light]) .tle-studio .tle-ruler-lab{color:#a8a8b0}
+.cn-root:not([data-theme=light]) .tle-studio .tle-tick{color:#a3a3ab}
+.cn-root:not([data-theme=light]) .tle-studio .tle-tbtn,.cn-root:not([data-theme=light]) .tle-studio .tle-tb-left .ib,.cn-root:not([data-theme=light]) .tle-studio .tle-tb-right .ib,.cn-root:not([data-theme=light]) .tle-studio .tle-sw-ic{color:#bcbcc4}
+.cn-root:not([data-theme=light]) .tle-studio .tle-nav button{color:#a9a9ad}
+.cn-root:not([data-theme=light]) .tle-studio .tle-nav button:hover{background:rgba(255,255,255,.07);color:#f2f2f4}
+.cn-root:not([data-theme=light]) .tle-studio .tle-nav button[aria-pressed=true]{background:rgba(255,255,255,.12);color:#fff}
+.cn-root:not([data-theme=light]) .tle-studio .tle-project-name{color:#f2f2f4}
+.cn-root:not([data-theme=light]) .tle-studio .tle-save{color:#9a9aa2}
+.cn-root:not([data-theme=light]) .tle-studio .tle-zoom{color:#9a9aa2}
+.cn-root:not([data-theme=light]) .tle-studio .tle-tb-center .tle-tc{color:#f2f2f4}
+.cn-root:not([data-theme=light]) .tle-studio .tle-tb-center .tle-total{color:#a3a3ab}
+.cn-root:not([data-theme=light]) .tle-studio .tle-side{color:#eaeaee}
+.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-num,.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-sel,.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-input,.cn-root:not([data-theme=light]) .tle-studio .tle-side .pill{background:rgba(255,255,255,.07);color:#f0f0f3}
+.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-seg{background:rgba(255,255,255,.06)}
+.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-seg button{color:#b7b7be}
+.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-seg button.on{background:rgba(255,255,255,.14);color:#fff}
+.cn-root:not([data-theme=light]) .tle-studio .tle-studio .tle-mon{padding:46px 22px 18px}
+/* 媒体资源：LibTV 式标签 + 上传图标整合，方形缩略图保留完整主体 */
+.cn-root .tle-studio .tle-lib-tabs{gap:12px;align-items:center;min-height:30px;font-size:13px}
+.cn-root .tle-studio .tle-lib-tabs button{font-size:13px;padding:5px 0}
+.cn-root .tle-studio .tle-lib-tabs button:last-child{width:30px;height:30px;border-radius:8px;background:rgba(var(--ink),.06);display:grid;place-items:center;margin-left:auto;color:var(--fg2)}
+.cn-root .tle-studio .tle-lib-tabs button:last-child:hover{background:rgba(var(--ink),.12);color:var(--fg)}
+.cn-root .tle-studio .tle-lib-grid{grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:12px 10px}
+.cn-root .tle-studio .tle-lib-thumb,.cn-root .tle-studio .tle-preset i{aspect-ratio:1/1;border-radius:10px;background:rgba(var(--ink),.055)}
+.cn-root .tle-studio .tle-lib-grid[data-examples] .tle-preset i{aspect-ratio:1}
+.cn-root .tle-studio .tle-lib-thumb img{object-fit:contain;background:rgba(var(--ink),.03)}
+.cn-root .tle-studio .tle-lib-thumb canvas{object-fit:contain;width:100%;height:100%;position:absolute;inset:0}
+.cn-root .tle-studio .tle-lib-thumb small{top:5px;left:5px;bottom:auto;background:rgba(20,20,22,.72);color:#fff;border-radius:5px;padding:2px 5px}
+.cn-root .tle-studio .tle-lib-thumb time{bottom:5px;right:5px;background:rgba(20,20,22,.72);color:#fff;border-radius:5px;padding:2px 5px}
+.cn-root .tle-studio .tle-lib-name{font-size:11.5px;color:var(--fg2);display:flex;align-items:center;gap:4px}
+.cn-root .tle-studio .tle-lib-filter label{height:30px;border-radius:9px}
+/* 联动设置弹层：多选 + 取消/确定 */
+.cn-root .tle-linkpop{width:330px;padding:14px 14px 12px}
+.cn-root .tle-linkpop .mh{padding:0 2px 6px;font-size:13px;font-weight:600;color:var(--fg)}
+.cn-root .tle-linkpop-desc{padding:0 2px 12px;margin:0;font-size:11.5px;line-height:1.6;color:var(--fg2);white-space:normal}
+.cn-root .tle-linkpop-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;padding:0 0 14px}
+.cn-root .tle-linkpick{display:flex;flex-direction:column;align-items:center;gap:6px;padding:7px 2px 5px;border-radius:10px;font-size:11px;color:var(--fg2);background:transparent;transition:background .15s,color .15s;min-width:0}
+.cn-root .tle-linkpick-ic{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;background:rgba(var(--ink),.06);color:var(--fg2);transition:background .15s,color .15s}
+.cn-root .tle-linkpick:hover:not(:disabled){color:var(--fg)}
+.cn-root .tle-linkpick:hover:not(:disabled) .tle-linkpick-ic{background:rgba(var(--ink),.1)}
+.cn-root .tle-linkpick.on{color:var(--hi);font-weight:600}
+.cn-root .tle-linkpick.on .tle-linkpick-ic{background:rgba(var(--ink),.17);color:var(--hi)}
+.cn-root .tle-linkpick:disabled{opacity:.48;cursor:default}
+.cn-root .tle-linkpick em{font-style:normal;font-size:9.5px;color:var(--fg3);font-weight:400;line-height:1}
+.cn-root .tle-linkpop-foot{display:flex;gap:8px;justify-content:flex-end}
+.cn-root .tle-linkpop-foot .pill{height:30px;padding:0 18px;border-radius:9px;background:rgba(var(--ink),.08);color:var(--fg);font-size:12px}
+.cn-root .tle-linkpop-foot .pill:hover{background:rgba(var(--ink),.13)}
+.cn-root .tle-linkpop-foot .pill.strong{background:var(--solid);color:var(--on-solid);font-weight:600}
+.cn-root .tle-linkpop-foot .pill.strong:hover{background:var(--solid);opacity:.88}
+/* 轨道显示菜单 */
+.cn-root .tle-tracksmenu{width:300px}
+.cn-root .tle-tracksmenu .mi[aria-pressed=true]{color:var(--hi)}
+.cn-root[data-theme=light] .tle-linkpop-desc{color:var(--fg2)}
+/* 连续缩放期间：只保留轻量色块 + 文字，暂停背景图 / 波形 / 胶片绘制，停手后立即恢复清晰缩略图 */
+.cn-root .tle-zooming .tle-clip{background-image:none!important;transition:none!important}
+.cn-root .tle-zooming .tle-clip .tle-fs,.cn-root .tle-zooming .tle-clip .tle-wavewrap,.cn-root .tle-zooming .tle-clip .tle-kfd,.cn-root .tle-zooming .tle-clip .tle-badge,.cn-root .tle-zooming .tle-clip .tle-tr,.cn-root .tle-zooming .tle-clip .tle-fade{display:none!important}
+.cn-root .tle-zooming .tle-va canvas{display:none!important}
+.cn-root .tle-zooming .tle-va{background-image:none!important}
+/* 连续缩放轻量层：每轨一层 transform 缩放，只渲染色块不渲染胶片与波形 */
+.cn-root .tle-zlayer{position:absolute;top:0;bottom:0;pointer-events:none;z-index:1;will-change:transform}
+.cn-root .tle-zbar{position:absolute;top:0;bottom:0;border-radius:4px;background:#4b4b4d;opacity:.82}
+.cn-root .tle-zbar.k-overlay{background:#525357}
+.cn-root .tle-zbar.k-audio{background:#454648}
+.cn-root .tle-zbar.k-subtitle{background:#585552}
+.cn-root .tle-zbar.k-text{background:#5b5956}
+.cn-root .tle-zbar.k-vaudio{background:#3d3e40}
+.cn-root .tle-zbar.on{background:#77777c;opacity:1}

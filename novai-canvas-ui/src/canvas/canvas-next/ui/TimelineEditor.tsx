@@ -52,7 +52,7 @@ import { mentionToken } from "../mentions";
 import { addFiles } from "../actions";
 import { addToTimeline, clipable, clipFromNode, syncTimelineEdges } from "../playlist";
 import { closePop, modalOpen, openModal, openPop, popOpen } from "./overlay";
-import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, needsCompositor, nextOf, prevOf, relinkAfterDelete, relinkAfterMove, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, parseTimecode, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_LEN, moveGroupTo, normalize, place, RATIOS, renderPlan, RESES, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
+import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, needsCompositor, nextOf, prevOf, relinkAfterEdit, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, parseTimecode, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_LEN, moveGroupTo, normalize, place, RATIOS, renderPlan, RESES, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
 import { grabThumb, recordWebM, TimelinePlayer, type SubStyle } from "../timelinePlayer";
 import { exportMp4Browser } from "../timelineExportMp4";
 import { exportProjectZip } from "../timelineInterchange";
@@ -70,7 +70,10 @@ const stop = (e: React.SyntheticEvent) => e.stopPropagation();
 const stopOnControl = (e: React.PointerEvent) => {
   if ((e.target as HTMLElement).closest("button,input,select,textarea,label")) e.stopPropagation();
 };
-const LAB = 96; // 轨道标签宽度（px）：轨型图标 + 显隐按钮 + 轨名 + 添加 + 锁定，片段从它右边开始
+const LAB = 96;
+/** 时间线缩放范围与默认适配：首次有素材时让实际内容占可用轨道宽度约 65%（60%–85% 区间内），短视频自动展开到可精细剪辑的级别 */
+const PPS_MIN = 0.01; const PPS_MAX = 800; const FIT_FILL = 0.65; // 下限 0.01 以容纳 1 小时项目一键适配显示全时段
+const autoFitPps = (total: number, viewWidth: number) => Math.max(PPS_MIN, Math.min(PPS_MAX, ((Math.max(160, viewWidth - LAB - 24)) * FIT_FILL) / Math.max(0.1, total))); // 轨道标签宽度（px）：轨型图标 + 显隐按钮 + 轨名 + 添加 + 锁定，片段从它右边开始
 const MEDIA_LABEL: Record<ClipMedia, string> = { video: "视频", audio: "音频", image: "图片" };
 const SHORT: Record<string, number> = { "720p": 720, "1080p": 1080, "2K": 1440, "4K": 2160 };
 /** 与 main.py 的 _FFMPEG_MISSING_MESSAGE 同一句：/api/timeline/render 缺 ffmpeg 时回 503 + detail.code=FFMPEG_MISSING */
@@ -162,7 +165,11 @@ type TlData = {
   /** P0：主轨磁吸 / 自动吸附(沿用 tlSnap) / 主轨联动 三个独立开关 */
   tlMagnet?: boolean; tlLink?: boolean; tlLinkOpts?: TlLinkOpts;
   tlTrackH?: TrackHeights; tlTimelineH?: number; tlQuickH?: number; tlSideW?: number;
+  /** 轨道自动收纳：默认空轨不占行；tlShowAll 展开全部；tlTrackShow 记住用户明确保留的空轨 */
+  tlShowAll?: boolean; tlTrackShow?: Partial<Record<Track | "vaudio", boolean>>;
   tlVolume?: number; tlPanel?: string; tlZoom?: number; tlAnnote?: Annot[];
+  /** 时间线缩放：tlPps 是用户主动调过的每像素秒数（用户意图）；tlZoomUser=true 时新增素材 / 切换视图都不重置 */
+  tlPps?: number; tlZoomUser?: boolean;
   tlBg?: string; tlPreviewQ?: string; tlExportQ?: string;
 };
 /** 重拍中的片段：存在节点数据里，弹窗关了、退出全屏、刷新画布后出片也照样换进时间线 */
@@ -272,6 +279,25 @@ const PANELS = [
 type Panel = typeof PANELS[number][0];
 type EditSession = { sel: Set<string>; t: number; pps: number; io: IO | null; loop: boolean; tool: Tool; left: number; vol?: number; panel?: Panel; heights?: Record<string, number>; tlH?: number; sideW?: number };
 
+/** 主轨联动设置弹层：独立多选 + 确定 / 取消（取消不改原始设置，确定一次性应用） */
+function LinkSettingsPopup({ initial, onApply, close }: { initial: Required<TlLinkOpts>; onApply: (v: TlLinkOpts) => void; close: () => void }) {
+  const [d, setD] = useState({ overlay: initial.overlay !== false, audio: initial.audio !== false, text: initial.text !== false, subtitle: initial.subtitle !== false });
+  const items: Array<[keyof typeof d, string, IconName]> = [["overlay", "画中画", "layers"], ["audio", "音频", "audio"], ["text", "文字", "edit"], ["subtitle", "字幕", "text"]];
+  return <div className="tle-menu tle-linkpop tle-linkmenu" data-tl-linkmenu>
+    <div className="mh">主轨联动设置</div>
+    <p className="tle-linkpop-desc">主轨片段移动或删除时，勾选的片段会随之一起移动或删除；锁定轨道始终不受影响。</p>
+    <div className="tle-linkpop-grid">
+      {items.map(([k, label, icon]) => <button key={k} type="button" className={"tle-linkpick" + (d[k] ? " on" : "")} data-linkopt={k} aria-pressed={!!d[k]} title={d[k] ? label + "：随主轨联动" : label + "：不联动"} onClick={() => setD((prev) => ({ ...prev, [k]: !prev[k] }))}>
+        <span className="tle-linkpick-ic"><Icon name={icon} size="s" /></span><span>{label}</span></button>)}
+      <button type="button" className="tle-linkpick soon" data-linkopt="color" disabled title="独立调色轨即将上线"><span className="tle-linkpick-ic"><Icon name="sparkle" size="s" /></span><span>调色</span><em>即将上线</em></button>
+    </div>
+    <div className="tle-linkpop-foot">
+      <button type="button" className="pill" data-linkopt-cancel onClick={close}>取消</button>
+      <button type="button" className="pill strong" data-linkopt-ok onClick={() => { onApply({ ...d }); close(); }}>确定</button>
+    </div>
+  </div>;
+}
+
 export function TimelineEditor({ node, full, onFull, dock, onDock, session, quick, onQuick, inlineOnly }: { quick?: boolean; onQuick?: () => void; dock?: boolean; onDock?: () => void; session?: React.MutableRefObject<EditSession | null>; node: CanvasNode; full?: boolean; onFull?: (on: boolean) => void; inlineOnly?: boolean }) {
   const ctl = useCtl(); const store = ctl.store; const doc = useS((s) => s.doc);
   const saving = useS((s) => s.saving);
@@ -332,7 +358,10 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const [previewFull, setPreviewFull] = useState(false); const previewFullRef = useRef(false); previewFullRef.current = previewFull;
   const fsScreen = useRef<HTMLCanvasElement>(null);
   const reviewScreen = useRef<HTMLCanvasElement>(null);
-  const [pps, setPps] = useState(initial?.pps ?? 36);
+  const [pps, setPps] = useState(() => Number(initial?.pps ?? meta.tlPps ?? 36) || 36);
+  /** 用户主动缩放过（按钮 / 滑杆 / 滚轮）后，加素材 / 改时长不再自动重置缩放 */
+  const userZoomRef = useRef<boolean>(!!meta.tlZoomUser);
+  const ppsRef = useRef(pps); ppsRef.current = pps;
   const wave = useWaveColor();
   const [drag, setDrag] = useState<Drag | null>(null);
   const [box, setBox] = useState<Box | null>(null);
@@ -456,7 +485,19 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const selPlaced = selOne ? tracks[trackOf(selOne)].find((p) => p.clip.id === selOne.id) : undefined;
   const hasEditableSelection = selClips.some((c) => !isLocked(c));
 
-  const commit = (next: Clip[]) => { store.snapshot(); store.updateNode(node.id, (n) => ({ ...n, clips: normalize(next) })); };
+  /** 主轨区间快照（id + 起止），用来判断本次编辑是否改动了主轨时间线 */
+  const mainSig = (list: Clip[]) => place(list, "video").map((p) => p.clip.id + "@" + r3s(p.start) + "-" + r3s(p.end)).join("|");
+  /**
+   * 统一编辑事务：先规范化（唯一 ID），若主轨起止/顺序发生变化，再对附属片段做一次归属映射（移动 / 裁短 / 删除 / 随分割切开）。
+   * 所有会改时间的操作都必须走这里，禁止在按钮处理里各自再加一次联动 delta。
+   */
+  const commit = (next: Clip[], opts?: { relink?: boolean; split?: Array<{ oldId: string; newId: string; cut: number }>; skipIds?: Iterable<string>; protectHidden?: Partial<Record<Track | "vaudio", boolean>> }) => {
+    const old = clips; let list = normalize(next);
+    if (opts?.relink !== false && mainSig(old) !== mainSig(list)) {
+      list = normalize(relinkAfterEdit(old, list, { linkOn, linkOpts: activeLinkOpts, locked, protectHidden: opts?.protectHidden, split: opts?.split, skipIds: opts?.skipIds, mkId: () => uid("clip") }));
+    }
+    store.snapshot(); store.updateNode(node.id, (n) => ({ ...n, clips: list }));
+  };
   const sugOf = () => (((store.node(node.id)?.data as TlData | undefined)?.tlSugs) || []) as Sug[];
   const setSugs = (list: Sug[]) => store.updateNode(node.id, (n) => ({ ...n, data: { ...((n.data as object) || {}), tlSugs: list.length ? list : undefined } }), { history: false });
   /** 采纳 / 忽略过的建议 3 秒后从数据里清掉（撤销快照里还留着那一份，⌘Z 照样回到 pending） */
@@ -599,16 +640,42 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
 
   /* ---------- 编辑操作 ---------- */
   const split = () => {
-    // 选中的片段压着播放头就只切它，否则切所有轨上压着播放头的片段
+    // 选中片段压着播放头：只切它（视频则只切主轨，并由事务联动附属轨）；否则切所有未锁定未隐藏的主轨视频
+    const editable = (c: Clip) => !isLocked(c) && !hidden[trackOf(c)];
     const picked = selOne && place(clips, trackOf(selOne)).some((q) => q.clip.id === selOne.id && t > q.start && t < q.end) ? selOne.id : undefined;
-    if (picked && selOne && isLocked(selOne)) { store.toast("选中的片段所在轨道已锁定"); return; }
-    const protectedClips = clips.filter((c) => isLocked(c) || hidden[trackOf(c)]);
-    const r0 = splitAt(clips.filter((c) => !isLocked(c)), t, picked, () => uid("clip"));
-    const r = { clips: normalize([...r0.clips, ...protectedClips]), made: r0.made };
-    if (!r.made.length) { store.toast("播放头要停在片段中间才能切开"); return; }
-    commit(r.clips); if (r.made.length === 1) setSel(new Set(r.made));
+    if (picked && selOne && !editable(selOne)) { store.toast(isLocked(selOne) ? "选中的片段所在轨道已锁定" : "选中的片段所在轨道已隐藏"); return; }
+    const mkId = () => uid("clip");
+    if (picked) {
+      const sc = clips.find((x) => x.id === picked)!; const tr = trackOf(sc);
+      if (tr === "video") {
+        const r0 = splitAt([sc], t, picked, mkId);
+        if (!r0.made.length) { store.toast("播放头要停在片段中间才能切开"); return; }
+        const left = r0.clips.find((x) => x.id === picked) || r0.clips.find((x) => x.id !== picked)!;
+        const right = r0.clips.find((x) => x.id !== picked)!;
+        const edited = clips.flatMap((x) => (x.id === picked ? [left, right] : [x]));
+        commit(edited, { split: [{ oldId: picked, newId: r0.made[0], cut: t }], protectHidden: { ...hidden } });
+        setSel(new Set(r0.made));
+        return;
+      }
+      // 字幕 / 文字 / 音频 / 画中画选中：只切这一段，不联动主轨
+      const r0 = splitAt([sc], t, picked, mkId);
+      if (!r0.made.length) { store.toast("播放头要停在片段中间才能切开"); return; }
+      commit(clips.flatMap((x) => (x.id === picked ? r0.clips : [x])), { relink: false });
+      setSel(new Set(r0.made));
+      return;
+    }
+    const editableMain = clips.filter((c) => trackOf(c) === "video" && editable(c));
+    const crossing = place(editableMain, "video").filter((p) => t > p.start + MIN_LEN && t < p.end - MIN_LEN).map((p) => p.clip.id);
+    if (!crossing.length) { store.toast("播放头要停在片段中间才能切开"); return; }
+    const r0 = splitAt(editableMain, t, undefined, mkId);
+    if (!r0.made.length) { store.toast("播放头要停在片段中间才能切开"); return; }
+    const splitMap = crossing.map((oldId, i) => ({ oldId, newId: r0.made[i], cut: t })).filter((x) => x.newId);
+    const edited = [...clips.filter((c) => !(trackOf(c) === "video" && editable(c))), ...r0.clips];
+    // 受保护的锁定/隐藏片段原样保留在 edited 里，既不会被切、也不会被重复追加
+    commit(edited, { split: splitMap, protectHidden: { ...hidden } });
+    if (r0.made.length === 1) setSel(new Set(r0.made));
   };
-  /** Q / E：把播放头所在片段的左边 / 右边剪掉（只改使用区间，源视频不动） */
+  /** Q / E：把播放头所在片段的左边 / 右边剪掉（只改使用区间，源视频不动）；主轨长度变化后走统一事务联动附属片段 */
   const trimTo = (side: "l" | "r") => {
     const c0 = selOne; const tracks: Track[] = c0 && trackOf(c0) !== "subtitle" ? [trackOf(c0)] : ["video", "audio"];
     const p = tracks.filter((tr) => !hidden[tr]).flatMap((tr) => place(clips, tr)).find((q) => (!c0 || trackOf(c0) === "subtitle" || q.clip.id === c0.id) && t > q.start + 0.05 && t < q.end - 0.05);
@@ -652,9 +719,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     const ids = new Set(selection.filter((c) => !isLocked(c)).map((c) => c.id));
     if (!ids.size) { if (selClips.length) store.toast("选中的片段所在轨道已锁定"); return; }
     const hadLocked = selection.some((c) => isLocked(c));
-    const removed = clips.filter((c) => !ids.has(c.id));
-    // 先删主轨，再按每个附属片段归属的主轨片段前后位置重算：锁定轨 / 跨镜头素材 / 独立素材不动
-    commit(relinkDelete(clips, removed));
+    // 删除主轨后由统一事务按归属重算：属于被删主轨的联动附属片段一起删，幸存主轨的附属片段随补位移动；锁定 / 跨镜头 / 独立素材不动
+    commit(clips.filter((c) => !ids.has(c.id)));
     setSel(new Set());
     if (hadLocked) store.toast("锁定轨道的片段已保留，未参与本次删除");
   };
@@ -680,11 +746,20 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     return () => window.removeEventListener("keydown", onWinKey, true);
   }, [store]);
   /** 批量改片段属性（多选时作用于全部选中） */
+  const TIMING_KEYS = ["speed", "start", "end", "inPoint", "outPoint", "srcDur"];
   const patchSel = (p: Partial<Clip>, history = false) => {
     // 只改当前选中的片段：调色是片段自身属性，不会顺带改动未选中的画中画或其它镜头
     const ids = new Set(selClips.filter((c) => !isLocked(c)).map((c) => c.id)); if (!ids.size) return;
+    let next = normalize(clips.map((c) => (ids.has(c.id) ? { ...c, ...p } : c)));
+    const timing = Object.keys(p).some((k) => TIMING_KEYS.includes(k));
+    const mainTouched = [...ids].some((id) => { const c = clips.find((x) => x.id === id); return c && trackOf(c) === "video"; });
+    if (timing && mainTouched) {
+      // 速度 / 入出点 / 时长变化会改变主轨区间：按统一事务联动附属片段；本次同时被手工修改的附属片段不二次套用联动
+      const skipIds = [...ids].filter((id) => { const c = clips.find((x) => x.id === id); return c && trackOf(c) !== "video"; });
+      next = normalize(relinkAfterEdit(clips, next, { linkOn, linkOpts: activeLinkOpts, locked, skipIds }));
+    }
     if (history) store.snapshot();
-    store.updateNode(node.id, (n) => ({ ...n, clips: ((n.clips || []) as Clip[]).map((c) => (ids.has(c.id) ? { ...c, ...p } : c)) }));
+    store.updateNode(node.id, (n) => ({ ...n, clips: next }));
   };
   /* ── 片段重拍（和 LibTV 同一套交互）：
    *   视频片段 → 在来源节点右边新建「原名-片段重拍」节点（来源视频连成它的参考视频），弹窗里是大预览 + 胶片条：
@@ -844,7 +919,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
             if (nextClips) {
               // 先消费任务再保存历史，撤销回填时不能再次触发同一任务。
               setPending(pendingOf().filter((job) => job.nodeId !== p.nodeId));
-              commit(nextClips);
+              commit(nextClips, { relink: false }); // spliceTake 保持主轨总时长不变，只是把同一镜头拆成多段替换
               setSel(new Set(nextClips.filter((x) => x.sourceNodeId === n.id).map((x) => x.id)));
               store.toast(`已替换 ${p.ranges.length} 个区间，其他画面保留原片`);
             } else store.toast("素材、时长或轨道状态不匹配，已保留原剪辑。可在画布查看重拍结果", 6000);
@@ -1029,12 +1104,12 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   /** 时间线右下角独立智能剪辑助手入口：与快捷工具区分，只接已实现能力，自然语言执行 P2 */
   const assistantMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <div className="tle-menu tle-assistant-menu" data-tl-assistant>
     <div className="mh">智能剪辑助手</div>
-    <p className="tle-assistant-note">当前可执行以下已实现的智能剪辑能力；完整自然语言指令剪辑（Agent）将在 P2 接入，本阶段不提供假输入框与假执行结果。</p>
+    <p className="tle-assistant-note">选择下面的快捷工具，完成粗剪、口播处理、字幕或分割；更多智能剪辑能力即将上线。</p>
     <button className="mi" data-assistant="rough" disabled={!!busy || !total} onClick={() => { close(); openSmart("rough"); }}><span className="ic"><Icon name="scissors" size="s" /></span><span className="tle-mi-t">智能粗剪<span className="d">识别切镜和停顿，试听后批量应用</span></span></button>
     <button className="mi" data-assistant="speech" disabled={!!busy || !total} onClick={() => { close(); openSmart("speech"); }}><span className="ic"><Icon name="mic" size="s" /></span><span className="tle-mi-t">口播自动处理<span className="d">转写字幕、筛选语气词 / 重复句 / 停顿</span></span></button>
     <button className="mi" data-assistant="subs" disabled={!!busy || !total} onClick={() => { close(); void aiSubs(); }}><span className="ic"><Icon name="text" size="s" /></span><span className="tle-mi-t">自动字幕<span className="d">整条时间线的人声转成带时间的字幕</span></span></button>
     <button className="mi" data-assistant="smart-split" disabled={!!busy || !total} onClick={() => { close(); void smartSplit(); }}><span className="ic"><Icon name="split" size="s" /></span><span className="tle-mi-t">智能分割<span className="d">按镜头切换点直接切开（可撤销）</span></span></button>
-    <div className="tle-menu-foot">自然语言 Agent 剪辑（P2）：尚未接入，不会模拟成功。</div>
+    <div className="tle-menu-foot">更多智能剪辑能力即将上线。</div>
   </div>, "up");
   /* ── 建议：采纳 / 忽略（卡片 120ms 收起，下面的片段按 160ms FLIP 补位） ── */
   const flipFrom = useRef<{ map: Map<string, number>; doc: unknown } | null>(null);
@@ -1198,23 +1273,28 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const toggleMagnet = () => {
     if (locked.video) { store.toast("画面主轨已锁定，请先解锁再切换主轨磁吸"); return; }
     const next = !magnetOn;
-    const result = clips.map((c) => {
-      const tr = trackOf(c);
-      if (tr !== "video") return c;
-      if (next) { const { start: _drop, ...rest } = c; return rest as Clip; }
-      const p = place(clips, "video").find((q) => q.clip.id === c.id);
-      return { ...c, start: r3s(p?.start ?? 0) };
-    });
+    let result: Clip[];
+    if (next) {
+      // 恢复磁吸：主轨按 order 重新首尾相接；每个附属片段按所属主轨片段的真实前后位置差补位（锁定/关闭联动/独立/跨镜头素材不动）
+      const cleared = clips.map((c) => { if (trackOf(c) !== "video") return c; const { start: _drop, ...rest } = c; return rest as Clip; });
+      result = normalize(relinkAfterEdit(clips, normalize(cleared), { linkOn, linkOpts: activeLinkOpts, locked }));
+    } else {
+      // 关闭磁吸：把当前主轨位置固化为 start，之后可自由留空隙
+      const placed = place(clips, "video");
+      result = normalize(clips.map((c) => {
+        if (trackOf(c) !== "video") return c;
+        const p = placed.find((q) => q.clip.id === c.id);
+        return { ...c, start: r3s(p?.start ?? 0) };
+      }));
+    }
     store.snapshot();
-    store.updateNode(node.id, (n) => ({ ...n, clips: normalize(result), data: { ...((n.data as object) || {}), tlMagnet: next } }));
-    store.toast(next ? "主轨磁吸已打开：画面主轨首尾相接（音频位置不变）" : "主轨磁吸已关闭：画面主轨可留空隙（音频位置不变）", 3000);
+    store.updateNode(node.id, (n) => ({ ...n, clips: result, data: { ...((n.data as object) || {}), tlMagnet: next } }));
+    store.toast(next ? "主轨磁吸已打开：画面主轨首尾相接，联动的字幕与素材已同步补位" : "主轨磁吸已关闭：画面主轨可留空隙（音频位置不变）", 3000);
   };
   const toggleLink = () => setMetaLive({ tlLink: !linkOn });
   const setLinkOpt = (key: keyof TlLinkOpts, value: boolean) => setMetaLive({ tlLinkOpts: { ...linkOpts, [key]: value } });
-  /** 当前主轨联动选项（调色没有独立轨道，属 P1，不参与联动） */
+  /** 当前主轨联动选项（调色没有独立轨道，暂不参与联动） */
   const activeLinkOpts = { overlay: linkOpts.overlay, audio: linkOpts.audio, text: linkOpts.text, subtitle: linkOpts.subtitle };
-  const relinkMove = (oldClips: Clip[], nextClips: Clip[]) => normalize(relinkAfterMove(oldClips, nextClips, { linkOn, linkOpts: activeLinkOpts, locked }));
-  const relinkDelete = (oldClips: Clip[], nextClips: Clip[]) => normalize(relinkAfterDelete(oldClips, nextClips, { linkOn, linkOpts: activeLinkOpts, locked }));
 
   /* ── 复制粘贴 / 智能分割 ── */
   const copySel = () => {
@@ -1273,7 +1353,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         const before = next.length; next = splitPictures(next, at); madeCount += Math.max(0, next.length - before);
       }
       if (!madeCount) { store.toast("没有找到可分割的位置"); return; }
-      commit(next);
+      commit(next, { relink: false }); // 只切开画面片段，主轨起止与总时长不变
       store.toast(`智能分割完成：新增 ${madeCount} 个片段 · 撤销`, 4000, () => store.undo());
     } finally { setBusy(null); }
   };
@@ -1282,6 +1362,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const TEXT_DEFAULT = { fontSize: 6, fontWeight: 600, textColor: "#ffffff", strokeColor: "#000000", strokeWidth: 0, bgColor: "#000000", bgAlpha: 0, bgRadius: 8, bgBlur: 0, letterSpacing: 0, lineHeight: 1.3, maxWidth: 80, opacity: 100, align: "center" as const, animIn: "none", animOut: "none", animLoop: "none" };
   const addText = () => {
     if (locked.text || hidden.text) { store.toast("请先显示并解锁文字轨"); return; }
+    keepTrack("text");
     const at = r3s(Math.min(t, Math.max(0, total - 0.2)));
     const c: Clip = { id: uid("txt"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 3, order: 9999, type: "text", text: "双击编辑文字", start: at, end: r3s(at + 3), tf: { x: 0.5, y: 0.5, s: 1, o: 1, r: 0 }, ...TEXT_DEFAULT };
     commit([...clips, c]); setSel(new Set([c.id]));
@@ -1381,6 +1462,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const toggleLayer = (c: Clip) => {
     if (isLocked(c) || locked[trackOf(c) === "overlay" ? "video" : "overlay"]) { store.toast("轨道已锁定"); return; }
     const p = placedOf(c);
+    if (trackOf(c) !== "overlay") keepTrack("overlay");
     commit(clips.map((x) => (x.id !== c.id ? x : trackOf(x) === "overlay" ? { ...x, layer: undefined, start: undefined, tf: undefined, kf: undefined, order: 9999 } : { ...x, layer: "overlay", start: p ? p.start : t, trans: "none", transMs: 0 })));
   };
   /** 在预览里直接拖动选中的画面片段（改位置），滚轮缩放 */
@@ -1461,13 +1543,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     addEventListener("pointermove", move); addEventListener("pointerup", up);
   };
   const zoomMon = (v: number) => { const x = Math.max(50, Math.min(200, Math.round(v))); setMonZoom(x); setMetaLive({ tlZoom: x }); };
-  const openLinkMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <div className="tle-menu tle-linkmenu" data-tl-linkmenu>
-    <div className="mh">主轨联动 · 跟随主轨移动和删除</div>
-    {([["overlay", "画中画"], ["audio", "音频"], ["text", "文字"], ["subtitle", "字幕"]] as Array<[keyof TlLinkOpts, string]>).map(([k2, label]) => <button key={k2} className="mi" data-linkopt={k2} onClick={() => { close(); setLinkOpt(k2, !linkOpts[k2]); }}>
-      <span className="ic"><Icon name={linkOpts[k2] ? "check" : "x"} size="s" /></span><span className="tle-mi-t">{label}</span><span className="k">{linkOpts[k2] ? "已联动" : "不联动"}</span></button>)}
-    <button className="mi" data-linkopt="color" disabled title="独立调色轨属于 P1，本轮未实现"><span className="ic"><Icon name="x" size="s" /></span><span className="tle-mi-t">独立调色轨<span className="d">P1 暂未实现：当前修改镜头颜色只作用于选中片段</span></span><span className="k">未实现</span></button>
-    <div className="tle-menu-foot">主轨磁吸、自动吸附、主轨联动是三个独立开关；锁定轨道不参与联动</div>
-  </div>, "up");
+  const openLinkMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <LinkSettingsPopup initial={{ overlay: linkOpts.overlay !== false, audio: linkOpts.audio !== false, text: linkOpts.text !== false, subtitle: linkOpts.subtitle !== false, color: false }} close={close} onApply={(next) => setMetaLive({ tlLinkOpts: next })} />, "up");
   // React 的 onWheel 挂在 passive 监听上，preventDefault 不生效还会刷警告；改由下面这条原生非 passive 监听负责阻止页面滚动
   useEffect(() => {
     const el = mon.current; if (!el) return;
@@ -1486,6 +1562,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const addSource = (s: CanvasNode, overlay = false) => {
     const dest = overlay ? "overlay" : s.kind === "audio" ? "audio" : "video";
     if (locked[dest] || hidden[dest]) { store.toast("请先显示并解锁目标轨道"); return; }
+    if (dest !== "video") keepTrack(dest);
     const c0 = clipFromNode(s);
     // 音频轨独立定位：新音频接在现有音频片段末尾（不覆盖已有配乐，也不受主轨磁吸影响）
     const audioStart = s.kind === "audio" && !overlay ? r3s(place(clips, "audio").reduce((m, q) => Math.max(m, q.end), 0)) : 0;
@@ -1514,6 +1591,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   };
   const addSub = () => {
     if (locked.subtitle || hidden.subtitle) { store.toast("请先显示并解锁字幕轨"); return; }
+    keepTrack("subtitle");
     const at = Math.min(t, Math.max(0, total - 0.5)); const c: Clip = { id: uid("sub"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 2, order: 9999, type: "subtitle", text: "新字幕", start: Math.round(at * 10) / 10, end: Math.round((at + 2) * 10) / 10 };
     commit([...clips, c]); setSel(new Set([c.id]));
   };
@@ -1553,28 +1631,38 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   /* ---------- 拖动 ---------- */
   const scaleOf = () => { const el = lanes.current; if (!el) return 1; const r = el.getBoundingClientRect(); return r.width / Math.max(1, el.offsetWidth); };
   const timeAt = (clientX: number) => { const el = lanes.current!; const r = el.getBoundingClientRect(); return ((clientX - r.left) / scaleOf() + el.scrollLeft - LAB) / pps; };
-  const fitPps = Math.max(0.001, Math.min(240, (viewWidth - LAB - 24) / Math.max(2, total)));
+  const fitPps = Math.max(0.001, autoFitPps(total, viewWidth));
   /** 滚轮连续缩放时按帧合并：一帧只更新一次缩放，避免每个 wheel 事件都让整条时间线重渲染 */
-  const zoomTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const zoomFrame = useRef<number | null>(null);
   const zoomJob = useRef<{ pps: number; left: number } | null>(null);
   const [zoomBusy, setZoomBusy] = useState(false);
+  /** 连续缩放开始时的基准 pps：缩放期间轨道只渲染 100 个左右的轻量色块，用一层 transform 缩放，停手后再恢复真实胶片 / 波形 */
+  const [zoomBase, setZoomBase] = useState(0); const zoomBusyRef = useRef(false);
   const zoomBusyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const markZoomBusy = () => {
+    if (!zoomBusyRef.current) { zoomBusyRef.current = true; setZoomBase(ppsRef.current || 36); }
     setZoomBusy(true);
     if (zoomBusyTimer.current) clearTimeout(zoomBusyTimer.current);
-    zoomBusyTimer.current = setTimeout(() => setZoomBusy(false), 180);
+    zoomBusyTimer.current = setTimeout(() => {
+      zoomBusyRef.current = false; setZoomBase(0); setZoomBusy(false);
+      // 连续缩放停手后再把用户缩放意图写进节点数据（不在每个滚轮事件里写 store）
+      setMetaLive({ tlZoomUser: userZoomRef.current, tlPps: userZoomRef.current ? Math.round(ppsRef.current * 1000) / 1000 : undefined });
+    }, 180);
   };
-  useEffect(() => () => { if (zoomTimer.current) clearTimeout(zoomTimer.current); if (zoomBusyTimer.current) clearTimeout(zoomBusyTimer.current); }, []);
+  useEffect(() => () => { if (zoomFrame.current != null) cancelAnimationFrame(zoomFrame.current); if (zoomBusyTimer.current) clearTimeout(zoomBusyTimer.current); }, []);
   // 片段卡片用稳定的回调 + memo：拖动 / 选中变化时只重渲染真正变化的片段
   const dragRef = useRef<(e: React.PointerEvent, id: string, mode: Drag["mode"]) => void>(() => {});
   const menuRef = useRef<(e: React.MouseEvent, id: string) => void>(() => {});
   const onClipDown = useCallback((e: React.PointerEvent, id: string, mode: Drag["mode"]) => dragRef.current(e, id, mode), []);
   const onClipMenu = useCallback((e: React.MouseEvent, id: string) => menuRef.current(e, id), []);
+  const enterUserZoom = () => { if (!userZoomRef.current) { userZoomRef.current = true; setMetaLive({ tlZoomUser: true }); } };
   const zoomTimeline = (factor: number, clientX?: number) => {
     const el = lanes.current; if (!el) return;
+    enterUserZoom();
     markZoomBusy();
-    const base = zoomJob.current?.pps ?? pps;
-    const next = Math.max(Math.min(8, fitPps), Math.min(240, base * factor)); if (next === base) return;
+    const base = zoomJob.current?.pps ?? ppsRef.current;
+    const lo = Math.min(fitPps, PPS_MIN);
+    const next = Math.max(lo, Math.min(PPS_MAX, base * factor)); if (Math.abs(next - base) < 1e-6) return;
     const r = el.getBoundingClientRect();
     const head = LAB + t * base - el.scrollLeft;
     const offset = clientX == null
@@ -1583,18 +1671,42 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     const anchorTime = (el.scrollLeft + offset - LAB) / base;
     const left = Math.max(0, LAB + anchorTime * next - offset);
     if (clientX == null) {
-      // 按钮 / 滑杆是离散操作：立即生效，点击后的读数与状态一致
-      setPps(next); requestAnimationFrame(() => { el.scrollLeft = left; }); return;
+      // 按钮 / 滑杆：立即生效，点击后的读数与状态一致
+      ppsRef.current = next; setPps(next); requestAnimationFrame(() => { el.scrollLeft = left; }); return;
     }
     zoomJob.current = { pps: next, left };
-    // 连续滚轮最多约 35 次/秒更新：合并同一小段时间内的多次缩放，把主线程让给绘制
-    if (zoomTimer.current == null) zoomTimer.current = setTimeout(() => {
-      zoomTimer.current = null; const job = zoomJob.current; zoomJob.current = null; if (!job) return;
-      setPps(job.pps);
+    // 连续滚轮 / 触控板：每个显示帧应用一次最新缩放（不再用 28ms 定时器压低响应频率），锚点保持鼠标位置或播放头
+    if (zoomFrame.current == null) zoomFrame.current = requestAnimationFrame(() => {
+      zoomFrame.current = null; const job = zoomJob.current; zoomJob.current = null; if (!job) return;
+      ppsRef.current = job.pps; setPps(job.pps);
       requestAnimationFrame(() => { if (lanes.current) lanes.current.scrollLeft = job.left; });
-    }, 28);
+    });
   };
-  const zoomFit = () => { const el = lanes.current; if (!el) return; setPps(fitPps); requestAnimationFrame(() => { el.scrollLeft = 0; }); };
+  const zoomFit = () => {
+    const el = lanes.current; if (!el) return;
+    userZoomRef.current = false;
+    setMetaLive({ tlZoomUser: false, tlPps: undefined });
+    ppsRef.current = fitPps; setPps(fitPps); requestAnimationFrame(() => { if (lanes.current) lanes.current.scrollLeft = 0; });
+  };
+  // 自动适配：只在「第一次有内容」或切换视图（轻量 / 半屏 / 完整 / 尺寸变化）且用户尚未主动缩放时执行；分屏后用户缩放不被重置
+  const lastZoomModeRef = useRef<string>(initial?.pps != null ? "session" : "");
+  const lastZoomWRef = useRef<number>(0);
+  const autoFitDoneRef = useRef<boolean>(!!meta.tlPps || !!meta.tlZoomUser || initial?.pps != null);
+  useEffect(() => {
+    if (userZoomRef.current) return;
+    const modeKey = (quick ? "q" : "") + (full ? "f" : "") + (dock ? "d" : "");
+    if (total <= 0) {
+      autoFitDoneRef.current = false; lastZoomModeRef.current = "";
+      if (Math.abs(ppsRef.current - 36) > 1e-3) { ppsRef.current = 36; setPps(36); }
+      return;
+    }
+    if (!viewWidth || viewWidth < 160) return;
+    if (autoFitDoneRef.current && lastZoomModeRef.current === modeKey && Math.abs(lastZoomWRef.current - viewWidth) < 2) return;
+    const fit = autoFitPps(total, viewWidth);
+    autoFitDoneRef.current = true; lastZoomModeRef.current = modeKey; lastZoomWRef.current = viewWidth;
+    ppsRef.current = fit; setPps(fit);
+    requestAnimationFrame(() => { if (lanes.current) lanes.current.scrollLeft = 0; });
+  }, [total, viewWidth, quick, full, dock]);
   const startPan = (e: React.PointerEvent) => {
     const el = lanes.current; if (!el) return;
     e.stopPropagation(); e.preventDefault(); focus();
@@ -1682,13 +1794,13 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           // 主轨磁吸关闭：画面主轨片段自由平移留空隙，附属片段按各自所属主轨片段位移联动
           const starts = new Map(place(clips, "video").map((q) => [q.clip.id, q.start]));
           const base = clips.map((x) => (moveIds.has(x.id) && trackOf(x) === "video" ? { ...x, start: r3s(Math.max(0, (starts.get(x.id) ?? 0) + last.dt)) } : x));
-          commit(relinkMove(clips, base));
+          commit(base);
         } else {
           const p = place(clips, "video").find((q) => q.clip.id === id)!;
           const next = moveGroupTo(clips, id, moveIds, (p.start + p.end) / 2 + last.dt);
-          commit(relinkMove(clips, next));
+          commit(next);
         }
-      } else commit(clips.map((x) => (x.id === id ? trimEdge(x, mode as "l" | "r", last.dt) : x)));
+      } else commit(clips.map((x) => (x.id === id ? trimEdge(x, mode as "l" | "r", last.dt) : x))); // 统一事务自动联动附属片段
     };
     addEventListener("pointermove", move); addEventListener("pointerup", up);
   };
@@ -2196,22 +2308,71 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     </div>,
     (document.querySelector(".cn-root") as HTMLElement | null) || document.body,
   ) : null;
-  const hasVideoAudio = visRaw.some((c) => c.mediaKind === "video" && trackOf(c) === "video");
+  // 自动收纳：只有真正带声音的主轨视频才显示「原声」轨（用波形解码结果判断，glasses.mp4 这类无声视频不长期占一条空轨）
+  const mainVideoUrls = useMemo(() => Array.from(new Set(clips.filter((c) => trackOf(c) === "video" && c.mediaKind === "video" && c.url).map((c) => c.url as string))).slice(0, 16), [clips]);
+  const mainVideoKey = mainVideoUrls.join("\\n");
+  const [audioInfo, setAudioInfo] = useState<Record<string, boolean>>({});
+  const probedAudio = useRef<Set<string>>(new Set());
+  const audioTries = useRef<Map<string, number>>(new Map());
+  useEffect(() => {
+    let alive = true;
+    const urls = mainVideoKey ? mainVideoKey.split("\\n") : [];
+    const check = async () => {
+      for (const url of urls) {
+        if (probedAudio.current.has(url)) continue;
+        try {
+          const u = await resolveMediaUrl(store.backend, url);
+          const pk = await peaksOf(u || url);
+          if (!alive) return;
+          if (pk) { probedAudio.current.add(url); setAudioInfo((prev) => (prev[url] ? prev : { ...prev, [url]: true })); }
+          else {
+            const n = (audioTries.current.get(url) || 0) + 1; audioTries.current.set(url, n);
+            if (n <= 3) setTimeout(() => { if (alive) void check(); }, 250 * n); else probedAudio.current.add(url);
+          }
+        } catch {
+          const n = (audioTries.current.get(url) || 0) + 1; audioTries.current.set(url, n);
+          if (n <= 3) setTimeout(() => { if (alive) void check(); }, 250 * n); else probedAudio.current.add(url);
+        }
+      }
+    };
+    void check();
+    return () => { alive = false; };
+  }, [mainVideoKey, store]);
+  const hasRealAudio = clips.some((c) => trackOf(c) === "video" && c.mediaKind === "video" && c.url && audioInfo[c.url] === true);
+  const hasVideoAudio = hidden.vaudio || hasRealAudio;
   const draggedClip = drag && clips.find((c) => c.id === drag.id);
   const rowH = (tr: Track | "vaudio", d: number) => {
     if (resizeTrack?.tr === tr) return resizeTrack.h;
     const got = Number(meta.tlTrackH?.[tr]);
     return Number.isFinite(got) && got > 0 ? got : d;
   };
+  const showAllTracks = !!meta.tlShowAll; const keepTracks = meta.tlTrackShow || {};
+  /** 空轨自动收纳：主轨始终显示；其余轨道有内容、用户明确保留或「展开全部轨道」时才占一行 */
+  const hasTrack = (t: Track | "vaudio") => {
+    if (t === "video") return true;
+    if (t === "vaudio") return hasVideoAudio;
+    return clips.some((c) => trackOf(c) === t);
+  };
+  const visibleTrack = (t: Track | "vaudio") => showAllTracks || !!keepTracks[t] || hasTrack(t);
+  const keepTrack = (t: Track | "vaudio") => { if (!keepTracks[t]) setMetaLive({ tlTrackShow: { ...keepTracks, [t]: true } }); };
   const trackRows: Array<{ t: Track | "vaudio"; label: string; icon: IconName; h: number; addTip?: string }> = [
     { t: "video", label: "画面", icon: "video", h: rowH("video", quick ? 40 : full && !dock ? 58 : 46), addTip: "添加视频 / 图片" },
-    ...(hasVideoAudio ? [{ t: "vaudio" as const, label: "原声", icon: "mic" as const, h: rowH("vaudio", quick ? 20 : 24) }] : []),
-    { t: "overlay", label: "画中画", icon: "layers", h: rowH("overlay", quick ? 28 : full && !dock ? 40 : 34), addTip: "添加画中画" },
-    { t: "audio", label: "音频", icon: "volume", h: rowH("audio", quick ? 28 : full && !dock ? 40 : 34), addTip: "添加配乐 / 配音" },
-    { t: "text", label: "文字", icon: "edit", h: rowH("text", quick ? 24 : full && !dock ? 30 : 28), addTip: "在播放头处添加文字" },
-    { t: "subtitle", label: "字幕", icon: "text", h: rowH("subtitle", quick ? 22 : full && !dock ? 28 : 26), addTip: "在播放头处加字幕" },
+    ...(visibleTrack("vaudio") ? [{ t: "vaudio" as const, label: "原声", icon: "mic" as const, h: rowH("vaudio", quick ? 20 : 24) }] : []),
+    ...(visibleTrack("overlay") ? [{ t: "overlay" as const, label: "画中画", icon: "layers" as const, h: rowH("overlay", quick ? 28 : full && !dock ? 40 : 34), addTip: "添加画中画" }] : []),
+    ...(visibleTrack("audio") ? [{ t: "audio" as const, label: "音频", icon: "volume" as const, h: rowH("audio", quick ? 28 : full && !dock ? 40 : 34), addTip: "添加配乐 / 配音" }] : []),
+    ...(visibleTrack("text") ? [{ t: "text" as const, label: "文字", icon: "edit" as const, h: rowH("text", quick ? 24 : full && !dock ? 30 : 28), addTip: "在播放头处添加文字" }] : []),
+    ...(visibleTrack("subtitle") ? [{ t: "subtitle" as const, label: "字幕", icon: "text" as const, h: rowH("subtitle", quick ? 22 : full && !dock ? 28 : 26), addTip: "在播放头处加字幕" }] : []),
   ];
+  /** 底部工具栏「轨道显示」菜单：展开全部轨道 / 逐个保留空轨（用户明确保留的空轨写入数据，刷新后仍在） */
+  const TRACK_MENU: Array<[Track | "vaudio", string]> = [["vaudio", "原声"], ["overlay", "画中画"], ["audio", "音频"], ["text", "文字"], ["subtitle", "字幕"]];
+  const tracksMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <div className="tle-menu tle-tracksmenu" data-tl-tracksmenu>
+    <div className="mh">轨道显示</div>
+    <button className="mi" data-trackopt="all" onClick={() => { close(); setMeta({ tlShowAll: !showAllTracks }); }}><span className="ic"><Icon name={showAllTracks ? "check" : "x"} size="s" /></span><span className="tle-mi-t">展开全部轨道<span className="d">同时显示画面 / 原声 / 画中画 / 音频 / 文字 / 字幕</span></span><span className="k">{showAllTracks ? "已展开" : "自动收纳"}</span></button>
+    {TRACK_MENU.map(([tr, label]) => <button key={tr} className="mi" data-trackopt={tr} aria-pressed={!!keepTracks[tr]} onClick={() => { close(); setMeta({ tlShowAll: false, tlTrackShow: { ...keepTracks, [tr]: !keepTracks[tr] } }); }}><span className="ic"><Icon name={keepTracks[tr] ? "check" : "x"} size="s" /></span><span className="tle-mi-t">{label}轨{keepTracks[tr] ? "保留显示" : "自动收纳"}<span className="d">{keepTracks[tr] ? "没有素材也保留这一行" : "添加对应素材时自动出现"}</span></span></button>)}
+    <div className="tle-menu-foot">空轨道默认收起；添加对应类型素材时自动出现，你手动保留的空轨会记住。</div>
+  </div>, "up");
   const addTo = (tr: Track | "vaudio", el: HTMLElement) => {
+    if (tr !== "video" && tr !== "vaudio" && !keepTracks[tr]) keepTrack(tr);
     if (tr === "subtitle") { addSub(); return; }
     if (tr === "text") { addText(); return; }
     if (tr === "video") { openPop(el, () => <div className="tle-menu"><div className="mh">添加到画面轨</div>
@@ -2231,12 +2392,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const editableVisual = selOne && isVisual(selOne) && !isLocked(selOne);
   const inspector = () => {
     if (!studio) return side;
-    if (panel === "media") return <>
-      <div className="tle-panel-actions">
-        <button className="pill strong" data-tl="media-add" onClick={addRoot}><Icon name="plus" size="xs" />添加素材</button>
-      </div>
-      {sourcePanel(false)}
-    </>;
+    if (panel === "media") return sourcePanel(false);
     if (panel === "inspect") return side;
     if (panel === "caption") return <>
       <div className="tle-side-acts"><button className="pill strong" data-tl="add-sub" onClick={addSub}><Icon name="plus" size="xs" />添加字幕</button>
@@ -2259,7 +2415,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           </>)}
         {sourcePanel(true)}
       </> : <>
-        {sec("智能配乐", <p className="tle-note">配乐生成接入时间线的内容、情绪与节奏分析属于后续阶段；当前可以先从音频素材添加配乐，再用音量、淡入淡出和自动压低做混音。</p>)}
+        {sec("智能配乐", <p className="tle-note">智能配乐即将上线。当前可以从音频素材添加配乐，再调节音量、淡入淡出与自动压低完成混音。</p>)}
         <div className="tle-side-acts">
           <button className="pill" onClick={() => setAudioTab("lib")}><Icon name="audio" size="xs" />选择音频素材</button>
           <button className="pill" onClick={upload}><Icon name="upload" size="xs" />上传本地音频</button>
@@ -2363,9 +2519,13 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
               {real ? <button className={"tle-tb lk" + (locked[real] ? " on" : "")} data-tl={"lock-" + tr.t} title={locked[real] ? "解锁这条轨" : "锁定这条轨（不能拖动 / 修剪 / 删除）"} onPointerDown={stopOnControl} onClick={(e) => { e.stopPropagation(); toggleLock(real); }}><Icon name="shield" size="xs" /></button> : null}
               <span className="tle-track-resize" data-tl={"trackh-" + tr.t} title="上下拖动调整这条轨道的高度" onPointerDown={(e) => startTrackResize(e, tr.t, tr.h)} />
             </span>
-            {tr.t === "vaudio"
+            {zoomBusy && zoomBase > 0
+              ? <div className="tle-zlayer" style={{ left: LAB, width: Math.max(1, zoomBase * (width / Math.max(0.001, pps))), transform: `scaleX(${pps / zoomBase})`, transformOrigin: "0 0" }}>
+                  {(tr.t === "vaudio" ? tracks.video.filter((p) => p.clip.mediaKind === "video" && p.clip.url) : (tracks[tr.t as Track] || [])).map((p) => <span key={p.clip.id} className={"tle-zbar k-" + tr.t + (sel.has(p.clip.id) ? " on" : "")} style={{ left: Math.max(0, p.start * zoomBase), width: Math.max(2, (p.end - p.start) * zoomBase) }} />)}
+                </div>
+              : tr.t === "vaudio"
               ? tracks.video.filter((p) => p.clip.mediaKind === "video" && p.clip.url && inView(p)).map((p) => <VoiceBlock key={p.clip.id} p={p} pps={pps} selected={sel.has(p.clip.id)} off={off} wave={wave}
-                onDown={(e) => { e.stopPropagation(); if (e.button === 2) return; e.preventDefault(); pick(e, p.clip.id); focus(); }} onMenu={clipMenu} />)
+                paused={zoomBusy || !!drag} onDown={(e) => { e.stopPropagation(); if (e.button === 2) return; e.preventDefault(); pick(e, p.clip.id); focus(); }} onMenu={clipMenu} />)
               : tracks[tr.t as Track].map((p, i, all) => ({ p, i, all })).filter(({ p }) => inView(p)).map(({ p, i, all }) => <ClipBlock key={p.clip.id} p={p} prev={all[i - 1]?.clip} pps={pps} selected={sel.has(p.clip.id)} wave={wave}
                 paused={zoomBusy || !!drag}
                 dx={drag && drag.ids.has(p.clip.id) && drag.mode === "move" && draggedClip && tr.t === trackOf(draggedClip) ? drag.dt * pps : 0} onDown={onClipDown} onMenu={onClipMenu} />)}
@@ -2385,7 +2545,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const inlinePreview = !full;
   const annotVisible = annots.filter((a) => Math.abs(a.t - t) < 0.6 || a.id === activeAnnot);
   const clampZoom = monZoom !== 100;
-  return <div className={"tle" + (quick ? " tle-canvas-preview" : "") + (!full && !quick ? " tle-inline-node tle-canvas-preview" : "") + (full ? " full" : "") + (studio ? " tle-studio" : "") + (!clips.length ? " tle-blank" : "") + (resizing ? " tle-resizing" : "")} ref={root}
+  return <div className={"tle" + (quick ? " tle-canvas-preview" : "") + (!full && !quick ? " tle-inline-node tle-canvas-preview" : "") + (full ? " full" : "") + (studio ? " tle-studio" : "") + (!clips.length ? " tle-blank" : "") + (resizing ? " tle-resizing" : "") + (zoomBusy ? " tle-zooming" : "")} ref={root}
     onDragOver={(e) => { e.stopPropagation(); e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }} onDrop={dropMedia} data-act="timeline" data-drag={full ? undefined : ""} tabIndex={0} onWheel={stop} onKeyDown={onKey}
     onDoubleClick={(e) => { stop(e); if (!full && !(e.target as HTMLElement).closest("button,input,select,textarea,.tle-clip,.tle-ruler,.tle-side,.tle-va,.tle-hint")) { if (onQuick && !quick) onQuick(); else onFull?.(true); } }}>
     <input type="file" hidden multiple ref={fileInput} accept="audio/*,video/*,image/*" onChange={(e) => {
@@ -2489,7 +2649,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           <span className="tle-sep" />
           <button className="ib tipT" data-tl="split" data-tip="在播放头处分割（C）" aria-label="在播放头处分割" title="在播放头处分割（C）" disabled={!clips.length} onClick={split}><Icon name="scissors" size="s" /></button>
           <button className="tle-tbtn tipT" data-tl="smart-split" data-tip="智能分割：按镜头切换点自动切开（选中片段 / 全部视频）" title="智能分割" disabled={!clips.length || !!busy} onClick={() => void smartSplit()}><Icon name="split" size="s" /><span>智能分割</span></button>
-          <button className="tle-tbtn tipT" data-tl="sound-sep" data-tip="声音分离：将在 P1 接入，当前未启用" title="声音分离（P1 接入）" aria-label="声音分离（P1 接入）" disabled><Icon name="mute" size="s" /><span>声音分离</span></button>
+          <button className="tle-tbtn tipT" data-tl="sound-sep" data-tip="声音分离即将上线" title="声音分离（即将上线）" aria-label="声音分离（即将上线）" disabled><Icon name="mute" size="s" /><span>声音分离</span></button>
           <button className="tle-tbtn tipT" data-tl="quickcut" data-tip="智能粗剪：识别切镜和停顿，先给建议再确认" title="智能粗剪" disabled={!total || !!busy} onClick={() => openSmart("rough")}><Icon name="sparkle" size="s" /><span>智能粗剪</span></button>
           <button className="ib tipT" data-tl="tb-more" aria-label="更多编辑操作" data-tip="更多编辑操作（工具 / 复制 / 删除 / 标记 / 跳转）" title="更多编辑操作" onClick={openMoreTools}><Icon name="more" size="s" /></button>
         </div>
@@ -2512,11 +2672,12 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           <button className={"ib tle-sw-ic tipT" + (magnetOn ? " on" : "")} data-tl="magnet" aria-pressed={magnetOn} aria-label="主轨磁吸" data-tip={magnetOn ? "主轨磁吸：开（画面主轨首尾相接；关闭后可留空隙）" : "主轨磁吸：关（画面主轨可留空隙）"} title="主轨磁吸" onClick={toggleMagnet}><Icon name="magnet" size="s" /></button>
           <button className={"ib tle-sw-ic tipT" + (snapOn ? " on" : "")} data-tl="snap" aria-pressed={snapOn} aria-label="自动吸附" data-tip={snapOn ? "自动吸附：开（拖动时按住 " + (IS_MAC ? "⌥" : "Alt") + " 临时关闭）" : "自动吸附：关"} title="自动吸附" onClick={() => setMeta({ tlSnap: !snapOn })}><Icon name="link" size="s" /></button>
           <button className={"ib tle-sw-ic tipT" + (linkOn ? " on" : "")} data-tl="link" aria-pressed={linkOn} aria-label="主轨联动" data-tip={linkOn ? "主轨联动：开（主轨移动 / 删除时带动勾选的附属轨道）" : "主轨联动：关（附属轨道保持独立）"} title="主轨联动" onClick={toggleLink}><Icon name="plug" size="s" /></button>
+          <button className="ib tipT" data-tl="tracks" aria-label="轨道显示" data-tip="轨道显示（空轨自动收纳 / 展开全部轨道）" title="轨道显示" onClick={tracksMenu}><Icon name="layers" size="s" /></button>
           <button className="ib tipT" data-tl="link-settings" aria-label="联动设置" data-tip="联动设置（画中画 / 音频 / 文字 / 字幕）" title="联动设置" onClick={openLinkMenu}><Icon name="settings" size="s" /></button>
           <span className="tle-sep" />
           <span className="tle-zoom tnum" data-tl-zoom title="时间线缩放（100% = 适配全部片段）">{Math.round((pps / Math.max(0.001, fitPps)) * 100)}%</span>
           <button className="ib tipT" data-tl="zoom-out" data-tip="缩小时间线" aria-label="缩小时间线" title="缩小时间线" onClick={() => zoomTimeline(1 / 1.4)}><Icon name="minus" size="s" /></button>
-          <input className="tle-zoom-slider" type="range" aria-label="时间线缩放" title="时间线缩放" min={Math.log(Math.min(pps, 8, fitPps))} max={Math.log(240)} step={0.01} value={Math.log(pps)} onChange={(e) => zoomTimeline(Math.exp(Number(e.target.value)) / pps)} />
+          <input className="tle-zoom-slider" type="range" aria-label="时间线缩放" title="时间线缩放" min={Math.log(Math.min(pps, PPS_MIN, fitPps))} max={Math.log(PPS_MAX)} step={0.01} value={Math.log(Math.max(Math.min(pps, PPS_MIN, fitPps), Math.min(PPS_MAX, pps)))} onChange={(e) => zoomTimeline(Math.exp(Number(e.target.value)) / pps)} />
           <button className="ib tipT" data-tl="zoom-in" data-tip="放大时间线" aria-label="放大时间线" title="放大时间线" onClick={() => zoomTimeline(1.4)}><Icon name="plus" size="s" /></button>
           <button className="ib tipT" data-tl="zoom-fit" data-tip="适配时间线（F）" aria-label="适配时间线" title="适配时间线" onClick={zoomFit} disabled={!total}><Icon name="fit" size="s" /></button>
         </div>
@@ -2572,7 +2733,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
 }
 
 /** 「原声」轨上的一段：跟着画面轨上的视频片段走（位置 / 长度 / 变速都一样），显示它自带声音的波形；点一下选中那段视频 */
-function VoiceBlock({ p, pps, selected, off, wave, onDown, onMenu }: { p: Placed; pps: number; selected: boolean; off: boolean; wave: string; onDown: (e: React.PointerEvent) => void; onMenu: (e: React.MouseEvent, id: string) => void }) {
+function VoiceBlock({ p, pps, selected, off, wave, paused, onDown, onMenu }: { p: Placed; pps: number; selected: boolean; off: boolean; wave: string; paused?: boolean; onDown: (e: React.PointerEvent) => void; onMenu: (e: React.MouseEvent, id: string) => void }) {
   const c = p.clip; const width = Math.max(6, (p.end - p.start) * pps);
   const [st, setSt] = useState<{ peaks: Peaks | null; done: boolean }>({ peaks: null, done: false });
   const be = useCtl().store.backend;
@@ -2586,7 +2747,7 @@ function VoiceBlock({ p, pps, selected, off, wave, onDown, onMenu }: { p: Placed
   const wavePeaks = useMemo(() => fillPeaks(st.peaks), [st.peaks]);
   return <div className={"tle-va" + (selected ? " on" : "") + (muted ? " muted" : "") + (none ? " none" : "")} data-va={c.id} title={none ? "这段视频没有声音" : muted ? "已静音" : "视频自带的声音 · 音量 " + Math.round(volOf(c) * 100) + "%"}
     style={{ left: LAB + p.start * pps, width }} onPointerDown={onDown} onContextMenu={(e) => onMenu(e, c.id)}>
-    {wavePeaks ? <WaveStrip peaks={wavePeaks} from={c.inPoint} to={c.outPoint} width={Math.round(Math.min(2400, width))} height={16} color={wave} dim={0} /> : <span className="tle-va-t">{none ? "无声音" : ""}</span>}
+    {wavePeaks && !paused ? <WaveStrip peaks={wavePeaks} from={c.inPoint} to={c.outPoint} width={Math.round(Math.min(2400, width))} height={16} color={wave} dim={0} /> : <span className="tle-va-t">{none ? "无声音" : ""}</span>}
     {volOf(c) !== 1 && !none ? <span className="tle-badge tnum">{volOf(c) === 0 ? "静音" : Math.round(volOf(c) * 100) + "%"}</span> : null}
   </div>;
 }
@@ -2616,7 +2777,7 @@ const ClipBlock = memo(function ClipBlock({ p, prev, pps, selected, dx, wave, pa
     style={{ left: LAB + p.start * pps, width, transform: dx ? `translateX(${dx}px)` : undefined, backgroundImage: ((!strip || paused) && thumb) ? `url("${thumb}")` : undefined }}
     onPointerDown={(e) => { if (e.button === 2) { e.stopPropagation(); return; } onDown(e, c.id, "move"); }} onContextMenu={(e) => onMenu(e, c.id)}>
     {strip && cells.length && !paused ? <span className="tle-fs">{cells.map((src, i) => <i key={i} style={src ? { backgroundImage: `url("${src}")` } : undefined} />)}</span> : null}
-    {wavePeaks && !textTrack ? <span className={"tle-wavewrap" + (t === "audio" ? " tall" : "")}><WaveStrip peaks={wavePeaks} from={c.inPoint} to={c.outPoint} width={Math.round(Math.min(2400, width))} height={t === "audio" ? 20 : 13} color={wave} dim={t === "audio" ? 0 : undefined} /></span> : null}
+    {wavePeaks && !textTrack && !paused ? <span className={"tle-wavewrap" + (t === "audio" ? " tall" : "")}><WaveStrip peaks={wavePeaks} from={c.inPoint} to={c.outPoint} width={Math.round(Math.min(2400, width))} height={t === "audio" ? 20 : 13} color={wave} dim={t === "audio" ? 0 : undefined} /></span> : null}
     {tr && tr.kind !== "none" ? <span className="tle-tr" title={tr.kind === "fade" ? "黑场淡入" : "交叉溶解"} style={{ width: Math.max(6, tr.sec * pps) }} /> : null}
     {!textTrack && fd.in > 0 ? <span className="tle-fade l" style={{ width: Math.min(width / 2, fd.in * pps) }} /> : null}
     {!textTrack && fd.out > 0 ? <span className="tle-fade r" style={{ width: Math.min(width / 2, fd.out * pps) }} /> : null}

@@ -148,10 +148,21 @@ export function activeAt(clips: Clip[], t: Track, time: number): Placed[] {
 export const srcTime = (p: Placed, time: number) => p.clip.inPoint + Math.max(0, Math.min(lenOf(p.clip), time - p.start)) * speedOf(p.clip);
 
 /** 重新编号 order（每条轨各自从 0 开始，字幕按开始时间） */
+/** 历史数据兼容：保证片段 ID 唯一（只重命名重复项，第一条保留原 ID；正常数据零改动） */
+export function uniqueClipIds(clips: Clip[]): Clip[] {
+  const seen = new Set<string>(); let changed = false;
+  const out = clips.map((c) => {
+    let id = String(c.id || ""); let n = 1;
+    if (!id || seen.has(id)) { const base = id || "clip"; id = base + "_u" + n; while (seen.has(id)) { n += 1; id = base + "_u" + n; } changed = true; }
+    seen.add(id); return id === c.id ? c : { ...c, id };
+  });
+  return changed ? out : clips;
+}
 export function normalize(clips: Clip[]): Clip[] {
+  const uniq = uniqueClipIds(clips);
   const out: Clip[] = [];
   for (const t of ALL_TRACKS) {
-    const list = isFree(t) ? trackClips(clips, t).sort((a, b) => ((Number(a.start) || 0) - (Number(b.start) || 0)) || (a.order - b.order)) : trackClips(clips, t);
+    const list = isFree(t) ? trackClips(uniq, t).sort((a, b) => ((Number(a.start) || 0) - (Number(b.start) || 0)) || (a.order - b.order)) : trackClips(uniq, t);
     list.forEach((c, i) => out.push({ ...c, order: i }));
   }
   return out;
@@ -160,11 +171,13 @@ export function normalize(clips: Clip[]): Clip[] {
 /** 在 time 处切开。id 给定时只切这一段；否则切视频轨、音频轨、字幕轨上压着播放头的所有片段 */
 export function splitAt(clips: Clip[], time: number, id?: string, mkId: (c: Clip) => string = (c) => c.id + "_b" + Math.round(time * 1000)): { clips: Clip[]; made: string[] } {
   const made: string[] = []; let next = [...clips];
+  const used = new Set(next.map((x) => x.id));
+  const unique = (base: string) => { let v = base, n = 1; while (!v || used.has(v)) { n += 1; v = base + "_" + n; } used.add(v); return v; };
   for (const t of ALL_TRACKS) {
     for (const p of place(next, t)) {
       if (id && p.clip.id !== id) continue;
       if (time <= p.start + MIN_LEN || time >= p.end - MIN_LEN) continue;
-      const c = p.clip; const nid = mkId(c);
+      const c = p.clip; const nid = unique(mkId(c));
       let a: Clip, b: Clip;
       if (t === "subtitle" || t === "text") { a = { ...c, end: r3(time) }; b = { ...c, id: nid, start: r3(time) }; }
       else if (t === "overlay") {
@@ -281,9 +294,19 @@ export function shiftSub(c: Clip, dt: number): Clip {
   return { ...c, start: r3(s + d), end: r3(e + d) };
 }
 
-/* ---------------- 主轨联动（P0 返工：按每个主轨片段的前后位置差映射，锁定轨永远不动） ---------------- */
+/* ---------------- 主轨联动事务（P0 第三轮：统一按主轨前后真实区间映射附属片段） ---------------- */
 export type LinkOpts = Partial<Record<"overlay" | "audio" | "text" | "subtitle", boolean>>;
-type RelinkOpts = { linkOn: boolean; linkOpts: LinkOpts; locked?: Partial<Record<Track, boolean>> };
+export type RelinkSplit = { oldId: string; newId: string; cut: number };
+type RelinkOpts = {
+  linkOn: boolean; linkOpts: LinkOpts; locked?: Partial<Record<Track, boolean>>;
+  /** 隐藏轨道在分割事务中保持完全不变（只对 split 事务传入） */
+  protectHidden?: Partial<Record<Track | "vaudio", boolean>>;
+  /** 本次主轨在 cut 处一分为二：oldId 是左段（保留原 id），newId 是右段 */
+  split?: RelinkSplit[];
+  /** 本次被用户手工编辑的附属片段（不再二次套用联动） */
+  skipIds?: Iterable<string>;
+  mkId?: (c: Clip, cut: number) => string;
+};
 /** 附属片段在时间线上的区间（start 是它保存的绝对时间） */
 export function freeInterval(c: Clip): { start: number; end: number } {
   const tr = trackOf(c); const s = Math.max(0, Number(c.start) || 0);
@@ -298,39 +321,82 @@ export function linkOwner(iv: { start: number; end: number }, mains: Placed[]): 
   const hits = mains.filter((m) => iv.start >= m.start - 0.05 && iv.end <= m.end + 0.05);
   return hits.length === 1 ? hits[0] : null;
 }
-/** 主轨移动 / 重排后：每个附属片段按它所属主轨片段的实际位移平移；不累加、不影响未移动主轨的附属片段 */
-export function relinkAfterMove(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
-  if (!opts.linkOn) return nextClips;
+/** 按所属主轨新边界平移并裁剪附属片段；整个落在被裁掉的部分返回 null（删除） */
+function clampLinked(c: Clip, tr: Track, ns: number, ne: number, ownerStart: number, ownerEnd: number): Clip | null {
+  const s = Math.max(ns, ownerStart); const e = Math.min(ne, ownerEnd);
+  if (e - s < MIN_LEN - 1e-4) return null; // 所属主轨被裁短后完全不含这段附属内容
+  if (Math.abs(s - ns) < 1e-4 && Math.abs(e - ne) < 1e-4) {
+    return tr === "subtitle" || tr === "text" ? { ...c, start: r3(s), end: r3(e) } : { ...c, start: r3(s) };
+  }
+  if (tr === "subtitle" || tr === "text") return { ...c, start: r3(s), end: r3(e) };
+  const len = e - s;
+  const outPoint = c.mediaKind === "image" ? r3(Math.max(c.inPoint + MIN_LEN, c.inPoint + len)) : r3(Math.max(c.inPoint + MIN_LEN, c.inPoint + len * speedOf(c)));
+  return { ...c, start: r3(s), outPoint };
+}
+/** 主轨在 cut 处切开的镜头：跨 cut 的联动附属片段同步切开（左段保留原 id，右段新 id） */
+function splitLinked(c: Clip, tr: Track, cut: number, nid: string): [Clip, Clip] {
+  const oldS = Math.max(0, Number(c.start) || 0);
+  if (tr === "subtitle" || tr === "text") {
+    const end = Math.max(oldS + MIN_LEN, Number(c.end) || 0);
+    return [{ ...c, end: r3(cut) }, { ...c, id: nid, start: r3(cut), end: r3(end) }];
+  }
+  const at = cut - oldS;
+  const cutOut = c.mediaKind === "image" ? r3(c.inPoint + at) : r3(c.inPoint + at * speedOf(c));
+  const kfL = c.kf ? c.kf.filter((k) => k.t <= at) : undefined;
+  const kfR = c.kf ? c.kf.filter((k) => k.t >= at).map((k) => ({ ...k, t: r3(k.t - at) })) : undefined;
+  const left: Clip = { ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(c.outPoint, cutOut))), ...(c.kf ? { kf: kfL } : {}) };
+  const right: Clip = { ...c, id: nid, start: r3(cut), inPoint: r3(Math.min(c.outPoint - MIN_LEN, Math.max(c.inPoint, cutOut))), ...(c.kf ? { kf: kfR } : {}) };
+  return [left, right];
+}
+/**
+ * 时间线编辑事务：一次操作里主轨从 oldClips 变成 nextClips，附属片段只做一次归属映射。
+ * - 锁定轨、未开启联动的轨、independent 素材、跨多个主轨的素材：完全不动
+ * - 所属主轨移动：按该主轨片段前后 start 差平移
+ * - 所属主轨变短（右/左修剪、变速、替换变短等）：只保留落在新主轨区间内的部分，超出被裁掉
+ * - 所属主轨被删除：联动开启时连同删除
+ * - 所属主轨被 split 切开：整段在左/右的改随对应段；跨 cut 的同步切开（左段保留原 id，右段新 id）
+ */
+export function relinkAfterEdit(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
   const oldMains = place(oldClips, "video"); const newMains = place(nextClips, "video");
   const newById = new Map(newMains.map((p) => [p.clip.id, p]));
-  return nextClips.map((c) => {
-    const tr = trackOf(c);
-    if (tr === "video" || c.independent) return c;
-    if (opts.locked?.[tr] || !opts.linkOpts[tr as keyof LinkOpts]) return c;
-    const iv = freeInterval(c); const owner = linkOwner(iv, oldMains); if (!owner) return c;
-    const no = newById.get(owner.clip.id); if (!no) return c;
-    const d = no.start - owner.start; if (Math.abs(d) < 1e-4) return c;
-    const start = r3(Math.max(0, iv.start + d));
-    if (tr === "subtitle" || tr === "text") return { ...c, start, end: r3(Math.max(start + MIN_LEN, iv.end + d)) };
-    return { ...c, start };
-  });
-}
-/** 主轨删除后：属于被删主轨的附属片段随删除；属于幸存主轨的按幸存主轨的实际位移跟随；跨段 / 独立 / 锁定轨不动 */
-export function relinkAfterDelete(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
-  if (!opts.linkOn) return nextClips;
-  const oldMains = place(oldClips, "video"); const newMains = place(nextClips, "video");
-  const newIds = new Set(newMains.map((p) => p.clip.id)); const newById = new Map(newMains.map((p) => [p.clip.id, p]));
+  const splitByOld = new Map((opts.split || []).map((sp) => [sp.oldId, sp]));
+  const skip = opts.skipIds instanceof Set ? opts.skipIds : new Set(opts.skipIds || []);
   const out: Clip[] = [];
   for (const c of nextClips) {
     const tr = trackOf(c);
-    if (tr === "video" || c.independent || opts.locked?.[tr] || !opts.linkOpts[tr as keyof LinkOpts]) { out.push(c); continue; }
-    const iv = freeInterval(c); const owner = linkOwner(iv, oldMains); if (!owner) { out.push(c); continue; }
-    if (!newIds.has(owner.clip.id)) continue; // 所属主轨片段被删：只删除归属于它的附属片段
-    const no = newById.get(owner.clip.id)!; const d = no.start - owner.start; if (Math.abs(d) < 1e-4) { out.push(c); continue; }
-    const start = r3(Math.max(0, iv.start + d));
-    out.push(tr === "subtitle" || tr === "text" ? { ...c, start, end: r3(Math.max(start + MIN_LEN, iv.end + d)) } : { ...c, start });
+    if (tr === "video" || c.independent || skip.has(c.id) || !opts.linkOn || opts.locked?.[tr] || !opts.linkOpts[tr as keyof LinkOpts] || (opts.protectHidden && opts.protectHidden[tr])) { out.push(c); continue; }
+    const oldC = oldClips.find((x) => x.id === c.id); if (!oldC) { out.push(c); continue; }
+    const iv = freeInterval(oldC); const owner = linkOwner(iv, oldMains); if (!owner) { out.push(c); continue; }
+    const sp = splitByOld.get(owner.clip.id);
+    if (sp && iv.start < sp.cut - 0.02 && iv.end > sp.cut + 0.02) {
+      // 跨分割点：随主轨同步切开（隐藏轨 / 锁定轨已在上面跳过）
+      if (!opts.linkOpts[tr as keyof LinkOpts]) { out.push(c); continue; }
+      const base = c.id + "_s" + Math.round(sp.cut * 1000);
+      const mk = opts.mkId || ((x: Clip, _cut: number) => x.id + "_s" + Math.round(sp.cut * 1000));
+      let nid = mk(c, sp.cut); if (!nid || nid === c.id) nid = base; const used = new Set(out.map((x) => x.id).concat(nextClips.map((x) => x.id)));
+      let k = 1; while (used.has(nid)) { nid = base + "_" + k; k += 1; }
+      const [l, r] = splitLinked(c, tr, sp.cut, nid); out.push(l, r); continue;
+    }
+    const rightSplit = !!sp && iv.start >= sp.cut - 0.02;
+    const ownerId = rightSplit ? sp!.newId : owner.clip.id;
+    const no = newById.get(ownerId);
+    if (!no) { continue; } // 所属主轨被删除：只删除归属于它的附属片段
+    // 右半段是原位切开：绝对时间不变，不能按「新段 start - 旧段 start」平移
+    const changedOwner = rightSplit ? false : (Math.abs(no.start - owner.start) > 1e-4 || Math.abs(no.end - owner.end) > 1e-4);
+    if (!changedOwner) { out.push(c); continue; }
+    const d = rightSplit ? 0 : no.start - owner.start;
+    const shifted = clampLinked(c, tr, iv.start + d, iv.end + d, no.start, no.end);
+    if (shifted) out.push(shifted);
   }
   return out;
+}
+/** 主轨移动 / 重排（兼容入口） */
+export function relinkAfterMove(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
+  return relinkAfterEdit(oldClips, nextClips, opts);
+}
+/** 主轨删除（兼容入口） */
+export function relinkAfterDelete(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Clip[] {
+  return relinkAfterEdit(oldClips, nextClips, opts);
 }
 
 /* ---------------- 画面变换 / 关键帧 ---------------- */

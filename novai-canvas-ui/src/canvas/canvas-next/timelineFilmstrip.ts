@@ -7,8 +7,8 @@
 import { useEffect, useRef, useState } from "react";
 
 const FRAME_H = 54;
-const MAX_CACHE = 240;
-const MAX_FRAMES = 12;
+const MAX_CACHE = 360;
+const MAX_FRAMES = 20;
 
 const cache = new Map<string, string>();
 const keyOf = (url: string, at: number) => url + "#" + at.toFixed(2);
@@ -43,8 +43,15 @@ function enqueue<T>(url: string, task: () => Promise<T>): Promise<T> {
   chains.set(url, next.then(() => undefined, () => undefined));
   return next;
 }
+const inflight = new Map<string, Promise<string>>();
 async function frameAt(url: string, at: number): Promise<string> {
   const k = keyOf(url, at); const hit = cache.get(k); if (hit) return hit;
+  const running = inflight.get(k); if (running) return running;
+  const job = frameAtOnce(url, at, k);
+  inflight.set(k, job);
+  try { return await job; } finally { inflight.delete(k); }
+}
+async function frameAtOnce(url: string, at: number, k: string): Promise<string> {
   const l = loaderOf(url); if (!(await l.ok)) return "";
   const data = await enqueue(url, async () => {
     const el = l.el;
@@ -63,7 +70,7 @@ async function frameAt(url: string, at: number): Promise<string> {
 /** 帧数按片段宽度定（约每 96px 一帧，最多 12 帧），返回与取样点等长的地址数组（没取到的为空串） */
 export function useFilmstrip(url: string, from: number, to: number, px: number, paused = false): string[] {
   const span = Math.max(0.05, to - from);
-  const n = px < 48 ? 1 : Math.max(1, Math.min(MAX_FRAMES, Math.round(px / 96)));
+  const n = px < 48 ? 1 : Math.max(1, Math.min(MAX_FRAMES, Math.round(px / 84)));
   const sig = url ? url + "|" + n + "|" + from.toFixed(2) + "|" + to.toFixed(2) : "";
   const [cells, setCells] = useState<string[]>([]);
   const alive = useRef(true);

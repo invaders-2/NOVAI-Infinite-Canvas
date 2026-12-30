@@ -138,7 +138,7 @@ function sanitizeScene(raw: unknown): Scene3DData {
 
 function sanitizeClips(raw: unknown): TimelineClip[] {
   if (!Array.isArray(raw)) return [];
-  return raw.map((item, index) => {
+  const list = raw.map((item, index) => {
     const row = item && typeof item === "object" ? item as Record<string, unknown> : {};
     const inPoint = Math.max(0, Number(row.inPoint) || 0);
     const outPoint = Math.max(inPoint + 0.1, Number(row.outPoint) || inPoint + 5);
@@ -192,6 +192,9 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
     const order = Number.isFinite(Number(row.order)) ? Number(row.order) : index;
     return { id: String(row.id || "clip_" + index).slice(0, 80), sourceNodeId: String(row.sourceNodeId || "").slice(0, 80), url: String(row.url || "").slice(0, 2000), mediaKind: media, inPoint, outPoint, order, ...(subtitle ? { type: (isText ? "text" : "subtitle") as "subtitle" | "text", text: String(row.text || (isText ? "双击编辑文字" : "字幕")).slice(0, 500), start, end } : {}), fadeIn: Math.max(0, Math.min(5000, Number(row.fadeIn) || 0)), fadeOut: Math.max(0, Math.min(5000, Number(row.fadeOut) || 0)), ...extra };
   }).filter((clip) => clip.url || clip.type === "subtitle" || clip.type === "text").slice(0, 200);
+  // 历史数据兼容：异常重复 ID 只重命名后续重复项，保证唯一（正常数据不变）
+  const seen = new Set<string>();
+  return list.map((clip) => { let id = clip.id; if (seen.has(id)) { let n = 2; while (seen.has(id + "_u" + n)) n += 1; id = id + "_u" + n; } seen.add(id); return id === clip.id ? clip : { ...clip, id }; });
 }
 
 /**
