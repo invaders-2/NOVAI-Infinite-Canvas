@@ -1557,7 +1557,7 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
               <p>{tags.length ? <b className="btag">{tags.join(" · ")}</b> : null}{tags.length && r.text ? " · " : null}{r.text || (r.media.length ? "仅媒体输入" : "")}{inThisRun && pl.warnings.length ? <i className="bwarn" title={pl.warnings.join("\n")}> · {pl.warnings[0]}</i> : inThisRun && j?.warn ? <i className="bwarn" title={j.warn}> · {j.warn}</i> : null}</p>
               <span className={"st" + (v.status === "completed" ? " ok" : v.status === "failed" ? " bad" : v.status === "running" ? " run" : "")}>{statusLabel}</span>
               {urls.length ? <div className="brow-results">{urls.slice(0, 6).map((u, k) => kind === "video"
-                ? <video key={u + k} className="bp-thumb video" src={u} controls preload="metadata" playsInline onClick={(e) => e.stopPropagation()} />
+                ? <video key={u + k} className="bp-thumb video" src={u} poster={rr?.posters?.[k] || undefined} controls preload="metadata" playsInline onClick={(e) => e.stopPropagation()} />
                 : <button key={u + k} type="button" className="bp-thumb" data-row-result={k + 1} aria-label={`放大 第 ${r.row} 行 候选 ${k + 1}`} onClick={(e) => { e.stopPropagation(); openViewer(r.row, urls, k, false); }}><img src={previewThumbUrl(u, 384)} alt={`第 ${r.row} 行 候选 ${k + 1}`} loading="lazy" /></button>)}</div> : null}
               {inThisRun && v.status === "failed" && v.journalError ? <div className="brow-err">{v.journalError}</div> : null}
               {(donePhase || (v.inRun && !runtime)) ? <div className="brow-actions">

@@ -54,8 +54,10 @@ export type RowResult = {
   row: number; // 原行号（1 起）
   status: RowResultStatus;
   nodeId?: string;
-  /** 实际结果集（结果节点的真实历史输出；不是回填格里的那一个 URL） */
+  /** 实际结果集（结果节点的真实历史输出；不是回填格里的那一个 URL）。视频必须是真实视频地址，封面只放 posters */
   urls: string[];
+  /** 视频结果的封面（与 urls 同下标），只用于 poster / 缩略图 */
+  posters?: string[];
   /** 原行内容在生成后被改过：只能标「上次结果」 */
   stale: boolean;
   error?: string;
@@ -126,7 +128,10 @@ export function resultSourcesOf(doc: CanvasDoc, tableId: string): ResultSource[]
         if (!sameRecord) { unreliable = true; unreliableRows.push(jr.row); continue; }
       }
       const outs = genOf(node!).hist || [];
-      const urls = outs.map((o) => (gen.kind === "video" ? (o.frame || o.url || "") : (o.url || ""))).filter(Boolean);
+      // 视频用真实视频 url（不能拿 frame 封面冒充视频）；封面另存 posters 供播放器 poster / 缩略图
+      const listed = gen.kind === "video" ? outs.filter((o) => !!o.url) : outs;
+      const urls = listed.map((o) => o.url || "").filter(Boolean);
+      const posterList: string[] = gen.kind === "video" ? listed.map((o) => o.frame || "") : [];
       const runText = String(nd.rowText ?? "");
       const currentRow = currentRows.find((r) => r.row === jr.row);
       const curText = currentRow?.text;
@@ -140,6 +145,7 @@ export function resultSourcesOf(doc: CanvasDoc, tableId: string): ResultSource[]
       rows.set(jr.row, {
         genId: gen.id, genTitle: genOf(gen).title, kind: gen.kind as GenKind,
         row: jr.row, status: jr.status, nodeId: node!.id, urls,
+        ...(posterList.some(Boolean) ? { posters: posterList } : {}),
         stale, ...(jr.error ? { error: jr.error } : {}), ...(jr.warn ? { warn: jr.warn } : {}), ...(jr.taskId ? { taskId: jr.taskId } : {}),
       });
     }

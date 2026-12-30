@@ -4,7 +4,8 @@ import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
 import { genOf, outOf, type GenKind } from '../model';
 import { batchOf, batchRows, ownRefCount, planRow, rowsToRun, withBatch } from '../table';
 import { taskPlanOf } from '../tableWorkflow';
-import { isScriptNode, scriptOf, shotPromptStatus, durationWarningOf, type ScriptImageResult, type ScriptShot } from '../scriptGenerator';
+import { applyScriptVideoRecovery, isScriptNode, scriptOf, shotPromptStatus, durationWarningOf, withScriptGenerator, type ScriptImageResult, type ScriptShot } from '../scriptGenerator';
+import { resolveScriptVideos, isLikelyVideoUrl, type ScriptVideoResolution } from '../scriptVideo';
 import { chooseFirstFrame, setScriptShotField } from '../scriptAi';
 import { stopNode, type RunOpts } from '../engine';
 import { stopGate } from '../restore';
@@ -33,7 +34,8 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
   const listRef = useRef<HTMLDivElement>(null);
   /** 未参与本次生成的镜头默认折叠；查看全部时只做中性展示，不显示无关错误 */
   const [showAllRows, setShowAllRows] = useState(false);
-  useEffect(() => { setShowAllRows(false); }, [node.id, kind, scriptNode?.id]);
+  const [videoReread, setVideoReread] = useState(0);
+  useEffect(() => { setShowAllRows(false); setVideoReread(0); }, [node.id, kind, scriptNode?.id]);
   // 异步结果回来时只改内容，不抢焦点；收起状态由用户控制，不因状态变化自动展开/折叠
   const liveRunningRef = useRef(false);
   useEffect(() => { liveRunningRef.current = !!runtime; }, [runtime]);
@@ -59,6 +61,29 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
     }
     return () => { alive = false; };
   }, [doc, script, node.kind, measuredRatios]);
+  // 视频结果地址判定：真实视频 / 仅封面 / 无法唯一确定；旧画布唯一匹配时静默修正（不生成、不扣费）
+  const videoResolutionByShot = useMemo(() => {
+    const map = new Map<string, ScriptVideoResolution>();
+    if (!scriptNode || !script || node.kind !== 'video') return map;
+    for (const shot of script.shots) {
+      const res = shot.videoResult;
+      if (res && res.urls && res.urls.length) map.set(shot.id, resolveScriptVideos(doc, scriptNode, shot.id, res));
+    }
+    return map;
+  }, [doc, script, scriptNode, node.kind, videoReread]);
+  useEffect(() => {
+    if (!scriptNode || node.kind !== 'video') return;
+    for (const [shotId, resolution] of videoResolutionByShot) {
+      if (!resolution.changed) continue;
+      const live = store.node(scriptNode.id);
+      if (!live || !isScriptNode(live)) continue;
+      const cur = scriptOf(live);
+      const stored = cur.shots.find((s) => s.id === shotId)?.videoResult?.urls || [];
+      const expected = resolution.items.map((x) => x.stored);
+      if (stored.join('\u0001') !== expected.join('\u0001')) continue;
+      store.updateNode(scriptNode.id, (n) => withScriptGenerator(n, applyScriptVideoRecovery(scriptOf(n), shotId, expected, resolution.urls, resolution.posters)), { history: false });
+    }
+  }, [videoResolutionByShot, scriptNode, node.kind, store]);
   if (!scriptNode || !script) return null;
   const g = genOf(node); const m = store.modelOf(node); const params = g.params as Record<string, unknown>;
   const { settings, journal } = batchOf(node);
@@ -313,9 +338,19 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
               </div>;
             })}</div>
           </div> : null;
-          const videoBlock = kind === 'video' && urls.length ? <div className="sn-video-result" data-script-video-result={shot.id}>
-            <div className="sn-candidates-head"><span className="sn-label">这一镜的视频结果 · {urls.length} 条</span><span className="sp" />{resultNodeId && store.node(resultNodeId) ? <button type="button" className="linkbtn" data-script-locate-result={shot.id} onClick={() => ctl.focusNode(resultNodeId)}><Icon name="search" size="xs" />定位节点</button> : null}</div>
-            <div className="sn-video-list">{urls.slice(0, 4).map((u, k) => <video key={u + k} src={u} controls preload="metadata" playsInline data-script-video={k + 1} />)}</div>
+          const vres = kind === 'video' ? videoResolutionByShot.get(shot.id) : undefined;
+          const videoLocateId = resultNodeId || vres?.locateNodeId;
+          const videoBlock = kind === 'video' && vres && vres.items.length ? <div className="sn-video-result" data-script-video-result={shot.id}>
+            <div className="sn-candidates-head"><span className="sn-label">这一镜的视频结果 · {vres.items.length} 条</span><span className="sp" />{videoLocateId && store.node(videoLocateId) ? <button type="button" className="linkbtn" data-script-locate-result={shot.id} onClick={() => ctl.focusNode(videoLocateId)}><Icon name="search" size="xs" />定位节点</button> : null}</div>
+            <div className="sn-video-list">{vres.items.slice(0, 4).map((item, k) => (item.state === 'video' || item.state === 'unresolved'
+              ? <ScriptVideoPlayer key={item.src + k} src={item.src} poster={item.poster} index={k + 1} shotId={shot.id} onLocate={videoLocateId && store.node(videoLocateId) ? () => ctl.focusNode(videoLocateId) : undefined} />
+              : <div key={item.stored + k} className="sn-video-unavailable sn-video-cover" data-script-video-cover-only={k + 1} data-video-cover-reason={item.state}>
+                  <img src={item.poster || item.stored} alt="视频封面" />
+                  <span>{item.state === 'ambiguous-cover' ? '有多条历史视频都匹配这张封面，无法唯一确定视频文件；已保留原记录。请定位原结果节点核对。' : '暂未获取到视频文件：这条结果目前只保存了封面图，暂时无法播放。'}<br /><span className="sn-video-note">不会自动重新生成，也不会产生新的扣费；首帧 / 尾帧保持不变。</span></span>
+                  <button type="button" className="linkbtn" data-script-video-reread={shot.id} onClick={() => setVideoReread((n) => n + 1)}><Icon name="refresh" size="xs" />重新读取</button>
+                  {videoLocateId && store.node(videoLocateId) ? <button type="button" className="linkbtn" data-script-video-locate={shot.id} onClick={() => ctl.focusNode(videoLocateId)}><Icon name="search" size="xs" />定位原结果节点</button> : null}
+                </div>
+            ))}</div>
             <div className="sn-video-foot"><button type="button" className="linkbtn" data-script-locate-shot={shot.id} onClick={() => { const el = listRef.current?.querySelector(`[data-script-batch-row="${shot.id}"]`) as HTMLElement | null; el?.scrollIntoView({ block: 'nearest' }); setOpenDetails(true); }}><Icon name="frame" size="xs" />定位对应镜头</button></div>
           </div> : null;
           const frameCandidates = kind === 'video' && shot.imageResult?.urls.length ? <div className="sn-frame-candidates" data-script-frame-candidates={shot.id}>
@@ -376,3 +411,19 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
   </div>;
 }
 
+/** 单个视频结果：真实视频地址 + 封面 poster；加载失败给明确状态与「重新读取」，不自动重新生成 */
+function ScriptVideoPlayer({ src, poster, index, shotId, onLocate }: {
+  src: string; poster?: string; index: number; shotId: string; onLocate?: () => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => { setFailed(false); }, [src]);
+  if (failed) return <div className="sn-video-unavailable" data-script-video-unavailable={index} data-video-failure="load">
+    {poster ? <img src={poster} alt="视频封面" /> : null}
+    <span>视频无法播放：地址可能已失效，或文件无法解码。不会自动重新生成，也不会产生新的扣费。<br /><span className="sn-video-note">当前视频地址：{src}</span></span>
+    <button type="button" className="linkbtn" data-script-video-reread={shotId} onClick={() => { setFailed(false); setRetry((n) => n + 1); }}><Icon name="refresh" size="xs" />重新读取</button>
+    {onLocate ? <button type="button" className="linkbtn" data-script-video-locate={shotId} onClick={onLocate}><Icon name="search" size="xs" />定位原结果节点</button> : null}
+  </div>;
+  return <video key={src + ':' + retry} src={src} poster={poster || undefined} controls preload="metadata" playsInline
+    data-script-video={index} data-video-url-kind={isLikelyVideoUrl(src) ? 'video-url' : 'unknown-url'} onError={() => setFailed(true)} />;
+}

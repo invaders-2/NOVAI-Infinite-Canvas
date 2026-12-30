@@ -1406,10 +1406,17 @@ async function runTableBatchNow(store: CanvasStore, id: string, opts: RunOpts = 
           const after = store.node(target.id);
           if (after) {
             const freshOuts = genOf(after).hist.slice(histLenBefore);
-            const urls = freshOuts.map((o) => (gen.kind === "video" ? (o.frame || o.url || "") : (o.url || ""))).filter(Boolean);
+            // 视频结果：urls 只放真实视频地址；封面 frame 单独存 posters（与 urls 同下标），只作 poster / 缩略图
+            let urls: string[] = []; let posters: string[] | undefined;
+            if (gen.kind === "video") {
+              const pairs: Array<{ url: string; poster: string }> = [];
+              for (const o of freshOuts) { const u = String(o.url || "").trim(); if (!u || pairs.some((p) => p.url === u)) continue; pairs.push({ url: u, poster: String(o.frame || "").trim() }); }
+              urls = pairs.map((p) => p.url);
+              if (pairs.some((p) => p.poster)) posters = pairs.map((p) => p.poster);
+            } else urls = freshOuts.map((o) => o.url || "").filter(Boolean);
             const tableNode = store.node(found.tableId);
             if (urls.length && tableNode && isScriptNode(tableNode)) {
-              store.updateNode(found.tableId, (n) => withScriptGenerator(n, applyScriptBatchResult(scriptOf(n), { shotId: found.shotId!, kind: gen.kind as "image" | "video", inputVersion: found.inputVersion || "", nodeId: target.id, runId: jr.runId, ...(jrow.taskId ? { taskId: jrow.taskId } : {}), urls, at: Date.now() })));
+              store.updateNode(found.tableId, (n) => withScriptGenerator(n, applyScriptBatchResult(scriptOf(n), { shotId: found.shotId!, kind: gen.kind as "image" | "video", inputVersion: found.inputVersion || "", nodeId: target.id, runId: jr.runId, ...(jrow.taskId ? { taskId: jrow.taskId } : {}), urls, ...(posters ? { posters } : {}), at: Date.now() })));
             }
           }
         }

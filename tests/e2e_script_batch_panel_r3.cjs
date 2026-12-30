@@ -11,7 +11,17 @@ H.writePng(path.join(DATA_DIR, 'assets/output/r3-b.png'), 360, 360, 2, () => [23
 H.writePng(path.join(DATA_DIR, 'assets/output/r3-video-poster.png'), 360, 360, 2, () => [40, 40, 40]);
 H.writePng(path.join(DATA_DIR, 'assets/input/r3-square.png'), 360, 360, 2, () => [120, 180, 120]);
 H.writePng(path.join(DATA_DIR, 'assets/input/r3-wide.png'), 640, 360, 2, () => [60, 120, 200]);
-fs.writeFileSync(path.join(DATA_DIR, 'assets/output/r3-video.mp4'), Buffer.from('fake-mp4-r3'));
+/** 测试夹具：优先用本机已有真实可播放 MP4；没有时用 ffmpeg 现场生成（不提交二进制媒体） */
+function ensureRealMp4(file) {
+  const candidates = [path.join(__dirname, '..', '_verify', 'scriptgen-acceptance-20261230', 'real', 'generated', 'video-1.mp4'), path.join(DATA_DIR, 'assets/output/rework-video.mp4')];
+  const isReal = () => fs.existsSync(file) && fs.statSync(file).size > 1000 && fs.readFileSync(file).slice(4, 8).toString() === 'ftyp';
+  for (const c of candidates) { if (c !== file && fs.existsSync(c) && fs.statSync(c).size > 1000) { if (!isReal()) fs.copyFileSync(c, file); return; } }
+  if (isReal()) return;
+  const { spawnSync } = require('child_process');
+  const r = spawnSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=24', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', file], { stdio: 'ignore' });
+  if (r.status !== 0 || !fs.existsSync(file) || fs.statSync(file).size < 1000) throw new Error('缺少可播放 MP4 夹具：未找到真实视频且 ffmpeg 生成失败');
+}
+ensureRealMp4(path.join(DATA_DIR, 'assets/output/r3-video.mp4'));
 
 const results = []; const calls = { image: [], video: [], llm: [] }; const dialogs = []; let dialogMode = 'accept'; const pageErrors = [];
 const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); console.log((ok ? 'PASS  ' : 'FAIL  ') + name + (ok || detail === undefined ? '' : '  ' + JSON.stringify(detail).slice(0, 700))); };
@@ -90,7 +100,13 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
     const pendingText = await page.locator('.sn-batch').innerText();
     check('待生成：一行摘要 = 分镜图片任务 · 已选 2/3 镜 · 每镜 1 张 · 计划 2 张', pendingText.includes('分镜图片任务') && pendingText.includes('已选 2/3 镜') && pendingText.includes('每镜 1 张') && pendingText.includes('计划 2 张'), pendingText.slice(0, 240));
     check('待生成：状态属性 pending、无重复状态徽标、无「当前只做配置预览」与重复「已完成」字样', (await page.locator('.sn-batch').getAttribute('data-batch-state')) === 'pending' && (await page.locator('.sn-batch [data-batch-state-label]').count()) === 0 && !pendingText.includes('配置预览') && !pendingText.includes('已完成') && !pendingText.includes('已有运行记录'), pendingText.slice(0, 300));
-    check('待生成：每镜一行 + 有效提示词 + 引用/首尾帧摘要存在', (await page.locator('[data-script-batch-row]').count()) === 3 && (await page.locator('[data-script-effective-prompt]').count()) === 3 && (await page.locator('[data-batch-action="send"]').count()) === 1);
+    const foldedInfo = { rows: await page.locator('[data-script-batch-row]').count(), s2: await page.locator('[data-script-batch-row="s2"]').count(), toggle: await page.locator('[data-batch-show-all]').innerText().catch(() => '') };
+    check('待生成：未参与本次的镜头默认折叠（只露 2 镜 + 查看全部入口）', foldedInfo.rows === 2 && foldedInfo.s2 === 0 && foldedInfo.toggle.includes('查看全部') && foldedInfo.toggle.includes('3 镜'), foldedInfo);
+    await page.locator('[data-batch-show-all]').click(); await sleep(150);
+    const allRowsInfo = { rows: await page.locator('[data-script-batch-row]').count(), warnings: await page.locator('[data-script-batch-row="s2"] [data-script-row-warnings]').count(), retry: await page.locator('[data-script-batch-row="s2"] [data-script-row-retry]').count(), inRun: await page.locator('[data-script-batch-row="s2"]').getAttribute('data-row-in-run'), status: await page.locator('[data-script-batch-row="s2"]').getAttribute('data-row-status') };
+    check('查看全部：3 镜可见，未选镜头无红色警告 / 重试入口并标未参与', allRowsInfo.rows === 3 && allRowsInfo.warnings === 0 && allRowsInfo.retry === 0 && allRowsInfo.inRun === '0' && allRowsInfo.status === 'pending', allRowsInfo);
+    await page.locator('[data-batch-show-all]').click(); await sleep(150);
+    check('只看本次：2 镜、有效提示词与生成所选按钮恢复', (await page.locator('[data-script-batch-row]').count()) === 2 && (await page.locator('[data-script-effective-prompt]').count()) === 2 && (await page.locator('[data-batch-action="send"]').count()) === 1);
     check('只打开面板/刷新类型操作零请求', calls.image.length === 0 && calls.video.length === 0, { image: calls.image.length, video: calls.video.length });
 
     /* ---------- 运行中（第 3 镜挂起，第 1 镜先完成） + 防重复提交 + 不抢焦点 ---------- */
@@ -237,7 +253,11 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
     await page.locator('.sn-batch').waitFor({ state: 'visible', timeout: 8000 });
     await sleep(500);
     const vMeta = await page.locator('[data-script-video-meta]').innerText().catch(() => '');
-    check('视频预览显示入口 / 选中镜头 / 模型 / 时长分辨率音频与首尾帧', vMeta.includes('入口') && vMeta.includes('手写') && vMeta.includes('已选') && vMeta.includes('1/2') && vMeta.includes('mock-video') && (await page.locator('[data-script-first-slot]').count()) === 2 && (await page.locator('[data-script-last-slot]').count()) === 2);
+    const vFolded = { rows: await page.locator('[data-script-batch-row]').count(), slots: await page.locator('[data-script-first-slot]').count(), last: await page.locator('[data-script-last-slot]').count() };
+    check('视频预览显示入口 / 选中镜头 / 模型 / 时长分辨率音频；未选镜头默认折叠（首尾帧 1 组）', vMeta.includes('入口') && vMeta.includes('手写') && vMeta.includes('已选') && vMeta.includes('1/2') && vMeta.includes('mock-video') && vFolded.rows === 1 && vFolded.slots === 1 && vFolded.last === 1, { vMeta: vMeta.slice(0, 200), vFolded });
+    await page.locator('[data-batch-show-all]').click(); await sleep(150);
+    check('查看全部后另一镜首尾帧出现，且不显示无关缺首帧红字', (await page.locator('[data-script-first-slot]').count()) === 2 && (await page.locator('[data-script-last-slot]').count()) === 2 && (await page.locator('[data-script-batch-row="v2"] [data-script-row-warnings]').count()) === 0);
+    await page.locator('[data-batch-show-all]').click(); await sleep(150);
     const rowText = await page.locator('[data-script-batch-row="v1"]').innerText();
     check('视频行显示源图 1:1 → 目标 21:9、时长、分辨率与音频状态', rowText.includes('源图') && rowText.includes('1:1') && rowText.includes('21:9') && rowText.includes('720p') && rowText.includes('时长') && rowText.includes('音频') && rowText.includes('开'), rowText.slice(0, 400));
     const aspectText = await page.locator('[data-script-aspect-mismatch]').innerText();
@@ -248,11 +268,13 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
     const vPostsBefore = calls.video.length;
     await page.locator('[data-script-match-first]').click(); await sleep(250);
     check('用户操作后匹配首帧比例：目标画幅改为 1:1、不再误报画幅不同、零请求', (await page.evaluate(() => window.__cn.node('svg').data.scriptGenerator.shots[0].ratio)) === '1:1' && (await page.locator('[data-script-aspect-mismatch]').count()) === 0 && calls.video.length === vPostsBefore, { ratio: await page.evaluate(() => window.__cn.node('svg').data.scriptGenerator.shots[0].ratio), posts: calls.video.length });
-    // 未选中的镜头不参与提交；选入无首帧镜头提示不支持文生视频并给出修正入口
+    // 未选中的镜头不参与提交；先展开全部再选入无首帧镜头，提示不支持文生视频并给出修正入口
+    await page.locator('[data-batch-show-all]').click(); await sleep(120);
     await page.locator('[data-script-pick="v2"]').check(); await sleep(250);
     const missText = await page.locator('[data-script-missing-frames]').innerText().catch(() => '');
     check('无首帧且模型不支持文生视频：说明实际方式并给出修正入口，不发请求', missText.includes('缺少首帧') && missText.includes('不支持文生视频') && missText.includes('不会自动生图') && (await page.locator('[data-script-fix-first]').count()) === 1 && calls.video.length === vPostsBefore, missText);
     await page.locator('[data-script-pick="v2"]').uncheck(); await sleep(200);
+    if (await page.locator('[data-batch-show-all]').count()) { const t = await page.locator('[data-batch-show-all]').innerText(); if (t.includes('只看本次')) { await page.locator('[data-batch-show-all]').click(); await sleep(120); } }
     // 首轮音频版权失败（显式触发，非自动重试）
     vidFailNeedle = 'V3-ONE';
     await page.locator('#gp [data-p="send"]').click();
@@ -268,9 +290,22 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
     const vRetry = calls.video.slice(vPostsBeforeRetry);
     const soundOff = await page.evaluate(() => window.__cn.node('gv').data.gen.params.sound);
     check('明确关闭音频后只重试该镜：1 个新视频请求、音频参数关闭、其它镜零请求', vRetry.length === 1 && String(vRetry[0].prompt).includes('V3-ONE') && soundOff === false && (vRetry[0].generate_audio === false || vRetry[0].generate_audio === 'false') && !String(vRetry[0].prompt).includes('V3-TWO'), { added: vRetry.length, soundOff, audioParam: vRetry[0] && vRetry[0].generate_audio });
-    const videoEls = await page.locator('[data-script-video-result="v1"] video').count();
     const doneVideo = await page.locator('.sn-batch').innerText();
-    check('视频成功结果可播放并显示已完成摘要（共 1 条视频）', videoEls >= 1 && doneVideo.includes('分镜结果') && doneVideo.includes('1/2 镜') && doneVideo.includes('共 1 条视频'), doneVideo.slice(0, 260));
+    const storedRes = await page.evaluate(() => { const s = window.__cn.node('svg').data.scriptGenerator.shots[0].videoResult; return { urls: s && s.urls, posters: s && s.posters }; });
+    check('视频写回：urls 是真实 MP4，封面单独存 posters（不是封面冒充视频）', storedRes.urls && storedRes.urls.length === 1 && /\.mp4(\?|$)/.test(storedRes.urls[0]) && storedRes.posters && storedRes.posters[0] === '/assets/output/r3-video-poster.png', storedRes);
+    const playInfo = await page.evaluate(async () => {
+      const v = document.querySelector('[data-script-video-result="v1"] video');
+      if (!v) return { exists: false };
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const ready = v.readyState >= 1 ? true : await new Promise((r) => { const t = setTimeout(() => r(false), 8000); v.addEventListener('loadedmetadata', () => { clearTimeout(t); r(true); }, { once: true }); });
+      let played = false; try { await v.play(); played = !v.paused; } catch (e) { return { exists: true, ready, played, error: String(e) }; }
+      await wait(700); const t1 = v.currentTime;
+      v.pause(); const paused = v.paused; const t2 = v.currentTime;
+      await v.play(); await wait(220); const t3 = v.currentTime; v.pause();
+      return { exists: true, ready, src: v.getAttribute('src'), currentSrc: v.currentSrc, poster: v.getAttribute('poster'), videoWidth: v.videoWidth, videoHeight: v.videoHeight, duration: v.duration, played, t1, paused, t2, t3, errorCode: v.error ? v.error.code : 0 };
+    });
+    check('视频成功结果真实可播：loadedmetadata、尺寸、时长、play、currentTime 推进、pause、重播', playInfo.exists && playInfo.ready && playInfo.videoWidth > 0 && playInfo.videoHeight > 0 && playInfo.duration > 0.5 && playInfo.played && playInfo.t1 > 0.08 && playInfo.paused && playInfo.t3 > playInfo.t2 && playInfo.errorCode === 0 && /\.mp4/.test(playInfo.currentSrc || '') && /r3-video-poster\.png/.test(playInfo.poster || ''), playInfo);
+    check('视频成功结果显示已完成摘要（共 1 条视频）', doneVideo.includes('分镜结果') && doneVideo.includes('1/2 镜') && doneVideo.includes('共 1 条视频'), doneVideo.slice(0, 260));
     await page.screenshot({ path: path.join(OUT_DIR, 'r3-video-result.png') });
 
     check('页面无脚本运行时报错', pageErrors.length === 0, pageErrors);

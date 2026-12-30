@@ -37,7 +37,7 @@ export function staticPurposeOf(v: unknown): ScriptStaticPurpose {
   return v === 'first' || v === 'final' || v === 'representative' ? v : SCRIPT_STATIC_PURPOSE_DEFAULT;
 }
 export type PromptMeta = { source: ScriptPromptSource; base: string; error?: string; updatedAt?: number };
-export type ScriptImageResult = { nodeId?: string; runId?: string; batchId?: string; taskId?: string; inputVersion: string; urls: string[]; at?: number; };
+export type ScriptImageResult = { nodeId?: string; runId?: string; batchId?: string; taskId?: string; inputVersion: string; urls: string[]; /** 视频结果的封面（poster）：与 urls 同下标；封面永远不放进视频地址 */ posters?: string[]; at?: number; };
 export type ScriptShot = {
   id: string;
   duration: string;
@@ -153,7 +153,9 @@ function normResult(raw: unknown): ScriptImageResult | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
   const urls = arrStr(r.urls, 40); if (!urls.length) return undefined;
-  return { ...(typeof r.nodeId === 'string' && r.nodeId ? { nodeId: r.nodeId.slice(0, 80) } : {}), ...(typeof r.runId === 'string' && r.runId ? { runId: r.runId.slice(0, 80) } : {}), ...(typeof r.batchId === 'string' && r.batchId ? { batchId: r.batchId.slice(0, 80) } : {}), ...(typeof r.taskId === 'string' && r.taskId ? { taskId: r.taskId.slice(0, 120) } : {}), inputVersion: str(r.inputVersion, 160), urls, ...(Number.isFinite(Number(r.at)) ? { at: Number(r.at) } : {}) };
+  // 封面数组与 urls 同下标：保留空位（不能用会去重的 arrStr，否则 poster 会错位）
+  const posters = Array.isArray(r.posters) ? r.posters.slice(0, 40).map((x) => (typeof x === 'string' ? x.trim().slice(0, 4000) : '')) : undefined;
+  return { ...(typeof r.nodeId === 'string' && r.nodeId ? { nodeId: r.nodeId.slice(0, 80) } : {}), ...(typeof r.runId === 'string' && r.runId ? { runId: r.runId.slice(0, 80) } : {}), ...(typeof r.batchId === 'string' && r.batchId ? { batchId: r.batchId.slice(0, 80) } : {}), ...(typeof r.taskId === 'string' && r.taskId ? { taskId: r.taskId.slice(0, 120) } : {}), inputVersion: str(r.inputVersion, 160), urls, ...(posters && posters.some(Boolean) ? { posters } : {}), ...(Number.isFinite(Number(r.at)) ? { at: Number(r.at) } : {}) };
 }
 function normShot(raw: unknown, index: number, fallbackId?: string): ScriptShot | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -698,10 +700,20 @@ export function scriptBatchRows(scriptNode: CanvasNode, script: ScriptGeneratorD
 export function scriptRowForShot(scriptNode: CanvasNode, script: ScriptGeneratorData, shotId: string, kind: GenKind, defaultRatio?: string): BatchRow | null {
   return scriptBatchRows(scriptNode, script, kind, defaultRatio).find((r) => r.shotId === shotId) || null;
 }
-export function applyScriptBatchResult(script: ScriptGeneratorData, payload: { shotId: string; kind: 'image' | 'video'; inputVersion: string; nodeId?: string; runId?: string; taskId?: string; urls: string[]; at?: number }): ScriptGeneratorData {
+export function applyScriptBatchResult(script: ScriptGeneratorData, payload: { shotId: string; kind: 'image' | 'video'; inputVersion: string; nodeId?: string; runId?: string; taskId?: string; urls: string[]; posters?: string[]; at?: number }): ScriptGeneratorData {
   const shot = script.shots.find((s) => s.id === payload.shotId); if (!shot) return script;
-  const result: ScriptImageResult = { ...(payload.nodeId ? { nodeId: payload.nodeId } : {}), ...(payload.runId ? { runId: payload.runId } : {}), ...(payload.taskId ? { taskId: payload.taskId } : {}), inputVersion: payload.inputVersion, urls: payload.urls.slice(0, 40), at: payload.at || now() };
+  // 视频：urls 必须是真实视频地址，posters 才是封面（与 urls 同下标）；图片结果不保存 poster 字段
+  const posters = payload.kind === 'video' && Array.isArray(payload.posters) ? payload.posters.slice(0, 40).map((x) => String(x || '').trim().slice(0, 4000)) : undefined;
+  const result: ScriptImageResult = { ...(payload.nodeId ? { nodeId: payload.nodeId } : {}), ...(payload.runId ? { runId: payload.runId } : {}), ...(payload.taskId ? { taskId: payload.taskId } : {}), inputVersion: payload.inputVersion, urls: payload.urls.slice(0, 40), ...(posters && posters.some(Boolean) ? { posters } : {}), at: payload.at || now() };
   return patchShot(script, payload.shotId, (s) => payload.kind === 'image' ? { ...s, imageResult: result } : { ...s, videoResult: result });
+}
+/** 旧画布恢复：把误存成封面的视频地址改回真实视频（仍待界面确认唯一匹配），保留节点 / 任务 / 输入版本信息，不改首尾帧 */
+export function applyScriptVideoRecovery(script: ScriptGeneratorData, shotId: string, expectedUrls: string[], urls: string[], posters?: string[]): ScriptGeneratorData {
+  const shot = script.shots.find((s) => s.id === shotId); const cur = shot?.videoResult;
+  if (!cur || cur.urls.join('\u0001') !== expectedUrls.join('\u0001')) return script;
+  const next: ScriptImageResult = { ...cur, urls: urls.slice(0, 40), ...(Array.isArray(posters) && posters.some(Boolean) ? { posters: posters.slice(0, 40) } : {}) };
+  delete next.posters; if (Array.isArray(posters) && posters.some(Boolean)) next.posters = posters.slice(0, 40);
+  return patchShot(script, shotId, (s) => ({ ...s, videoResult: next }));
 }
 export function selectFirstFrame(script: ScriptGeneratorData, shotId: string, url: string, slot: 'first' | 'last' = 'first'): ScriptGeneratorData {
   const u = String(url || '').trim(); if (!u) return script;
