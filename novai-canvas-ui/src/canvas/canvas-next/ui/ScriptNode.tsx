@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
 import { genOf, inputsOf, srcOf } from '../model';
 import { creditsQuote, quoteModelOf } from '../cloudQuote';
-import { addShotAt, buildReplacePreview, isScriptNode, scriptDurationSummary, scriptOf, scriptPromptStatusCounts, shotPromptStatus, withScriptGenerator, scriptVisibleDraft, SCRIPT_REF_LIMIT, type ScriptEntry, type ScriptGeneratorData } from '../scriptGenerator';
+import { addScriptImageLink, addShotAt, buildReplacePreview, ensureScriptImageLinks, isScriptNode, removeScriptImageRef, scriptDurationSummary, scriptImageRefEdgeIds, scriptOf, scriptPromptStatusCounts, shotPromptStatus, withScriptGenerator, scriptVisibleDraft, SCRIPT_REF_LIMIT, type ScriptEntry, type ScriptGeneratorData } from '../scriptGenerator';
 import { cancelScriptReplace, confirmScriptReplace, requestScriptSplit, requestScriptDraftOptimize, scriptModelConfig } from '../scriptAi';
 import { connectScriptTarget, downstreamScriptGens, exportScriptCsv, scriptTextUpstream } from './scriptActions';
 import { openScriptImageSource, previewScriptImage, scriptImageUrl, ScriptThumb } from './scriptMedia';
@@ -175,7 +175,6 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
   const caretRef = useRef<number | null>(null);
   const copiedTimer = useRef(0);
   const submitLock = useRef(false);
-  const seenEdges = useRef<Set<string>>(new Set());
   const upstreamText = useMemo(() => scriptTextUpstream(store, node.id), [store, node.id, node, doc]);
   const visible = !hidden && (filled ? (sourceOpen || !!script.pendingReplace) : true);
   const draftValue = mode === 'character' ? script.requirement : script.sourceScript;
@@ -193,25 +192,34 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
   useEffect(() => () => { closeSourceEdit(node.id); }, [node.id]);
   useEffect(() => { setExpanded(false); }, [node.id]);
   useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
-  // 公共画布拾取 / 连线：新连入的图片节点作为参考图（角色模式作为角色图）；移除缩略图时同步断边
+  // 输入归属由连接/选择那一刻写入脚本数据（见 store.addNodes / addRef），面板挂载、重选、刷新不再按当前入口重分配。
+  // 旧画布 / 旧稿：只把 URL 已明确属于某一单一模式的已有连线补成该模式的边来源（有效值不变）；两边都对不上或两边都有时交给用户选。
   useEffect(() => {
-    const cur = new Set(inputs.map((x) => x.edgeId));
-    for (const id of [...seenEdges.current]) if (!cur.has(id)) seenEdges.current.delete(id);
     if (!visible) return;
-    const fresh = inputs.filter((x) => !seenEdges.current.has(x.edgeId));
-    if (!fresh.length) return;
-    fresh.forEach((x) => seenEdges.current.add(x.edgeId));
-    setScript(store, node.id, (s) => {
-      if (mode === 'character') {
-        const last = fresh[fresh.length - 1];
-        if (s.character.image === last.url && s.character.sourceNodeId === last.nodeId) return s;
-        return { ...s, character: { ...s.character, image: last.url, sourceNodeId: last.nodeId, useDescriptionOnly: false }, updatedAt: Date.now() };
+    const live = store.node(node.id); if (!live || !isScriptNode(live)) return;
+    const s0 = scriptOf(live);
+    const linked = new Set(s0.imageLinks.filter((l) => l.kind === 'edge' && l.edgeId).map((l) => l.edgeId));
+    const pending = inputs.filter((x) => !linked.has(x.edgeId));
+    if (!pending.length) return;
+    const base = ensureScriptImageLinks(s0);
+    let next = base; let changed = base !== s0;
+    for (const x of pending) {
+      const inRefs = base.refs.includes(x.url);
+      const inChar = !!base.character.image && base.character.image === x.url;
+      if (inRefs !== inChar) {
+        next = addScriptImageLink(next, { mode: inRefs ? 'script' : 'character', kind: 'edge', url: x.url, edgeId: x.edgeId, nodeId: x.nodeId });
+        changed = true;
       }
-      const add = fresh.map((x) => x.url).filter((u) => !s.refs.includes(u));
-      if (!add.length) return s;
-      return { ...s, refs: [...s.refs, ...add], updatedAt: Date.now() };
-    });
-  }, [inputs, mode, visible, node.id, store]);
+    }
+    if (changed) store.updateNode(node.id, (n) => withScriptGenerator(n, next), { history: false });
+  }, [visible, inputs, node.id, store, script.imageLinks, script.refs, script.character.image]);
+  const linkedEdgeIds = useMemo(() => new Set(script.imageLinks.filter((l) => l.kind === 'edge' && l.edgeId).map((l) => l.edgeId as string)), [script.imageLinks]);
+  const unassigned = useMemo(() => inputs.filter((x) => {
+    if (linkedEdgeIds.has(x.edgeId)) return false;
+    const inRefs = script.refs.includes(x.url);
+    const inChar = !!script.character.image && script.character.image === x.url;
+    return inRefs === inChar; // 两边都匹配或都不匹配：无法判断，等用户选择
+  }), [inputs, linkedEdgeIds, script.refs, script.character.image]);
   // 展开 / 收起：保留当前草稿与光标位置，Esc 返回并把焦点还给展开按钮
   const closeExpanded = () => {
     const caret = edRef.current?.getCaret() ?? null;
@@ -287,22 +295,31 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
     } finally { submitLock.current = false; }
   };
   const removeRef = (url: string) => {
-    const edges = inputs.filter((x) => x.url === url);
-    edges.forEach((x) => store.removeEdge(x.edgeId));
-    if (mode === 'character') setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, image: '', sourceNodeId: '' }, updatedAt: Date.now() }), true);
-    else setScript(store, node.id, (s) => ({ ...s, refs: s.refs.filter((u) => u !== url), updatedAt: Date.now() }), true);
+    const live = store.node(node.id); if (!live || !isScriptNode(live)) return;
+    // 只移除当前模式 + URL 拥有的来源，并只断开这些来源里的边；另一模式 / 手动 / 共享来源不受影响
+    const liveScript = scriptOf(live);
+    const ownedEdges = new Set(scriptImageRefEdgeIds(liveScript, mode, url));
+    store.mutate((d) => ({
+      ...d,
+      edges: d.edges.filter((e) => !ownedEdges.has(e.id)),
+      nodes: d.nodes.map((n) => (n.id === node.id ? withScriptGenerator(n, removeScriptImageRef(scriptOf(n), mode, url)) : n)),
+    }), { history: true });
     setLocalError('');
   };
   const addRef = (url: string, sourceNodeId?: string) => {
+    if (!url) return;
     if (mode === 'character') {
-      setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, image: url, sourceNodeId: sourceNodeId || '', useDescriptionOnly: false }, updatedAt: Date.now() }), true);
+      setScript(store, node.id, (s) => addScriptImageLink(s, { mode: 'character', kind: 'manual', url, nodeId: sourceNodeId }), true);
       setLocalError('');
       return;
     }
     const live = scriptOf(store.node(node.id)!);
-    if (live.refs.includes(url)) return;
-    if (live.refs.length >= SCRIPT_REF_LIMIT) { store.toast(`最多 ${SCRIPT_REF_LIMIT} 张参考图，请先移除部分参考图`, 4200); return; }
-    setScript(store, node.id, (s) => ({ ...s, refs: [...s.refs, url], updatedAt: Date.now() }), true);
+    if (!live.refs.includes(url) && live.refs.length >= SCRIPT_REF_LIMIT) { store.toast(`最多 ${SCRIPT_REF_LIMIT} 张参考图，请先移除部分参考图`, 4200); return; }
+    setScript(store, node.id, (s) => addScriptImageLink(s, { mode: 'script', kind: 'manual', url, nodeId: sourceNodeId }), true);
+    setLocalError('');
+  };
+  const assignUnassigned = (x: { edgeId: string; nodeId: string; url: string }, target: 'script' | 'character') => {
+    setScript(store, node.id, (s) => addScriptImageLink(s, { mode: target, kind: 'edge', url: x.url, edgeId: x.edgeId, nodeId: x.nodeId }), true);
     setLocalError('');
   };
   const useUpstream = () => {
@@ -419,6 +436,7 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
       {overLimit ? <div className="gp-warn" data-script-ref-overflow role="alert"><Icon name="alert" size="s" /><span>参考图 {images.length} 张，超过单次请求上限 {SCRIPT_REF_LIMIT} 张：请先移除 {images.length - SCRIPT_REF_LIMIT} 张后再生成（不会自动截断，当前草稿已保留）</span></div> : null}
       {charVisionBlocked ? <div className="gp-warn" data-vision-hint role="alert"><Icon name="alert" size="s" /><span>当前模型不支持看图：可改用角色描述，或换支持看图的文本模型</span><button type="button" className="linkbtn" data-use-char-desc onClick={() => setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, useDescriptionOnly: true } }), true)}>改用描述</button></div> : null}
       {mode === 'character' && script.character.useDescriptionOnly && script.character.image ? <div className="gp-note" data-char-text-only><Icon name="check" size="s" /><span>已改用角色文字描述，图片不会发送</span><button type="button" className="linkbtn" onClick={() => setScript(store, node.id, (s) => ({ ...s, character: { ...s.character, useDescriptionOnly: false } }), true)}>恢复用图</button></div> : null}
+      {unassigned.map((x) => <div className="gp-warn" key={x.edgeId} data-script-unassigned-edge={x.edgeId} data-script-unassigned-url={x.url} role="alert"><Icon name="alert" size="s" /><span>已连接的图片尚未归属：请选择是否用于本脚本（未选择前不会加入请求）</span><button type="button" className="linkbtn" data-script-assign="script" data-script-assign-edge={x.edgeId} onClick={() => assignUnassigned(x, 'script')}>用作参考图</button><button type="button" className="linkbtn" data-script-assign="character" data-script-assign-edge={x.edgeId} onClick={() => assignUnassigned(x, 'character')}>设为角色图</button></div>)}
       {busy ? <div className="gp-note" data-script-busy role="status"><Icon name="sparkle" size="s" /><span>正在生成分镜，请稍候…</span></div> : null}
       {(localError || script.split.error) ? <div className="gp-warn" data-script-error role="alert" {...(mode === 'character' && localError ? { 'data-char-hint': '' } : {})}><Icon name="alert" size="s" /><span>{localError || script.split.error}</span></div> : null}
     </>}

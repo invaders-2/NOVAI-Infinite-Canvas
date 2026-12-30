@@ -13,14 +13,14 @@ import type { CollabMissingAsset, CollabMember, CollabRole, CollabStatus } from 
 import type { CanvasBackend } from "./backend/types";
 import { resolveModelForParams } from "./agent/modelResolve";
 import { changedCount, mergeDocByNode } from "./docMerge";
-import { clampParams, genOf, isGenKind, newNode, outOf, pinMissingModelIds, uid, withGen, type AnyParams, type GenData, type GenKind, type ModelSpec } from "./model";
+import { clampParams, genOf, isGenKind, newNode, outOf, pinMissingModelIds, srcOf, uid, withGen, type AnyParams, type GenData, type GenKind, type ModelSpec } from "./model";
 import { resumeCanvasTasks, watchDeletedRestores } from "./engine";
 import { repairSplitPlaceholders } from "./layerGroup";
 import { nodeSnapshotForRestore } from "./restore";
 import { refitNodeBox } from "./mediaFit";
 import { declaredRatio, wantedRatio } from "./originalRatio";
 import { ensureRowIds, rowIdsOf, tableOf, withTable } from "./table";
-import { isScriptNode } from "./scriptGenerator";
+import { addScriptImageLink, isScriptNode, scriptOf, unlinkScriptImageEdge, withScriptGenerator } from "./scriptGenerator";
 
 export type View = { x: number; y: number; k: number };
 export type RunState = {
@@ -549,6 +549,25 @@ export class CanvasStore {
       let ns = [...d.nodes, ...isolated];
       // 新边追加到目标节点的输入顺序末尾
       for (const e of edges) ns = ns.map((n) => (n.id === e.to && isGenKind(n.kind) ? withGen(n, { order: [...genOf(n).order.filter((x) => d.edges.some((de) => de.id === x) || edges.some((ne) => ne.id === x)), e.id] }) : n));
+      // 脚本节点的图片输入：连入那一刻脚本当前入口决定归属，写入脚本数据并随文档保存（挂载 / 重选不再重新分配）
+      if (edges.length) {
+        const byId = new Map([...d.nodes, ...isolated].map((x) => [x.id, x]));
+        ns = ns.map((n) => {
+          if (!isScriptNode(n)) return n;
+          const incoming = edges.filter((e) => e.to === n.id);
+          if (!incoming.length) return n;
+          let s = scriptOf(n); let changed = false;
+          for (const e of incoming) {
+            const from = byId.get(e.from);
+            if (!from || from.kind !== "image") continue;
+            const url = srcOf(from); if (!url) continue;
+            const mode: "script" | "character" = s.entry === "character" ? "character" : "script";
+            s = addScriptImageLink(s, { mode, kind: "edge", url, edgeId: e.id, nodeId: from.id });
+            changed = true;
+          }
+          return changed ? withScriptGenerator(n, s) : n;
+        });
+      }
       return { ...d, nodes: ns, edges: [...d.edges, ...edges] };
     }, { history: opts.history ?? true });
     if (opts.select) this.setUI({ sel: new Set(isolated.map((n) => n.id)), edge: null });
@@ -559,7 +578,20 @@ export class CanvasStore {
     // 先取快照再删：生成中的节点被删掉时，后端要靠它在上游真出片后把节点放回原位
     for (const id of ids) { const n = this.node(id); if (n) this.deleting.set(id, n); }
     ids.forEach((id) => this.stopRun(id));
-    this.mutate((d) => ({ ...d, nodes: d.nodes.filter((n) => !set.has(n.id)), edges: d.edges.filter((e) => !set.has(e.from) && !set.has(e.to)) }), { history: true });
+    this.mutate((d) => {
+      const removedEdges = d.edges.filter((e) => set.has(e.from) || set.has(e.to));
+      const removedEdgeIds = new Set(removedEdges.map((e) => e.id));
+      return {
+        ...d,
+        nodes: d.nodes.filter((n) => !set.has(n.id)).map((n) => {
+          if (!isScriptNode(n) || !removedEdges.length) return n;
+          let s = scriptOf(n); let changed = false;
+          for (const e of removedEdges) { const next = unlinkScriptImageEdge(s, e.id); if (next !== s) { s = next; changed = true; } }
+          return changed ? withScriptGenerator(n, s) : n;
+        }),
+        edges: d.edges.filter((e) => !removedEdgeIds.has(e.id)),
+      };
+    }, { history: true });
     this.setUI({ sel: new Set([...this.state.ui.sel].filter((x) => !set.has(x))) });
   }
   removeEdge(id: string) {
@@ -569,6 +601,11 @@ export class CanvasStore {
       edges: d.edges.filter((x) => x.id !== id),
       nodes: d.nodes.map((n) => {
         if (n.id !== e.to) return n;
+        // 脚本节点的图片输入：只解绑这条边拥有的来源，保留手动上传 / 共享 / 其他边仍拥有的有效参考
+        if (isScriptNode(n)) {
+          const s = scriptOf(n); const next = unlinkScriptImageEdge(s, id);
+          return next === s ? n : withScriptGenerator(n, next);
+        }
         // 断开剪辑时间线的来源 = 把该来源的片段一起撤掉，两者不能各说各话（同一步历史，⌘Z 一起回来）
         if (n.kind === "timeline") return { ...n, clips: (n.clips || []).filter((c) => c.sourceNodeId !== e.from) };
         if (isGenKind(n.kind)) return withGen(n, { order: genOf(n).order.filter((x) => x !== id) });

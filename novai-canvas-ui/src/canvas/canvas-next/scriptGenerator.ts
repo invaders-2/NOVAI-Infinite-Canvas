@@ -46,7 +46,12 @@ export type ScriptAssetKind = 'character' | 'scene' | 'prop';
 export const SCRIPT_ASSET_KINDS: Array<[ScriptAssetKind, string]> = [['character', '角色'], ['scene', '场景'], ['prop', '道具']];
 export type ScriptAsset = { id: string; kind: ScriptAssetKind; name: string; description: string; image: string; sourceNodeId?: string; createdAt?: number; updatedAt?: number; };
 export type PromptSuggestion = { shotId: string; staticPrompt?: string; videoPrompt?: string; base: string; beforeStatic: string; beforeVideo: string; createdAt: number; };
-export type PendingReplace = { shots: ScriptShot[]; entry: ScriptEntry; createdAt: number; sourceText?: string; character?: ScriptCharacter; };
+/** 图片输入的归属来源：连线 / 手动上传或引用 / 旧数据显式值（shared）。归属模式在用户连接或选择时确定并随文档保存 */
+export type ScriptImageLinkKind = 'edge' | 'manual' | 'shared';
+export type ScriptImageLink = { id: string; mode: 'script' | 'character'; kind: ScriptImageLinkKind; url: string; edgeId?: string; nodeId?: string; createdAt?: number };
+/** 已采用镜头对应的提交快照：查看原剧本只读它，不读当前草稿 */
+export type ScriptAdoptedOrigin = { entry: 'script' | 'character'; sourceText: string; characterName: string; characterDescription: string; modelName: string; imageCount: number };
+export type PendingReplace = { shots: ScriptShot[]; entry: ScriptEntry; createdAt: number; sourceText?: string; character?: ScriptCharacter; origin?: ScriptAdoptedOrigin; };
 export type ScriptGenerationState = { status: 'idle' | 'running' | 'failed'; error?: string; entry?: ScriptEntry; startedAt?: number; };
 export type ScriptAiRun = { status: 'idle' | 'running' | 'failed' | 'done'; error?: string; shotIds: string[]; model?: string; at?: number; };
 export type ScriptCharacter = { name: string; description: string; image: string; sourceNodeId?: string; useDescriptionOnly?: boolean; assetId?: string; };
@@ -56,6 +61,10 @@ export type ScriptGeneratorData = {
   /** 文字模式下用户明确选择「仅发送文字」：参考图不随请求发送 */
   ignoreRefs?: boolean;
   refs: string[]; model: string; stage: ScriptStage; activeShotId: string;
+  /** 图片输入来源（连线 / 手动上传或引用 / 旧数据显式值），归属模式随文档保存 */
+  imageLinks: ScriptImageLink[];
+  /** 当前已采用镜头的生成来源快照；手写或旧稿可能缺失 */
+  origin?: ScriptAdoptedOrigin;
   shots: ScriptShot[]; assets: ScriptAsset[]; suggestions: Record<string, PromptSuggestion>;
   split: ScriptGenerationState; pendingReplace: PendingReplace | null; aiRun: ScriptAiRun | null;
   createdAt: number; updatedAt: number;
@@ -90,7 +99,7 @@ export function emptyScriptGenerator(title = '脚本生成器'): ScriptGenerator
   const t = now();
   return {
     kind: 'scriptGenerator', version: 1, title: title || '脚本生成器', entry: 'script', sourceScript: '', requirement: '',
-    character: { name: '', description: '', image: '' }, refs: [], model: '', stage: 1, activeShotId: '', shots: [], assets: [],
+    character: { name: '', description: '', image: '' }, refs: [], imageLinks: [], model: '', stage: 1, activeShotId: '', shots: [], assets: [],
     suggestions: {}, split: { status: 'idle' }, pendingReplace: null, aiRun: null, createdAt: t, updatedAt: t,
   };
 }
@@ -152,6 +161,20 @@ function normCharacter(raw: unknown): ScriptCharacter {
   const charRaw = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
   return { name: str(charRaw.name, 80), description: str(charRaw.description, 4000), image: str(charRaw.image, 4000), ...(typeof charRaw.sourceNodeId === 'string' && charRaw.sourceNodeId ? { sourceNodeId: str(charRaw.sourceNodeId, 80) } : {}), ...(bool(charRaw.useDescriptionOnly) ? { useDescriptionOnly: true } : {}), ...(typeof charRaw.assetId === 'string' && charRaw.assetId ? { assetId: str(charRaw.assetId, 80) } : {}) };
 }
+function normImageLink(raw: unknown, index: number): ScriptImageLink | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const url = str(r.url, 4000).trim(); if (!url) return null;
+  const id = str(r.id, 120) || `link-fallback-${index + 1}`;
+  const mode: 'script' | 'character' = r.mode === 'character' ? 'character' : 'script';
+  const kind: ScriptImageLinkKind = r.kind === 'edge' || r.kind === 'manual' ? r.kind : 'shared';
+  return { id, mode, kind, url, ...(typeof r.edgeId === 'string' && r.edgeId ? { edgeId: str(r.edgeId, 80) } : {}), ...(typeof r.nodeId === 'string' && r.nodeId ? { nodeId: str(r.nodeId, 80) } : {}), ...(Number.isFinite(Number(r.createdAt)) ? { createdAt: Number(r.createdAt) } : {}) };
+}
+function normOrigin(raw: unknown): ScriptAdoptedOrigin | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  return { entry: r.entry === 'character' ? 'character' : 'script', sourceText: str(r.sourceText, SCRIPT_LIMITS.text), characterName: str(r.characterName, 80), characterDescription: str(r.characterDescription, 4000), modelName: str(r.modelName, 200), imageCount: Math.max(0, Math.floor(Number(r.imageCount) || 0)) };
+}
 /** 归一化并保留所有脚本字段：保存 / 重载往返不丢 data.scriptGenerator。 */
 export function normalizeScriptGenerator(raw: unknown): ScriptGeneratorData | null {
   if (!isScriptGeneratorData(raw)) return null;
@@ -172,17 +195,20 @@ export function normalizeScriptGenerator(raw: unknown): ScriptGeneratorData | nu
   if (r.pendingReplace && typeof r.pendingReplace === 'object') {
     const pr = r.pendingReplace as Record<string, unknown>;
     const ps = (Array.isArray(pr.shots) ? pr.shots : []).slice(0, SCRIPT_LIMITS.shots).map((x, i) => normShot(x, i)).filter((x): x is ScriptShot => !!x);
-    if (ps.length) pendingReplace = { shots: ps, entry: entryOf(pr.entry), createdAt: Number.isFinite(Number(pr.createdAt)) ? Number(pr.createdAt) : now(), ...(typeof pr.sourceText === 'string' ? { sourceText: pr.sourceText.slice(0, SCRIPT_LIMITS.text) } : {}), ...(pr.character && typeof pr.character === 'object' ? { character: normCharacter(pr.character) } : {}) };
+    const origin = normOrigin(pr.origin);
+    if (ps.length) pendingReplace = { shots: ps, entry: entryOf(pr.entry), createdAt: Number.isFinite(Number(pr.createdAt)) ? Number(pr.createdAt) : now(), ...(typeof pr.sourceText === 'string' ? { sourceText: pr.sourceText.slice(0, SCRIPT_LIMITS.text) } : {}), ...(pr.character && typeof pr.character === 'object' ? { character: normCharacter(pr.character) } : {}), ...(origin ? { origin } : {}) };
   }
   const aiRaw = r.aiRun && typeof r.aiRun === 'object' ? r.aiRun as Record<string, unknown> : null;
   const aiRun: ScriptAiRun | null = aiRaw ? { status: aiRaw.status === 'running' || aiRaw.status === 'failed' || aiRaw.status === 'done' ? aiRaw.status : 'idle', ...(typeof aiRaw.error === 'string' && aiRaw.error ? { error: aiRaw.error.slice(0, 2000) } : {}), shotIds: arrStr(aiRaw.shotIds, 100), ...(typeof aiRaw.model === 'string' && aiRaw.model ? { model: aiRaw.model.slice(0, 200) } : {}), ...(Number.isFinite(Number(aiRaw.at)) ? { at: Number(aiRaw.at) } : {}) } : null;
   const activeShotId = str(r.activeShotId, 80);
   const title = str(r.title, 120) || '脚本生成器';
+  const imageLinks = (Array.isArray(r.imageLinks) ? r.imageLinks : []).slice(0, 160).map((x, i) => normImageLink(x, i)).filter((x): x is ScriptImageLink => !!x);
+  const origin = normOrigin(r.origin);
   return {
     kind: 'scriptGenerator', version: 1, title,
     entry: entryOf(r.entry), sourceScript: str(r.sourceScript, SCRIPT_LIMITS.text), requirement: str(r.requirement, SCRIPT_LIMITS.text), character,
     ...(bool(r.ignoreRefs) ? { ignoreRefs: true } : {}),
-    refs: arrStr(r.refs), model: str(r.model, 200), stage: stageOf(r.stage), activeShotId: shots.some((s) => s.id === activeShotId) ? activeShotId : (shots[0]?.id || ''),
+    refs: arrStr(r.refs), imageLinks, ...(origin ? { origin } : {}), model: str(r.model, 200), stage: stageOf(r.stage), activeShotId: shots.some((s) => s.id === activeShotId) ? activeShotId : (shots[0]?.id || ''),
     shots, assets, suggestions, split, pendingReplace, aiRun,
     createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : now(), updatedAt: Number.isFinite(Number(r.updatedAt)) ? Number(r.updatedAt) : now(),
   };
@@ -303,7 +329,8 @@ export function duplicateShot(script: ScriptGeneratorData, shotId: string): { sc
 export function removeShot(script: ScriptGeneratorData, shotId: string): ScriptGeneratorData {
   const shots = script.shots.filter((s) => s.id !== shotId); if (shots.length === script.shots.length) return script;
   const suggestions = { ...script.suggestions }; delete suggestions[shotId];
-  return { ...script, shots, suggestions, activeShotId: script.activeShotId === shotId ? (shots[0]?.id || '') : script.activeShotId, updatedAt: now() };
+  // 镜头全部删空后旧稿已不存在：清掉原稿来源，之后手写重建不会继续显示上一稿原文
+  return { ...script, shots, suggestions, activeShotId: script.activeShotId === shotId ? (shots[0]?.id || '') : script.activeShotId, ...(shots.length ? {} : { origin: undefined }), updatedAt: now() };
 }
 export function moveShot(script: ScriptGeneratorData, shotId: string, dir: -1 | 1): ScriptGeneratorData {
   const i = script.shots.findIndex((s) => s.id === shotId); const j = i + dir;
@@ -484,7 +511,65 @@ export function dismissSuggestion(script: ScriptGeneratorData, shotId: string): 
   const suggestions = { ...script.suggestions }; delete suggestions[shotId];
   return { ...script, suggestions, updatedAt: now() };
 }
-export function replaceShots(script: ScriptGeneratorData, shots: ScriptShot[], entry: ScriptEntry, sourceText?: string, characterSnapshot?: ScriptCharacter): ScriptGeneratorData {
+/* ---------- 图片输入归属（连线 / 手动 / 旧数据显式值）：有效 refs / 角色图始终由来源重算，切换入口不会改归属 ---------- */
+/** 旧数据已明确填写的 refs / 角色图补成显式来源（不改有效值，不改请求） */
+export function ensureScriptImageLinks(script: ScriptGeneratorData): ScriptGeneratorData {
+  const links = script.imageLinks ? [...script.imageLinks] : [];
+  const has = (mode: 'script' | 'character', url: string) => links.some((l) => l.mode === mode && l.url === url);
+  let changed = false;
+  for (const url of script.refs) {
+    if (url && !has('script', url)) { links.push({ id: 'legacy:script:' + url, mode: 'script', kind: 'shared', url }); changed = true; }
+  }
+  const charUrl = script.character.image;
+  if (charUrl && !has('character', charUrl)) {
+    links.push({ id: 'legacy:character:' + charUrl, mode: 'character', kind: 'shared', url: charUrl, ...(script.character.sourceNodeId ? { nodeId: script.character.sourceNodeId } : {}) });
+    changed = true;
+  }
+  return changed ? { ...script, imageLinks: links } : script;
+}
+/** 由来源重算有效 refs 与角色图（调用前先 ensure，保证旧数据显式值也在来源里） */
+export function recomputeScriptImages(script: ScriptGeneratorData): ScriptGeneratorData {
+  const links = script.imageLinks || [];
+  const refs: string[] = [];
+  for (const l of links) if (l.mode === 'script' && l.url && !refs.includes(l.url)) refs.push(l.url);
+  const charLinks = links.filter((l) => l.mode === 'character' && l.url);
+  const cur = charLinks.length ? charLinks[charLinks.length - 1] : null;
+  const image = cur ? cur.url : '';
+  const sourceNodeId = cur ? (cur.nodeId || (image === script.character.image ? script.character.sourceNodeId || '' : '')) : '';
+  const character: ScriptCharacter = { ...script.character, image, ...(sourceNodeId ? { sourceNodeId } : {}) };
+  if (!sourceNodeId) delete character.sourceNodeId;
+  return { ...script, refs, character };
+}
+/** 记录一条图片来源并重算有效 refs / 角色图（同 URL 可来自多条来源，重算会去重显示） */
+export function addScriptImageLink(script: ScriptGeneratorData, input: { mode: 'script' | 'character'; kind: ScriptImageLinkKind; url: string; edgeId?: string; nodeId?: string }): ScriptGeneratorData {
+  const url = String(input.url || '').trim(); if (!url) return script;
+  const s = ensureScriptImageLinks(script);
+  if (input.kind === 'edge' && input.edgeId && s.imageLinks.some((l) => l.edgeId === input.edgeId)) return s;
+  const id = input.kind === 'edge' && input.edgeId ? `edge:${input.edgeId}` : uid('imglink');
+  const link: ScriptImageLink = { id, mode: input.mode, kind: input.kind, url, ...(input.edgeId ? { edgeId: input.edgeId } : {}), ...(input.nodeId ? { nodeId: input.nodeId } : {}), createdAt: now() };
+  const next = { ...s, imageLinks: [...s.imageLinks, link] };
+  return recomputeScriptImages(next);
+}
+/** 解绑一条画布边：只移除这条边拥有的来源，其他来源（手动 / 共享 / 另一条边）仍保留 */
+export function unlinkScriptImageEdge(script: ScriptGeneratorData, edgeId: string): ScriptGeneratorData {
+  const s = ensureScriptImageLinks(script);
+  const links = s.imageLinks.filter((l) => l.edgeId !== edgeId);
+  if (links.length === s.imageLinks.length) return s;
+  return recomputeScriptImages({ ...s, imageLinks: links });
+}
+/** 明确移除当前模式的一张参考图：只清除该模式 + URL 的来源，不按 URL 断另一模式的边 */
+export function removeScriptImageRef(script: ScriptGeneratorData, mode: 'script' | 'character', url: string): ScriptGeneratorData {
+  const s = ensureScriptImageLinks(script);
+  const links = s.imageLinks.filter((l) => !(l.mode === mode && l.url === url));
+  if (links.length === s.imageLinks.length) return s;
+  return recomputeScriptImages({ ...s, imageLinks: links });
+}
+/** 当前模式 + URL 的参考图所拥有的画布边（只断开这些边） */
+export function scriptImageRefEdgeIds(script: ScriptGeneratorData, mode: 'script' | 'character', url: string): string[] {
+  const s = ensureScriptImageLinks(script);
+  return [...new Set(s.imageLinks.filter((l) => l.mode === mode && l.url === url && l.kind === 'edge' && l.edgeId).map((l) => l.edgeId as string))];
+}
+export function replaceShots(script: ScriptGeneratorData, shots: ScriptShot[], entry: ScriptEntry, sourceText?: string, characterSnapshot?: ScriptCharacter, origin?: ScriptAdoptedOrigin | null): ScriptGeneratorData {
   const t = now(); let assets = script.assets.slice();
   // 结果来源用提交时快照（建 / 更角色资产），当前草稿保持用户后来写的内容，不被旧请求回滚
   const liveCharacter = script.character;
@@ -507,7 +592,8 @@ export function replaceShots(script: ScriptGeneratorData, shots: ScriptShot[], e
     }
   }
   const activeShotId = normalized.some((s) => s.id === script.activeShotId) ? script.activeShotId : (normalized[0]?.id || '');
-  return { ...script, entry, shots: normalized, assets, character, activeShotId, suggestions: {}, pendingReplace: null, split: { status: 'idle', entry }, updatedAt: t };
+  const adoptedOrigin = origin === undefined ? script.origin : (origin || undefined);
+  return { ...script, entry, shots: normalized, assets, character, activeShotId, ...(adoptedOrigin ? { origin: adoptedOrigin } : { origin: undefined }), suggestions: {}, pendingReplace: null, split: { status: 'idle', entry }, updatedAt: t };
 }
 export function buildReplacePreview(script: ScriptGeneratorData, shots: ScriptShot[]): { oldCount: number; newCount: number; changed: number; kept: number; rows: Array<{ index: number; before: string; after: string; state: 'changed' | 'added' | 'same' }> } {
   const rows = shots.map((s, i) => { const before = script.shots[i]?.description || ''; const after = s.description; return { index: i + 1, before, after, state: !before ? 'added' as const : before === after && script.shots[i]?.duration === s.duration && script.shots[i]?.camera === s.camera && script.shots[i]?.shotSize === s.shotSize ? 'same' as const : 'changed' as const }; });

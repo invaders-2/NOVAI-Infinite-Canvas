@@ -278,4 +278,47 @@ console.log('[11] 草稿隔离 / 提交快照 / 参考图上限');
   eq(scriptReplace.entry, 'script', '剧本替换确认沿用剧本入口');
 }
 
+console.log('[12] 图片归属来源与原稿快照');
+{
+  let s = sg.emptyScriptGenerator();
+  s = sg.addScriptImageLink(s, { mode: 'script', kind: 'edge', url: '/assets/product.png', edgeId: 'e1', nodeId: 'img1' });
+  eq(s.refs, ['/assets/product.png'], '连线归属剧本模式：加入 refs');
+  eq(s.character.image, '', '连线归属剧本模式：不污染角色图');
+  s = sg.addScriptImageLink(s, { mode: 'character', kind: 'edge', url: '/assets/char.png', edgeId: 'e2', nodeId: 'img2' });
+  eq(s.refs, ['/assets/product.png'], '角色连线不加入剧本 refs');
+  eq(s.character.image, '/assets/char.png', '角色连线写入角色图');
+  let s2 = sg.addScriptImageLink(s, { mode: 'script', kind: 'manual', url: '/assets/product.png' });
+  eq(s2.refs, ['/assets/product.png'], '同图多来源不重复显示');
+  eq(s2.imageLinks.filter((l) => l.url === '/assets/product.png').length, 2, '连线 + 手动来源都保留');
+  s2 = sg.unlinkScriptImageEdge(s2, 'e1');
+  eq(s2.refs, ['/assets/product.png'], '断开一条边后其他来源仍保留参考图');
+  s2 = sg.removeScriptImageRef(s2, 'script', '/assets/product.png');
+  eq(s2.refs, [], '显式移除参考图只清当前模式来源');
+  eq(s2.character.image, '/assets/char.png', '移除参考图不影响另一模式');
+  const legacy = { ...sg.emptyScriptGenerator(), refs: ['/assets/legacy.png'], character: { ...sg.emptyScriptGenerator().character, image: '/assets/legacy-char.png' } };
+  const ensured = sg.ensureScriptImageLinks(legacy);
+  eq(ensured.refs, ['/assets/legacy.png'], '旧数据 refs 保留');
+  eq(ensured.character.image, '/assets/legacy-char.png', '旧数据角色图保留');
+  ok(ensured.imageLinks.some((l) => l.mode === 'script' && l.kind === 'shared' && l.url === '/assets/legacy.png'), '旧数据补显式共享来源');
+  const unlinkedLegacy = sg.unlinkScriptImageEdge(legacy, 'not-owned');
+  eq(unlinkedLegacy.refs, ['/assets/legacy.png'], '旧数据断无关边不丢参考图');
+  const origin = { entry: 'character', sourceText: '火星故事', characterName: '阿青', characterDescription: '短发', modelName: 'Mock 文本', imageCount: 0 };
+  const withOrigin = { ...sg.emptyScriptGenerator(), origin, pendingReplace: { shots: [{ duration: '5', description: '新镜' }], entry: 'character', createdAt: 1, sourceText: '火星故事', origin } };
+  const norm = sg.normalizeScriptGenerator(JSON.parse(JSON.stringify(withOrigin)));
+  eq(norm.origin, origin, '归一化保留已采用稿来源快照');
+  eq(norm.pendingReplace.origin, origin, '归一化保留候选稿来源快照');
+  const replaced = sg.replaceShots({ ...sg.emptyScriptGenerator(), origin }, [{ duration: '5', description: '新镜' }], 'character', '新要求', undefined, { ...origin, sourceText: '新要求', imageCount: 1 });
+  eq(replaced.origin.sourceText, '新要求', '确认替换切换到新来源快照');
+  eq(replaced.origin.imageCount, 1, '来源快照记录实际发送图片数');
+  const cleared = sg.replaceShots({ ...sg.emptyScriptGenerator(), origin }, [{ duration: '5', description: '旧候选' }], 'script', '旧要求', undefined, null);
+  ok(!cleared.origin, '旧候选无来源时清除旧来源，避免把旧稿来源安到新稿上');
+  const kept = sg.replaceShots({ ...sg.emptyScriptGenerator(), origin }, [{ duration: '5', description: '手改' }], 'manual');
+  eq(kept.origin, origin, '后续手改镜头不改已采用稿来源');
+  const two = sg.replaceShots({ ...sg.emptyScriptGenerator(), origin }, [{ duration: '5', description: '一' }, { duration: '5', description: '二' }], 'script', '原文');
+  const oneLeft = sg.removeShot(two, two.shots[0].id);
+  eq(oneLeft.origin, origin, '删一镜不改已采用稿来源');
+  const noneLeft = sg.removeShot(oneLeft, oneLeft.shots[0].id);
+  ok(!noneLeft.origin, '镜头删空后清除旧稿来源，手写重建不冒用旧原文');
+}
+
 console.log('\n[PASS] 独立脚本生成器纯函数回归：全部通过');

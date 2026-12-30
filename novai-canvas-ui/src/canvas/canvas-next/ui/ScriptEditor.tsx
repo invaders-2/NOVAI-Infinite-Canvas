@@ -107,9 +107,14 @@ function StepShots({ node, script, store, activeShotId, setActive, validated }: 
       </div>
       <span className="sp" />
       <details className="sn-origin" data-script-origin><summary>查看原剧本<Icon name="down" size="xs" /></summary><div className="sn-origin-body">
-        <div><b>原始剧本 / 要求</b><span>{script.sourceScript.trim() || script.requirement.trim() || '无（手写或尚未填写）'}</span></div>
-        {script.entry === 'character' ? <div><b>角色信息</b><span>{script.character.name || '未命名角色'} · {script.character.description || (script.character.image ? '使用角色参考图' : '未填写')}</span></div> : null}
-        <div><b>模型与参考</b><span>{script.model || '未选择'} · 参考图 {script.refs.length} 张</span></div>
+        {script.origin ? <>
+          <div data-script-origin-entry={script.origin.entry}><b>原始剧本 / 要求</b><span>{script.origin.sourceText.trim() || '（当时未填写原文）'}</span></div>
+          {script.origin.entry === 'character' ? <div data-script-origin-character><b>角色信息</b><span>{script.origin.characterName || '未命名角色'} · {script.origin.characterDescription || '未填写描述'}</span></div> : null}
+          <div data-script-origin-model><b>模型与参考</b><span>{script.origin.modelName || '未记录模型'} · 实际发送参考图 <span data-script-origin-images>{script.origin.imageCount}</span> 张</span></div>
+        </> : <>
+          <div data-script-origin-missing><b>原始剧本 / 要求</b><span>未记录生成来源（手写或旧版本生成），不展示当前草稿</span></div>
+          <div><b>模型与参考</b><span>未记录生成来源</span></div>
+        </>}
       </div></details>
     </div>
     <div className="sn-table-wrap"><table className="sn-table" data-script-shots-table><thead><tr>

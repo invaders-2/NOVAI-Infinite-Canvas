@@ -2,7 +2,7 @@
 import type { CanvasStore } from './store';
 import { callTableLlm, splitConfigId, type TableLlmConfig } from './tableLlm';
 import type { ModelSpec } from './model';
-import { isScriptNode, parsePromptOptimizeReply, parseScriptReply, replaceShots, scriptOf, scriptVisibleDraft, splitPrompt, suggestPrompts, withScriptGenerator, optimizePrompt, composeStaticPrompt, composeVideoPrompt, SCRIPT_REF_LIMIT, type ScriptCharacter, type ScriptEntry, type ScriptGeneratorData } from './scriptGenerator';
+import { isScriptNode, parsePromptOptimizeReply, parseScriptReply, replaceShots, scriptOf, scriptVisibleDraft, splitPrompt, suggestPrompts, withScriptGenerator, optimizePrompt, composeStaticPrompt, composeVideoPrompt, SCRIPT_REF_LIMIT, type ScriptAdoptedOrigin, type ScriptCharacter, type ScriptEntry, type ScriptGeneratorData } from './scriptGenerator';
 import { patchShot, promptSourceSignature, acceptSuggestion, dismissSuggestion, selectFirstFrame } from './scriptGenerator';
 
 export type ScriptModelReady = { ok: true; cfg: TableLlmConfig; spec: ModelSpec; configId: string } | { ok: false; reason: string };
@@ -43,7 +43,7 @@ const inflight = new Set<string>();
 
 /** 提交时快照：校验、prompt、图片、角色信息与替换来源都取自这一刻，异步返回不改用后来写的新文。 */
 type ScriptSplitSnapshot = {
-  entry: 'script' | 'character'; sourceText: string; character: ScriptCharacter; images: string[]; prompt: string;
+  entry: 'script' | 'character'; sourceText: string; character: ScriptCharacter; images: string[]; prompt: string; origin: ScriptAdoptedOrigin;
 };
 function buildSplitSnapshot(script: ScriptGeneratorData, models: ModelSpec[]): { ok: true; snapshot: ScriptSplitSnapshot; ready: ScriptModelReady & { ok: true } } | { ok: false; error: string } {
   const entry: 'script' | 'character' = script.entry === 'character' ? 'character' : 'script';
@@ -71,7 +71,9 @@ function buildSplitSnapshot(script: ScriptGeneratorData, models: ModelSpec[]): {
     }
   }
   const prompt = splitPrompt(script, entry, { draft: sourceText, character, imageCount: images.length });
-  return { ok: true, snapshot: { entry, sourceText, character, images, prompt }, ready };
+  const modelName = String(ready.spec.name || '').trim() || splitConfigId(ready.configId).model;
+  const origin: ScriptAdoptedOrigin = { entry, sourceText, characterName: entry === 'character' ? character.name.trim() : '', characterDescription: entry === 'character' ? character.description.trim() : '', modelName, imageCount: images.length };
+  return { ok: true, snapshot: { entry, sourceText, character, images, prompt, origin }, ready };
 }
 
 export async function requestScriptSplit(store: CanvasStore, nodeId: string): Promise<ScriptSplitResult> {
@@ -93,10 +95,10 @@ export async function requestScriptSplit(store: CanvasStore, nodeId: string): Pr
     let applied = false;
     setScript(store, nodeId, (s) => {
       if (s.shots.length > 0) {
-        return { ...s, pendingReplace: { shots, entry: snapshot.entry, createdAt: Date.now(), sourceText: snapshot.sourceText, character: snapshot.character }, split: { status: 'idle', entry: snapshot.entry } };
+        return { ...s, pendingReplace: { shots, entry: snapshot.entry, createdAt: Date.now(), sourceText: snapshot.sourceText, character: snapshot.character, origin: snapshot.origin }, split: { status: 'idle', entry: snapshot.entry } };
       }
       applied = true;
-      const next = replaceShots(s, shots, snapshot.entry, snapshot.sourceText, snapshot.character);
+      const next = replaceShots(s, shots, snapshot.entry, snapshot.sourceText, snapshot.character, snapshot.origin);
       return { ...next, entry: snapshot.entry, split: { status: 'idle', entry: snapshot.entry } };
     }, true);
     return { ok: true, applied, pending: !applied, shots: shots.length };
@@ -113,7 +115,7 @@ export function confirmScriptReplace(store: CanvasStore, nodeId: string): boolea
   const cur = readNode(store, nodeId); if (!cur || !cur.script.pendingReplace) return false;
   const pr = cur.script.pendingReplace;
   setScript(store, nodeId, (s) => {
-    const next = replaceShots(s, pr.shots, pr.entry, pr.sourceText, pr.character);
+    const next = replaceShots(s, pr.shots, pr.entry, pr.sourceText, pr.character, pr.origin ?? null);
     return { ...next, entry: pr.entry, pendingReplace: null, split: { status: 'idle', entry: pr.entry } };
   }, true);
   return true;

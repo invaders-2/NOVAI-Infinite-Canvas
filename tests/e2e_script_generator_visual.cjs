@@ -347,7 +347,16 @@ async function fireInputKey(page, opts) {
   await page.waitForTimeout(60);
 }
 async function scriptData(page, id) {
-  return page.evaluate((nid) => { const n = window.__cn.node(nid); const s = n && n.data && n.data.scriptGenerator; return s ? { entry: s.entry, sourceScript: s.sourceScript, requirement: s.requirement, character: s.character, refs: s.refs, ignoreRefs: !!s.ignoreRefs, model: s.model, shots: s.shots.map((x) => ({ id: x.id, description: x.description })), pending: s.pendingReplace ? { entry: s.pendingReplace.entry, sourceText: s.pendingReplace.sourceText, character: s.pendingReplace.character, createdAt: s.pendingReplace.createdAt, shots: s.pendingReplace.shots.map((x) => ({ id: x.id, description: x.description })) } : null, error: (s.split && s.split.error) || '', status: s.split && s.split.status, assets: (s.assets || []).map((a) => ({ id: a.id, kind: a.kind, name: a.name, description: a.description })) } : null; }, id);
+  return page.evaluate((nid) => { const n = window.__cn.node(nid); const s = n && n.data && n.data.scriptGenerator; if (!s) return null; const origin = (o) => o ? { entry: o.entry, sourceText: o.sourceText, characterName: o.characterName, characterDescription: o.characterDescription, modelName: o.modelName, imageCount: o.imageCount } : null; return { entry: s.entry, sourceScript: s.sourceScript, requirement: s.requirement, character: s.character, refs: s.refs, imageLinks: (s.imageLinks || []).map((l) => ({ id: l.id, mode: l.mode, kind: l.kind, url: l.url, edgeId: l.edgeId || '', nodeId: l.nodeId || '' })), ignoreRefs: !!s.ignoreRefs, model: s.model, origin: origin(s.origin), keys: Object.keys(s), shots: s.shots.map((x) => ({ id: x.id, description: x.description })), pending: s.pendingReplace ? { entry: s.pendingReplace.entry, sourceText: s.pendingReplace.sourceText, character: s.pendingReplace.character, origin: origin(s.pendingReplace.origin), createdAt: s.pendingReplace.createdAt, shots: s.pendingReplace.shots.map((x) => ({ id: x.id, description: x.description })) } : null, error: (s.split && s.split.error) || '', status: s.split && s.split.status, assets: (s.assets || []).map((a) => ({ id: a.id, kind: a.kind, name: a.name, description: a.description })) }; }, id);
+}
+async function createScriptNode2(page) {
+  const before = await page.evaluate(() => window.__cn.state.doc.nodes.filter((n) => n.data && n.data.scriptGenerator).length);
+  await page.locator('#addBtn').click();
+  await page.locator('#pop .mi[data-t="script"]').waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('#pop .mi[data-t="script"]').click();
+  await page.waitForFunction((n) => window.__cn.state.doc.nodes.filter((x) => x.data && x.data.scriptGenerator).length === n + 1, before, { timeout: 8000 });
+  await page.waitForTimeout(520);
+  return page.evaluate(() => window.__cn.state.doc.nodes.filter((x) => x.data && x.data.scriptGenerator).slice(-1)[0].id);
 }
 async function openScriptPanel(page, id) {
   await setSel(page, id);
@@ -1336,6 +1345,474 @@ async function openScriptPanel(page, id) {
       await page.waitForTimeout(260);
       const emptyOpt = await page.evaluate(() => ({ dialog: !!document.querySelector('[data-script-draft-optimize]'), toast: Array.from(document.querySelectorAll('#toasts .toast')).map((e) => e.textContent || '').join('|') }));
       check('空草稿点击优化：不弹确认、不发请求并给出提示', !emptyOpt.dialog && calls.llm.length === LE && /先写一点内容/.test(emptyOpt.toast), { emptyOpt, llms: calls.llm.length });
+      await page.close();
+    }
+
+    /* ---------- 6.6 P1 图片归属：按连接/选择时模式持久化，重选不再污染另一模式 ---------- */
+    {
+      let delay = 0;
+      const calls = { llm: [], quote: [] };
+      const { page } = await openScene(browser, api, { viewport: { width: 1280, height: 800 }, title: 'P1-OWNERSHIP', calls, onLlm: async () => { if (delay) await new Promise((r) => setTimeout(r, delay)); return false; } });
+      await page.evaluate(() => {
+        const s = window.__cn;
+        const mk = (id, url, x) => ({ id, kind: 'image', x, y: 3200, w: 120, h: 120, text: '', data: { gen: { title: id, prompt: '', params: {}, order: [], hi: 0, hist: [{ url, w: 360, h: 360 }] } } });
+        s.addNodes([mk('seed-a', '/assets/input/umbrella.png', 3000), mk('seed-a2', '/assets/input/umbrella.png', 3200), mk('seed-b', '/assets/input/char.png', 3400), mk('seed-c', '/assets/input/ref1.png', 3600)], [], { history: false });
+      });
+      await page.waitForTimeout(200);
+      const idA = await createScriptNode2(page);
+      const domId = (id) => '.scriptnode-wrap[data-id="' + id + '"]';
+      await page.locator('[data-script-input]').fill('雨中的小猫');
+      await page.waitForTimeout(150);
+      const eA = await page.evaluate(({ from, to }) => window.__cn.addEdge(from, to).id, { from: 'seed-a', to: idA });
+      await page.waitForTimeout(320);
+      const afterEdge = await scriptData(page, idA);
+      const chip1 = await page.evaluate(() => Array.from(document.querySelectorAll('#gp .chip-in img')).map((i) => i.getAttribute('src') || ''));
+      check('图片连线归属发生在连接时的剧本模式：refs 记录且缩略图显示 product 图', eA && afterEdge.refs.includes('/assets/input/umbrella.png') && afterEdge.character.image === '' && chip1.length === 1 && chip1[0].includes('umbrella.png') && afterEdge.imageLinks.some((l) => l.mode === 'script' && l.kind === 'edge' && l.edgeId === eA), { refs: afterEdge.refs, char: afterEdge.character.image, chips: chip1, links: afterEdge.imageLinks });
+      // 切到角色模式：图槽为空，不继承剧本图
+      await page.locator(domId(idA) + ' .sn-entry[data-script-entry="character"]').click();
+      await page.waitForTimeout(320);
+      await page.locator('[data-script-char-name]').fill('阿青');
+      await page.locator('[data-script-char-desc]').fill('短发');
+      await page.locator('[data-script-input]').fill('火星故事');
+      await page.waitForTimeout(220);
+      const charBefore = await scriptData(page, idA);
+      const chipsCharBefore = await page.evaluate(() => document.querySelectorAll('#gp .chip-in').length);
+      await shot(page, 'ownership/character-empty');
+      check('切角色模式：角色图槽为空、无角色缩略图、剧本图仍在 refs 且归属不变', charBefore.character.image === '' && chipsCharBefore === 0 && charBefore.refs.includes('/assets/input/umbrella.png') && charBefore.imageLinks.every((l) => l.mode === 'script'), { char: charBefore.character.image, chips: chipsCharBefore, links: charBefore.imageLinks });
+      // 选另一个节点再选回（面板卸载重挂）
+      await setSel(page, 'seed-c');
+      await page.waitForTimeout(300);
+      await setSel(page, idA);
+      await page.waitForTimeout(420);
+      const charAfter = await scriptData(page, idA);
+      const afterRe = await page.evaluate(() => ({ chips: document.querySelectorAll('#gp .chip-in').length, entry: document.querySelector('[data-script-panel]') ? document.querySelector('[data-script-panel]').getAttribute('data-entry') : '', desc: document.querySelector('[data-script-char-desc]') ? document.querySelector('[data-script-char-desc]').value : '', input: document.querySelector('[data-script-input]') ? document.querySelector('[data-script-input]').textContent : '' }));
+      await shot(page, 'ownership/character-reselected');
+      check('重新选中脚本节点：角色图仍为空、剧本图不被分配给角色、两个草稿保留', charAfter.character.image === '' && afterRe.chips === 0 && afterRe.entry === 'character' && charAfter.refs.includes('/assets/input/umbrella.png') && charAfter.imageLinks.filter((l) => l.mode === 'character').length === 0 && afterRe.desc === '短发' && afterRe.input === '火星故事', { char: charAfter.character.image, afterRe, links: charAfter.imageLinks });
+      // 角色模式生成：请求 images 为空，提示词不声称已附角色参考图
+      const L1 = calls.llm.length;
+      await page.locator('[data-script-submit]').click();
+      await page.waitForFunction((nid) => { const s = window.__cn.node(nid).data.scriptGenerator; return s.shots.length === 2 && s.split.status !== 'running'; }, idA, { timeout: 7000 });
+      await page.waitForTimeout(200);
+      const body1 = calls.llm[L1] || {};
+      const msg1 = String(body1.message || '');
+      const st1 = await scriptData(page, idA);
+      const origin1 = st1.origin || {};
+      check('角色生成请求：images 为空且不含已附角色参考图 / 另一模式草稿', calls.llm.length === L1 + 1 && (body1.images || []).length === 0 && msg1.includes('火星故事') && msg1.includes('短发') && msg1.includes('阿青') && !msg1.includes('已附角色参考图') && !/已附 \d+ 张参考图/.test(msg1) && !msg1.includes('雨中的小猫') && !msg1.includes('umbrella.png'), { n: (body1.images || []).length, tail: msg1.slice(-200), llms: calls.llm.length - L1 });
+      check('角色生成后原剧本来源快照与当次请求逐项对应', origin1.entry === 'character' && origin1.sourceText === '火星故事' && origin1.characterName === '阿青' && origin1.characterDescription === '短发' && origin1.imageCount === 0 && origin1.modelName === 'mock-text' && !origin1.modelName.includes('::') && st1.sourceScript === '雨中的小猫' && st1.character.image === '' && st1.refs.includes('/assets/input/umbrella.png'), { origin: origin1, sourceScript: st1.sourceScript, char: st1.character.image });
+      // 查看原剧本：显示已采用稿快照，不显示当前另一模式草稿
+      await page.locator('#ntb [data-tb="script-edit"]').click();
+      await page.locator('[data-scriptdoc]').waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(280);
+      await page.locator('[data-script-origin] summary').click();
+      await page.waitForTimeout(160);
+      const originText1 = await page.locator('[data-script-origin] .sn-origin-body').innerText();
+      await shot(page, 'origin/character-origin');
+      check('查看原剧本：正文为角色请求的「火星故事 / 短发 / 阿青 / 0 张 / mock-text」，不含剧本草稿或内部 id', originText1.includes('火星故事') && originText1.includes('短发') && originText1.includes('阿青') && originText1.includes('实际发送参考图') && originText1.includes('0 张') && originText1.includes('mock-text') && !originText1.includes('雨中的小猫') && !originText1.includes('mock::'), originText1.slice(0, 300));
+      await page.locator('[data-script-back]').click();
+      await page.waitForTimeout(450);
+      await page.locator('[data-scriptdoc]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => null);
+      // 面板关闭（未选中脚本节点）时连入：仍按脚本持久入口角色模式归属，重选不改
+      await setSel(page, 'seed-c');
+      await page.waitForTimeout(300);
+      const panelClosedCount = await page.locator('[data-script-panel]').count();
+      const eClosed = await page.evaluate(({ to }) => window.__cn.addEdge('seed-c', to).id, { to: idA });
+      await page.waitForTimeout(320);
+      const stClosed = await scriptData(page, idA);
+      await setSel(page, idA);
+      await page.waitForTimeout(380);
+      await setSel(page, 'seed-c');
+      await page.waitForTimeout(280);
+      await setSel(page, idA);
+      await page.waitForTimeout(380);
+      const stClosedRe = await scriptData(page, idA);
+      check('面板关闭时连入的图片按脚本当前持久入口归属，重选后不串模式、不改归属', panelClosedCount === 0 && stClosed.character.image === '/assets/input/ref1.png' && stClosed.refs.includes('/assets/input/umbrella.png') && stClosed.imageLinks.some((l) => l.edgeId === eClosed && l.mode === 'character') && stClosedRe.character.image === '/assets/input/ref1.png' && stClosedRe.refs.includes('/assets/input/umbrella.png') && stClosedRe.imageLinks.filter((l) => l.edgeId === eClosed && l.mode === 'character').length === 1 && stClosed.origin && stClosed.origin.sourceText === '火星故事', { panelClosed: panelClosedCount, edge: eClosed, character: stClosed.character.image, refs: stClosed.refs, links: stClosed.imageLinks, after: { character: stClosedRe.character.image, refs: stClosedRe.refs } });
+
+      // 反向：先连角色图（真实鼠标拾取），切回剧本后重新选中不污染 refs，剧本请求 images 为空
+      const idB = await createScriptNode2(page);
+      await placeScreen(page, idB, 280, 80, 1);
+      await page.evaluate(() => {
+        const s = window.__cn; const v = s.state.view; const k = v.k;
+        s.addNodes([{ id: 'pick-img', kind: 'image', x: Math.round((900 - v.x) / k), y: Math.round((150 - v.y) / k), w: 120, h: 120, text: '', data: { gen: { title: '角色图', prompt: '', params: {}, order: [], hi: 0, hist: [{ url: '/assets/input/char.png', w: 360, h: 360 }] } } }], [], { history: false });
+      });
+      await page.waitForTimeout(220);
+      await page.locator(domId(idB) + ' .sn-entry[data-script-entry="character"]').click();
+      await page.waitForTimeout(300);
+      await page.locator('[data-script-char-name]').fill('阿青B');
+      await page.locator('[data-script-char-desc]').fill('短发B');
+      await page.locator('[data-script-input]').fill('火星故事B');
+      await page.locator('#gp [data-p="pick"]').click();
+      await page.waitForTimeout(200);
+      const pickBox = await page.evaluate(() => { const el = document.querySelector('.node[data-id="pick-img"]'); if (!el) return null; const b = el.getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2, w: b.width, h: b.height }; });
+      if (pickBox) await page.mouse.click(pickBox.x, pickBox.y);
+      await page.waitForTimeout(520);
+      const stPick = await scriptData(page, idB);
+      const edgePick = await page.evaluate((id) => window.__cn.state.doc.edges.filter((e) => e.to === id).map((e) => ({ id: e.id, from: e.from })), idB);
+      const chipsPick = await page.evaluate(() => Array.from(document.querySelectorAll('#gp .chip-in img')).map((i) => i.getAttribute('src') || ''));
+      await shot(page, 'ownership/reverse-pick');
+      check('真实鼠标拾取图片连到角色模式：角色图入槽并显示缩略图，剧本 refs 保持为空', !!pickBox && stPick.character.image === '/assets/input/char.png' && stPick.refs.length === 0 && edgePick.some((e) => e.from === 'pick-img') && stPick.imageLinks.some((l) => l.mode === 'character' && l.kind === 'edge') && chipsPick.length === 1 && chipsPick[0].includes('char.png'), { char: stPick.character.image, refs: stPick.refs, edges: edgePick, chips: chipsPick, links: stPick.imageLinks });
+      // 切回剧本模式并重新选中
+      await page.locator(domId(idB) + ' .sn-entry[data-script-entry="script"]').click();
+      await page.waitForTimeout(300);
+      await page.locator('[data-script-input]').fill('雨中的小猫B');
+      await setSel(page, 'seed-c');
+      await page.waitForTimeout(280);
+      await setSel(page, idB);
+      await page.waitForTimeout(380);
+      const stBack = await scriptData(page, idB);
+      const chipsScript = await page.evaluate(() => document.querySelectorAll('#gp .chip-in').length);
+      check('反向重新选中：剧本模式 refs 不含角色图、角色图仍保留且不串模式', stBack.refs.length === 0 && stBack.character.image === '/assets/input/char.png' && chipsScript === 0 && stBack.imageLinks.every((l) => l.mode === 'character'), { refs: stBack.refs, char: stBack.character.image, chips: chipsScript, links: stBack.imageLinks });
+      const L2 = calls.llm.length;
+      await page.locator('[data-script-submit]').click();
+      await page.waitForFunction((nid) => { const s = window.__cn.node(nid).data.scriptGenerator; return s.shots.length === 2 && s.split.status !== 'running'; }, idB, { timeout: 7000 });
+      await page.waitForTimeout(180);
+      const body2 = calls.llm[L2] || {};
+      const msg2 = String(body2.message || '');
+      const st2 = await scriptData(page, idB);
+      check('反向剧本生成请求：images 为空、不含角色图 / 角色草稿、不声称已附图', calls.llm.length === L2 + 1 && (body2.images || []).length === 0 && msg2.includes('雨中的小猫B') && !msg2.includes('火星故事B') && !msg2.includes('短发B') && !msg2.includes('char.png') && !/已附 \d+ 张参考图/.test(msg2) && st2.character.image === '/assets/input/char.png' && st2.origin && st2.origin.entry === 'script' && st2.origin.imageCount === 0, { n: (body2.images || []).length, tail: msg2.slice(-160), char: st2.character.image, origin: st2.origin });
+
+      // 同图多来源 / 断线 / 撤销重做
+      const idC = await createScriptNode2(page);
+      await placeScreen(page, idC, 280, 80, 1);
+      const e1 = await page.evaluate(({ to }) => window.__cn.addEdge('seed-a', to).id, { to: idC });
+      await page.waitForTimeout(220);
+      const e2 = await page.evaluate(({ to }) => window.__cn.addEdge('seed-a2', to).id, { to: idC });
+      await page.waitForTimeout(300);
+      const stSame = await scriptData(page, idC);
+      const chipSame = await page.evaluate(() => document.querySelectorAll('#gp .chip-in').length);
+      await page.evaluate((eid) => window.__cn.removeEdge(eid), e1);
+      await page.waitForTimeout(280);
+      const stOne = await scriptData(page, idC);
+      await page.evaluate((eid) => window.__cn.removeEdge(eid), e2);
+      await page.waitForTimeout(280);
+      const stZero = await scriptData(page, idC);
+      await page.evaluate(() => window.__cn.undo());
+      await page.waitForTimeout(300);
+      const stUndo1 = await scriptData(page, idC);
+      const edgesUndo1 = await page.evaluate((id) => window.__cn.state.doc.edges.filter((e) => e.to === id).length, idC);
+      await page.evaluate(() => window.__cn.undo());
+      await page.waitForTimeout(300);
+      const stUndo2 = await scriptData(page, idC);
+      await page.evaluate(() => window.__cn.redo());
+      await page.waitForTimeout(300);
+      const stRedo = await scriptData(page, idC);
+      check('同图两条边：refs 去重显示 1 张；断开一条边另一来源仍保留；再断开才移除该图', stSame.refs.length === 1 && chipSame === 1 && stSame.imageLinks.filter((l) => l.kind === 'edge' && l.mode === 'script').length === 2 && stOne.refs.includes('/assets/input/umbrella.png') && stOne.imageLinks.length === 1 && stZero.refs.length === 0 && stZero.imageLinks.length === 0, { same: { refs: stSame.refs, links: stSame.imageLinks.length }, one: { refs: stOne.refs, links: stOne.imageLinks.length }, zero: { refs: stZero.refs, links: stZero.imageLinks.length } });
+      check('撤销 / 重做：断线恢复边与来源，重做再次解绑', stUndo1.refs.includes('/assets/input/umbrella.png') && stUndo1.imageLinks.length === 1 && edgesUndo1 === 1 && stUndo2.refs.includes('/assets/input/umbrella.png') && stUndo2.imageLinks.length === 2 && stRedo.imageLinks.length === 1 && stRedo.refs.includes('/assets/input/umbrella.png'), { undo1: { refs: stUndo1.refs, links: stUndo1.imageLinks.length, edges: edgesUndo1 }, undo2: { links: stUndo2.imageLinks.length }, redo: { links: stRedo.imageLinks.length, refs: stRedo.refs } });
+      // 手动引用同 URL + 已有边：断边仍保留手动来源；点缩略图移除只清本模式来源且不再按同 URL 断另一模式的边
+      await page.locator('#gp [data-p="addin"]').click();
+      await page.locator('#pop [data-script-add-ref]').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#pop [data-script-add-ref]').click();
+      await page.locator('[data-script-image-source]').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('[data-script-image-source] [data-canvas-image="seed-a2"]').click();
+      await page.waitForTimeout(300);
+      const stManual = await scriptData(page, idC);
+      const eRemain = (stRedo.imageLinks.find((l) => l.kind === 'edge' && l.mode === 'script') || {}).edgeId || '';
+      await page.evaluate((eid) => window.__cn.removeEdge(eid), eRemain);
+      await page.waitForTimeout(280);
+      const stManualKept = await scriptData(page, idC);
+      check('同 URL 手动引用 + 连线：断开连线仍保留手动来源与缩略图', !!eRemain && stManual.imageLinks.some((l) => l.kind === 'manual' && l.mode === 'script') && stManualKept.refs.includes('/assets/input/umbrella.png') && stManualKept.imageLinks.some((l) => l.kind === 'manual') && stManualKept.imageLinks.every((l) => l.kind !== 'edge'), { edge: eRemain, links: stManual.imageLinks, kept: stManualKept.imageLinks });
+      // 同名 URL 同时被另一模式拥有时，移除剧本缩略图不得断开角色模式的边
+      await page.locator(domId(idC) + ' .sn-entry[data-script-entry="character"]').click();
+      await page.waitForTimeout(280);
+      const eChar = await page.evaluate(({ to }) => window.__cn.addEdge('seed-b', to).id, { to: idC });
+      await page.waitForTimeout(260);
+      // 角色边 URL 与剧本 refs 不同；再连一条同 URL umbrella 的角色边验证同 URL 不误断
+      const eCharSame = await page.evaluate(({ to }) => window.__cn.addEdge('seed-a', to).id, { to: idC });
+      await page.waitForTimeout(280);
+      const stBoth = await scriptData(page, idC);
+      await page.locator(domId(idC) + ' .sn-entry[data-script-entry="script"]').click().catch(() => null);
+      await page.waitForTimeout(250);
+      // 若页面已切到有稿面板则通过 tab；这里节点仍空态（无镜头），入口按钮在卡片上
+      const stBeforeX = await scriptData(page, idC);
+      let xClicked = false;
+      if (await page.locator('#gp .chip-in').count()) {
+        await page.locator('#gp .chip-in').first().hover();
+        await page.waitForTimeout(120);
+        const xBtn = page.locator('#gp .chip-in [data-rm]').first();
+        if (await xBtn.isVisible().catch(() => false)) { await xBtn.click(); xClicked = true; }
+      }
+      await page.waitForTimeout(320);
+      const stAfterX = await scriptData(page, idC);
+      const edgesAfterX = await page.evaluate((id) => window.__cn.state.doc.edges.filter((e) => e.to === id).map((e) => ({ id: e.id, from: e.from })), idC);
+      check('点剧本缩略图移除：只清剧本模式来源与对应边，不按同 URL 断开另一模式的边', xClicked && stAfterX.imageLinks.every((l) => l.mode !== 'script') && stAfterX.refs.length === 0 && edgesAfterX.some((e) => e.id === eChar) && edgesAfterX.some((e) => e.id === eCharSame) && stBeforeX.character.image === '/assets/input/umbrella.png' && stAfterX.character.image === '/assets/input/umbrella.png', { clicked: xClicked, before: { refs: stBeforeX.refs, char: stBeforeX.character.image, links: stBeforeX.imageLinks.length }, after: { refs: stAfterX.refs, char: stAfterX.character.image, links: stAfterX.imageLinks }, edges: edgesAfterX });
+
+      // 保存刷新：两边各自拥有的图与来源不串、不丢
+      const idD = await createScriptNode2(page);
+      await placeScreen(page, idD, 280, 80, 1);
+      await page.evaluate(({ to }) => window.__cn.addEdge('seed-a', to), { to: idD });
+      await page.waitForTimeout(240);
+      await page.locator(domId(idD) + ' .sn-entry[data-script-entry="character"]').click();
+      await page.waitForTimeout(260);
+      await page.evaluate(({ to }) => window.__cn.addEdge('seed-b', to), { to: idD });
+      await page.waitForTimeout(260);
+      await page.locator('[data-script-char-name]').fill('阿青D');
+      await page.locator('[data-script-char-desc]').fill('短发D');
+      await page.locator('[data-script-input]').fill('火星故事D');
+      await page.locator(domId(idD) + ' .sn-entry[data-script-entry="script"]').click();
+      await page.waitForTimeout(240);
+      await page.locator('[data-script-input]').fill('雨中的小猫D');
+      const stBeforeReload = await scriptData(page, idD);
+      await page.evaluate(() => window.__cn.saveNow());
+      await page.waitForTimeout(700);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => !!(window.__cn && window.__cn.state && window.__cn.state.doc), null, { timeout: 30000 });
+      await page.waitForTimeout(700);
+      const stReloaded = await scriptData(page, idD);
+      const reloadOk = stReloaded && stReloaded.refs.includes('/assets/input/umbrella.png') && stReloaded.character.image === '/assets/input/char.png' && stReloaded.character.name === '阿青D' && stReloaded.character.description === '短发D' && stReloaded.sourceScript === '雨中的小猫D' && stReloaded.imageLinks.filter((l) => l.mode === 'script').length === 1 && stReloaded.imageLinks.filter((l) => l.mode === 'character').length === 1;
+      check('保存 / 重载：剧本图与角色图各自来源、两条草稿完整保留', stBeforeReload.refs.includes('/assets/input/umbrella.png') && stBeforeReload.character.image === '/assets/input/char.png' && reloadOk, { before: { refs: stBeforeReload.refs, char: stBeforeReload.character.image }, reloaded: stReloaded && { refs: stReloaded.refs, char: stReloaded.character.image, links: stReloaded.imageLinks, src: stReloaded.sourceScript, req: stReloaded.requirement } });
+      // 重载后选中 / 切换入口 / 重新选中都不改归属
+      await setSel(page, idD);
+      await page.waitForTimeout(380);
+      const chipsAfterReloadScript = await page.evaluate(() => Array.from(document.querySelectorAll('#gp .chip-in img')).map((i) => i.getAttribute('src') || ''));
+      await page.locator(domId(idD) + ' .sn-entry[data-script-entry="character"]').click();
+      await page.waitForTimeout(300);
+      const chipsAfterReloadChar = await page.evaluate(() => Array.from(document.querySelectorAll('#gp .chip-in img')).map((i) => i.getAttribute('src') || ''));
+      await page.locator(domId(idD) + ' .sn-entry[data-script-entry="script"]').click();
+      await page.waitForTimeout(260);
+      await setSel(page, 'seed-c');
+      await page.waitForTimeout(280);
+      await setSel(page, idD);
+      await page.waitForTimeout(380);
+      const stPost = await scriptData(page, idD);
+      check('重载后重选 / 切换入口：剧本与角色各显示自己的缩略图，归属不变', chipsAfterReloadScript.length === 1 && chipsAfterReloadScript[0].includes('umbrella.png') && chipsAfterReloadChar.length === 1 && chipsAfterReloadChar[0].includes('char.png') && stPost.refs.includes('/assets/input/umbrella.png') && stPost.character.image === '/assets/input/char.png' && stPost.imageLinks.filter((l) => l.mode === 'script').length === 1 && stPost.imageLinks.filter((l) => l.mode === 'character').length === 1, { scriptChips: chipsAfterReloadScript, charChips: chipsAfterReloadChar, refs: stPost.refs, char: stPost.character.image, links: stPost.imageLinks });
+      await shot(page, 'ownership/reloaded-both');
+      // 旧数据：保留已明确填写的 refs；无法判断归属的旧连线提示用户选择，不自动加入请求
+      await page.evaluate(() => {
+        const s = window.__cn;
+        s.addNodes([
+          { id: 'legacy-img', kind: 'image', x: 4600, y: 3200, w: 120, h: 120, text: '', data: { gen: { title: '旧图', prompt: '', params: {}, order: [], hi: 0, hist: [{ url: '/assets/input/ref1.png', w: 360, h: 360 }] } } },
+          { id: 'legacy-own', kind: 'table', x: 4800, y: 3200, w: 350, h: 320, text: '旧脚本', data: {} },
+        ], [{ id: 'legacy-e1', from: 'legacy-img', to: 'legacy-own' }], { history: false });
+        s.updateNode('legacy-own', (n) => ({ ...n, data: { ...n.data, scriptGenerator: { kind: 'scriptGenerator', version: 1, title: '旧脚本', entry: 'script', sourceScript: '旧稿要求', requirement: '', character: { name: '', description: '', image: '' }, refs: ['/assets/input/umbrella.png'], model: 'mock::mock-text', stage: 1, activeShotId: '', shots: [], assets: [], suggestions: {}, split: { status: 'idle' }, pendingReplace: null, aiRun: null, createdAt: 1, updatedAt: 1 } } }));
+      });
+      await page.waitForTimeout(260);
+      await setSel(page, 'legacy-own');
+      await page.waitForTimeout(420);
+      const legacyBefore = await scriptData(page, 'legacy-own');
+      const unassignedUi = await page.evaluate(() => ({ edge: document.querySelectorAll('[data-script-unassigned-edge="legacy-e1"]').length, text: (document.querySelector('[data-script-unassigned-edge="legacy-e1"]') ? document.querySelector('[data-script-unassigned-edge="legacy-e1"]').textContent : '') }));
+      const LL = calls.llm.length;
+      await page.locator('[data-script-submit]').click();
+      await page.waitForFunction(() => { const s = window.__cn.node('legacy-own').data.scriptGenerator; return s.shots.length === 2 && s.split.status !== 'running'; }, null, { timeout: 7000 });
+      await page.waitForTimeout(180);
+      const legacyBody = calls.llm[LL] || {};
+      const legacyMsg = String(legacyBody.message || '');
+      const legacyAfter = await scriptData(page, 'legacy-own');
+      check('旧数据：已明确填写的 refs 保留，无法判断的旧连线只提示不加入请求（images 仅 1 张已填图）', legacyBefore.refs.includes('/assets/input/umbrella.png') && legacyBefore.character.image === '' && !legacyBefore.imageLinks.some((l) => l.edgeId === 'legacy-e1') && unassignedUi.edge === 1 && unassignedUi.text.includes('尚未归属') && (legacyBody.images || []).length === 1 && (legacyBody.images || [])[0] === '/assets/input/umbrella.png' && legacyMsg.includes('已附 1 张参考图') && !legacyMsg.includes('ref1.png') && legacyAfter.character.image === '' && legacyAfter.refs.includes('/assets/input/umbrella.png'), { before: legacyBefore && { refs: legacyBefore.refs, char: legacyBefore.character.image, links: legacyBefore.imageLinks }, ui: unassignedUi, images: legacyBody.images, after: legacyAfter && { refs: legacyAfter.refs, char: legacyAfter.character.image } });
+      await openScriptPanel(page, 'legacy-own');
+      await page.locator('[data-script-unassigned-edge="legacy-e1"] [data-script-assign="character"]').click();
+      await page.waitForTimeout(320);
+      const legacyAssigned = await scriptData(page, 'legacy-own');
+      const unassignedGone = await page.evaluate(() => document.querySelectorAll('[data-script-unassigned-edge="legacy-e1"]').length);
+      check('用户显式选择旧连线归属：按选择设为角色图，触发后才加入该模式，refs 仍保留原值', legacyAssigned.character.image === '/assets/input/ref1.png' && legacyAssigned.refs.includes('/assets/input/umbrella.png') && !legacyAssigned.refs.includes('/assets/input/ref1.png') && legacyAssigned.imageLinks.some((l) => l.mode === 'character' && l.edgeId === 'legacy-e1') && unassignedGone === 0, { char: legacyAssigned.character.image, refs: legacyAssigned.refs, links: legacyAssigned.imageLinks, unassignedGone });
+      await page.close();
+    }
+
+    /* ---------- 6.7 P1 原稿快照：查看原剧本只展示已采用镜头的提交来源 ---------- */
+    {
+      let delay = 0;
+      const calls = { llm: [], quote: [] };
+      const { page } = await openScene(browser, api, { viewport: { width: 1280, height: 800 }, title: 'P1-ORIGIN', calls, onLlm: async () => { if (delay) await new Promise((r) => setTimeout(r, delay)); return false; } });
+      const domId = (id) => '.scriptnode-wrap[data-id="' + id + '"]';
+      const matchesOrigin = (origin, body) => {
+        if (!origin || !body) return false;
+        const msg = String(body.message || '');
+        if (origin.imageCount !== ((body.images || []).length)) return false;
+        if (!origin.sourceText || !msg.includes(origin.sourceText)) return false;
+        if (origin.entry === 'character') { if (!origin.characterName || !origin.characterDescription || !msg.includes(origin.characterName) || !msg.includes(origin.characterDescription)) return false; }
+        if (!origin.modelName || origin.modelName.includes('::')) return false;
+        if (origin.modelName !== String(body.model || '')) return false;
+        return true;
+      };
+      const openOrigin = async (id) => {
+        await setSel(page, id);
+        await page.waitForTimeout(220);
+        await page.locator('#ntb [data-tb="script-edit"]').click();
+        await page.locator('[data-scriptdoc]').waitFor({ state: 'visible', timeout: 6000 });
+        await page.waitForTimeout(280);
+        const step1 = page.locator('[data-scriptdoc] [data-script-step="1"]');
+        if (await step1.count()) { await step1.click().catch(() => null); await page.waitForTimeout(160); }
+        const isOpen = await page.evaluate(() => { const el = document.querySelector('[data-script-origin]'); return !!(el && el.hasAttribute('open')); });
+        if (!isOpen) { await page.locator('[data-script-origin] summary').click(); await page.waitForTimeout(160); }
+        return page.locator('[data-script-origin] .sn-origin-body').innerText();
+      };
+      const closeEditor = async () => {
+        await page.locator('[data-script-back]').click();
+        await page.waitForTimeout(430);
+        await page.locator('[data-scriptdoc]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => null);
+        await page.waitForTimeout(180);
+      };
+      const ensurePanel = async (id) => {
+        if (!(await page.locator('[data-script-panel]').count())) await openScriptPanel(page, id);
+        else await page.waitForTimeout(180);
+      };
+      // 1) 角色模式首轮生成：请求「火星故事 / 短发」，剧本草稿保留在另一模式
+      const id = await createScriptNode2(page);
+      await page.locator('[data-script-input]').fill('雨中的小猫');
+      await page.locator(domId(id) + ' .sn-entry[data-script-entry="character"]').click();
+      await page.waitForTimeout(300);
+      await page.locator('[data-script-char-name]').fill('阿青');
+      await page.locator('[data-script-char-desc]').fill('短发');
+      await page.locator('[data-script-input]').fill('火星故事');
+      const L1 = calls.llm.length;
+      await page.locator('[data-script-submit]').click();
+      await page.waitForFunction((nid) => { const s = window.__cn.node(nid).data.scriptGenerator; return s.shots.length === 2 && s.split.status !== 'running'; }, id, { timeout: 7000 });
+      await page.waitForTimeout(200);
+      const body1 = calls.llm[L1] || {};
+      const origin1 = (await scriptData(page, id)).origin;
+      check('角色首轮成功：已采用稿写着提交时来源（火星故事 / 短发 / 阿青 / 0 张 / 显示名）', matchesOrigin(origin1, body1) && origin1.entry === 'character' && origin1.sourceText === '火星故事' && origin1.characterName === '阿青' && origin1.characterDescription === '短发' && origin1.imageCount === 0 && origin1.modelName === 'mock-text', { origin: origin1, body: { model: body1.model, images: (body1.images || []).length, tail: String(body1.message || '').slice(-120) } });
+      const originText1 = await openOrigin(id);
+      await shot(page, 'origin/character-first');
+      check('查看原剧本：首轮显示「火星故事 / 短发 / 0 张 / mock-text」，不显示另一模式草稿或内部 provider::model', originText1.includes('火星故事') && originText1.includes('短发') && originText1.includes('阿青') && originText1.includes('0 张') && originText1.includes('mock-text') && !originText1.includes('雨中的小猫') && !originText1.includes('mock::'), originText1.slice(0, 320));
+      await closeEditor();
+
+      // 2) 重新生成：先挂候选，生成中改字不改候选来源；取消后旧稿来源不变
+      await openScriptPanel(page, id);
+      await page.locator('#gp [data-script-tab="character"]').click();
+      await page.waitForTimeout(220);
+      await page.locator('[data-script-char-desc]').fill('长发');
+      await page.locator('[data-script-input]').fill('第二次火星故事');
+      delay = 900;
+      const L2 = calls.llm.length;
+      await page.locator('[data-script-submit]').click();
+      await page.waitForTimeout(150);
+      await page.locator('[data-script-char-desc]').fill('生成中改写的长发');
+      await page.locator('[data-script-input]').fill('生成中改写的要求');
+      await page.locator('#gp [data-script-tab="script"]').click();
+      await page.waitForTimeout(120);
+      await page.locator('[data-script-input]').fill('生成中改写的剧本');
+      await page.locator('[data-script-replace]').waitFor({ state: 'visible', timeout: 7000 });
+      await page.waitForTimeout(160);
+      const body2 = calls.llm[L2] || {};
+      const stPending = await scriptData(page, id);
+      check('生成中改字：请求用提交时快照，候选来源挂的是提交时原文 / 角色字段', calls.llm.length === L2 + 1 && String(body2.message || '').includes('第二次火星故事') && String(body2.message || '').includes('长发') && !String(body2.message || '').includes('生成中改写') && matchesOrigin(stPending.pending && stPending.pending.origin, body2) && stPending.pending.origin.entry === 'character' && stPending.pending.origin.sourceText === '第二次火星故事' && stPending.pending.origin.characterDescription === '长发' && stPending.pending.origin.imageCount === 0, { pending: stPending.pending && stPending.pending.origin, tail: String(body2.message || '').slice(-140) });
+      check('候选待确认期间：已采用稿来源仍是首轮，后来改写的两份草稿保留', stPending.origin && stPending.origin.sourceText === '火星故事' && stPending.origin.characterDescription === '短发' && stPending.sourceScript === '生成中改写的剧本' && stPending.requirement === '生成中改写的要求' && stPending.character.description === '生成中改写的长发', { origin: stPending.origin, src: stPending.sourceScript, req: stPending.requirement, desc: stPending.character.description });
+      const originPendingText = await openOrigin(id);
+      check('待确认时候选不会出现在「查看原剧本」：仍显示已采用稿首轮来源', originPendingText.includes('火星故事') && originPendingText.includes('短发') && !originPendingText.includes('第二次火星故事') && !originPendingText.includes('生成中改写'), originPendingText.slice(0, 260));
+      await closeEditor();
+      await ensurePanel(id);
+      const LCancel = calls.llm.length;
+      await page.locator('[data-script-replace-cancel]').click();
+      await page.waitForTimeout(300);
+      const stCancel = await scriptData(page, id);
+      check('取消替换：旧稿来源 / 镜头不变，两份后来草稿保留，无新增请求', stCancel.pending === null && stCancel.origin && stCancel.origin.sourceText === '火星故事' && stCancel.origin.characterDescription === '短发' && stCancel.shots.length === 2 && stCancel.sourceScript === '生成中改写的剧本' && stCancel.requirement === '生成中改写的要求' && calls.llm.length === LCancel, { origin: stCancel.origin, src: stCancel.sourceScript, req: stCancel.requirement });
+      const originCancelText = await openOrigin(id);
+      check('取消后查看原剧本仍显示首轮来源，不显示被取消的候选来源', originCancelText.includes('火星故事') && originCancelText.includes('短发') && !originCancelText.includes('第二次火星故事'), originCancelText.slice(0, 260));
+      await closeEditor();
+
+      // 3) 再次生成（剧本模式）并确认替换：来源切到本次请求；撤销 / 重做同步恢复
+      await ensurePanel(id);
+      await page.locator('#gp [data-script-tab="script"]').click();
+      await page.waitForTimeout(240);
+      await page.locator('[data-script-input]').fill('第三次剧本');
+      delay = 350;
+      const L3 = calls.llm.length;
+      await page.locator('[data-script-submit]').click();
+      await page.locator('[data-script-replace]').waitFor({ state: 'visible', timeout: 7000 });
+      await page.waitForTimeout(160);
+      const body3 = calls.llm[L3] || {};
+      const stP3 = await scriptData(page, id);
+      check('剧本重新生成：候选来源为剧本入口，标注有效原文／模型显示名／实际图片数，且不含角色字段', matchesOrigin(stP3.pending && stP3.pending.origin, body3) && stP3.pending.origin.entry === 'script' && stP3.pending.origin.sourceText === '第三次剧本' && stP3.pending.origin.characterName === '' && stP3.pending.origin.characterDescription === '' && stP3.pending.origin.imageCount === 0 && stP3.origin.sourceText === '火星故事', { pending: stP3.pending && stP3.pending.origin, old: stP3.origin && stP3.origin.sourceText, tail: String(body3.message || '').slice(-120) });
+      await page.locator('[data-script-replace-confirm]').click();
+      await page.waitForTimeout(320);
+      const stConfirm = await scriptData(page, id);
+      check('确认替换后来源才切换到本次剧本请求；角色模式草稿与当前剧本均保留', stConfirm.pending === null && matchesOrigin(stConfirm.origin, body3) && stConfirm.origin.entry === 'script' && stConfirm.origin.sourceText === '第三次剧本' && stConfirm.origin.imageCount === 0 && stConfirm.sourceScript === '第三次剧本' && stConfirm.requirement === '生成中改写的要求' && stConfirm.character.description === '生成中改写的长发' && stConfirm.character.name === '阿青', { origin: stConfirm.origin, src: stConfirm.sourceScript, req: stConfirm.requirement, desc: stConfirm.character.description });
+      await page.evaluate(() => window.__cn.undo());
+      await page.waitForTimeout(300);
+      const stUndo = await scriptData(page, id);
+      await page.evaluate(() => window.__cn.redo());
+      await page.waitForTimeout(300);
+      const stRedo = await scriptData(page, id);
+      check('撤销 / 重做确认替换：来源快照与候选稿一起回退 / 恢复', stUndo.pending && stUndo.origin && stUndo.origin.sourceText === '火星故事' && stUndo.pending.origin && stUndo.pending.origin.sourceText === '第三次剧本' && stRedo.pending === null && stRedo.origin && stRedo.origin.sourceText === '第三次剧本', { undo: { pending: !!stUndo.pending, origin: stUndo.origin && stUndo.origin.sourceText, pOrigin: stUndo.pending && stUndo.pending.origin && stUndo.pending.origin.sourceText }, redo: { pending: !!stRedo.pending, origin: stRedo.origin && stRedo.origin.sourceText } });
+      const origin3Text = await openOrigin(id);
+      await shot(page, 'origin/script-third');
+      check('确认后查看原剧本：只显示第三次剧本来源，无角色字段 / 旧来源 / 当前草稿或内部 id', origin3Text.includes('第三次剧本') && origin3Text.includes('0 张') && origin3Text.includes('mock-text') && !origin3Text.includes('火星故事') && !origin3Text.includes('短发') && !origin3Text.includes('雨中的小猫') && !origin3Text.includes('mock::'), origin3Text.slice(0, 300));
+      await closeEditor();
+
+      // 4) 生成后改模型 / 改草稿：已采用稿来源不变，模型仍显示提交时的显示名
+      await ensurePanel(id);
+      await page.locator('#gp [data-p="model"]').click();
+      await page.locator('#pop [data-vendor]').first().waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#pop [data-vendor]').first().click();
+      await page.locator('#pop [data-v="mock::mock-text-only"]').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#pop [data-v="mock::mock-text-only"]').click();
+      await page.waitForTimeout(320);
+      await page.locator('#gp [data-script-tab="script"]').click().catch(() => null);
+      await page.waitForTimeout(180);
+      await page.locator('[data-script-input]').fill('改模型后的当前草稿');
+      await page.waitForTimeout(200);
+      const stModel = await scriptData(page, id);
+      check('生成后改模型与改当前草稿：已采用稿来源仍为提交时的原文 / 模型显示名', stModel.model === 'mock::mock-text-only' && stModel.origin && stModel.origin.sourceText === '第三次剧本' && stModel.origin.modelName === 'mock-text' && !stModel.origin.modelName.includes('mock-text-only') && stModel.sourceScript === '改模型后的当前草稿', { model: stModel.model, origin: stModel.origin, src: stModel.sourceScript });
+      const originModelText = await openOrigin(id);
+      check('改模型后查看原剧本：仍显示提交时的 mock-text，不显示后来选的 mock-text-only', originModelText.includes('mock-text') && !originModelText.includes('mock-text-only') && !originModelText.includes('改模型后的当前草稿'), originModelText.slice(0, 240));
+      await closeEditor();
+
+      // 5) 重开画布：来源、草稿与归属完整保留
+      await ensurePanel(id);
+      await page.locator('#gp [data-script-tab="character"]').click();
+      await page.waitForTimeout(200);
+      await page.locator('[data-script-input]').fill('重开前角色要求');
+      await page.waitForTimeout(150);
+      await page.evaluate(() => window.__cn.saveNow());
+      await page.waitForTimeout(750);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => !!(window.__cn && window.__cn.state && window.__cn.state.doc), null, { timeout: 30000 });
+      await page.waitForTimeout(700);
+      const stReload = await scriptData(page, id);
+      check('重开画布：已采用稿来源、模型显示名、实际图片数与两份草稿保留', stReload.origin && stReload.origin.entry === 'script' && stReload.origin.sourceText === '第三次剧本' && stReload.origin.modelName === 'mock-text' && stReload.origin.imageCount === 0 && stReload.requirement === '重开前角色要求' && stReload.sourceScript === '改模型后的当前草稿' && stReload.shots.length === 2, { origin: stReload.origin, req: stReload.requirement, src: stReload.sourceScript });
+      const originReloadText = await openOrigin(id);
+      check('重开后查看原剧本：仍显示第三次剧本来源，不显示当前草稿', originReloadText.includes('第三次剧本') && !originReloadText.includes('改模型后的当前草稿') && !originReloadText.includes('重开前角色要求'), originReloadText.slice(0, 240));
+      await closeEditor();
+
+      // 6) 带 1 张参考图生成：来源记实际发送图片数 1
+      const idE = await createScriptNode2(page);
+      await placeScreen(page, idE, 280, 80, 1);
+      await page.evaluate(() => { const s = window.__cn; s.addNodes([{ id: 'seed-r', kind: 'image', x: 3200, y: 3200, w: 120, h: 120, text: '', data: { gen: { title: '参考', prompt: '', params: {}, order: [], hi: 0, hist: [{ url: '/assets/input/ref1.png', w: 360, h: 360 }] } } }], [], { history: false }); });
+      await page.waitForTimeout(180);
+      await page.evaluate(({ to }) => window.__cn.addEdge('seed-r', to), { to: idE });
+      await page.waitForTimeout(280);
+      await page.locator('[data-script-input]').fill('带参考图的剧本');
+      const L4 = calls.llm.length;
+      await page.locator('[data-script-submit]').click();
+      await page.waitForFunction((nid) => { const s = window.__cn.node(nid).data.scriptGenerator; return s.shots.length === 2 && s.split.status !== 'running'; }, idE, { timeout: 7000 });
+      await page.waitForTimeout(200);
+      const body4 = calls.llm[L4] || {};
+      const st4 = await scriptData(page, idE);
+      check('带参考图生成：请求携带 1 张，来源快照记实际发送图片数 1 且与请求一致', (body4.images || []).length === 1 && st4.origin && matchesOrigin(st4.origin, body4) && st4.origin.entry === 'script' && st4.origin.sourceText === '带参考图的剧本' && st4.origin.imageCount === 1 && st4.origin.modelName === 'mock-text', { n: (body4.images || []).length, origin: st4.origin });
+      const origin4Text = await openOrigin(idE);
+      await shot(page, 'origin/with-image');
+      check('带图生成后查看原剧本：显示实际发送参考图 1 张与模型显示名', origin4Text.includes('带参考图的剧本') && origin4Text.includes('1 张') && origin4Text.includes('mock-text'), origin4Text.slice(0, 240));
+      await closeEditor();
+
+      // 7) 手写 / 旧稿缺失来源：明确提示，不把当前草稿冒充原剧本
+      const idF = await createScriptNode2(page);
+      await placeScreen(page, idF, 280, 80, 1);
+      await page.locator('[data-script-input]').fill('不该被当作原剧本的当前草稿');
+      await page.locator(domId(idF) + ' .sn-entry[data-script-entry="manual"]').click();
+      await page.locator('[data-scriptdoc]').waitFor({ state: 'visible', timeout: 7000 });
+      await page.waitForTimeout(300);
+      const stepF = page.locator('[data-scriptdoc] [data-script-step="1"]');
+      if (await stepF.count()) { await stepF.click().catch(() => null); await page.waitForTimeout(160); }
+      const fOpen = await page.evaluate(() => { const el = document.querySelector('[data-script-origin]'); return !!(el && el.hasAttribute('open')); });
+      if (!fOpen) { await page.locator('[data-script-origin] summary').click(); await page.waitForTimeout(160); }
+      const originF = await page.locator('[data-script-origin] .sn-origin-body').innerText();
+      await shot(page, 'origin/handwritten-missing');
+      const stF = await scriptData(page, idF);
+      check('手写稿没有来源快照：查看原剧本明确提示未记录，不展示当前草稿', originF.includes('未记录生成来源') && originF.includes('原始剧本 / 要求') && originF.includes('模型与参考') && !originF.includes('不该被当作原剧本的当前草稿') && !stF.origin, originF.slice(0, 240));
+      await closeEditor();
+      // 旧版本已生成的镜头（没有 origin）同样不冒充当前草稿
+      await page.evaluate(() => window.__cn.addNodes([{ id: 'legacy-script', kind: 'table', x: 500, y: 400, w: 350, h: 320, text: '旧脚本', data: { scriptGenerator: { kind: 'scriptGenerator', version: 1, title: '旧脚本', entry: 'script', sourceScript: '旧稿当前草稿不应冒充原稿', requirement: '', character: { name: '', description: '', image: '' }, refs: [], imageLinks: [], model: 'mock::mock-text', stage: 1, activeShotId: 's1', shots: [{ id: 's1', duration: '5', description: '旧版本生成的镜头', shotSize: '', lighting: '', dialogue: '', sound: '', camera: '', staticPrompt: '', videoPrompt: '', firstFrame: '', lastFrame: '', refs: [], assetIds: [] }], assets: [], suggestions: {}, split: { status: 'idle' }, pendingReplace: null, aiRun: null, createdAt: 1, updatedAt: 1 } } }], [], { history: false }));
+      await page.waitForTimeout(250);
+      await setSel(page, 'legacy-script');
+      await page.waitForTimeout(250);
+      await page.locator('#ntb [data-tb="script-edit"]').click();
+      await page.locator('[data-scriptdoc]').waitFor({ state: 'visible', timeout: 6000 });
+      await page.waitForTimeout(280);
+      const legacyStep = page.locator('[data-scriptdoc] [data-script-step="1"]');
+      if (await legacyStep.count()) { await legacyStep.click().catch(() => null); await page.waitForTimeout(160); }
+      const lOpen = await page.evaluate(() => { const el = document.querySelector('[data-script-origin]'); return !!(el && el.hasAttribute('open')); });
+      if (!lOpen) { await page.locator('[data-script-origin] summary').click(); await page.waitForTimeout(160); }
+      const originL = await page.locator('[data-script-origin] .sn-origin-body').innerText();
+      check('旧稿缺失来源快照：明确提示未记录，不把当前草稿当原剧本', originL.includes('未记录生成来源') && !originL.includes('旧稿当前草稿不应冒充原稿'), originL.slice(0, 240));
+      await closeEditor();
       await page.close();
     }
 
