@@ -218,7 +218,11 @@ function freeSummary(cs, tr) {
     const clickSplit = async () => { await page.locator('.tle-studio [data-tl=split]').click(); await sleep(560); };
     const undo = async () => { await page.locator('.tle-studio [data-tl=undo]').click(); await sleep(420); };
     const redo = async () => { await page.locator('.tle-studio [data-tl=redo]').click(); await sleep(420); };
-    const panel = async (key) => { await page.locator('.tle-studio [data-panel=' + key + ']').click(); await sleep(320); };
+    const panel = async (key) => {
+      await page.locator('.tle-studio [data-panel=' + key + ']').click(); await sleep(320);
+      if (key === 'inspect') { await page.locator('.tle-studio [data-tl=prop-tabs] [data-prop=video]').click({ timeout: 600 }).catch(() => {}); await sleep(120); }
+    };
+    const propTab = async (key) => { const b = page.locator('.tle-studio [data-tl=prop-tabs] [data-prop=' + key + ']'); if (await b.count()) { await b.click(); await sleep(180); } };
     const magnetBtn = page.locator('.tle-studio [data-tl=magnet]');
     const setMagnet = async (on) => { const v = await magnetBtn.getAttribute('aria-pressed'); if ((v === 'true') !== on) { await magnetBtn.click(); await sleep(420); } };
     const linkBtn = page.locator('.tle-studio [data-tl=link]');
@@ -641,7 +645,7 @@ function freeSummary(cs, tr) {
       await panel('inspect');
       await selectClip('A');
       await shot('p0-2-trim-then-speed-before');
-      await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
+      await propTab('speed'); await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
       await sleep(650);
       const cs = await clipsOf();
       await shot('p0-2-trim-then-speed-after');
@@ -666,7 +670,7 @@ function freeSummary(cs, tr) {
       await panel('inspect');
       await selectClip('A');
       await shot('p0-2-overlay-speed-before');
-      await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
+      await propTab('speed'); await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
       await sleep(650);
       const cs = await clipsOf();
       await shot('p0-2-overlay-speed-after');
@@ -797,6 +801,7 @@ function freeSummary(cs, tr) {
       await selectClip('A');
       await panel('inspect');
       await selectClip('A');
+      await propTab('speed');
       const spd = page.locator('.tle-studio select[data-tl=speed]');
       if (!(await spd.count())) { check('P0-3 找到属性面板速度 select', false, { panel: 'inspect' }); return; }
       const sweep = {}; let allOk = true; const fails = [];
@@ -829,7 +834,7 @@ function freeSummary(cs, tr) {
       await panel('inspect');
       await selectClip('A');
       await shot('p0-3-speed2-before');
-      await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
+      await propTab('speed'); await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
       await sleep(650);
       const cs = await clipsOf();
       await shot('p0-3-speed2-after');
@@ -850,7 +855,7 @@ function freeSummary(cs, tr) {
       await panel('inspect');
       await selectClip('A');
       await shot('p0-3-overlay-before');
-      await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
+      await propTab('speed'); await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
       await sleep(650);
       const cs = await clipsOf();
       await shot('p0-3-overlay-after');
@@ -878,7 +883,7 @@ function freeSummary(cs, tr) {
       await panel('inspect');
       await selectClip('A');
       await shot('p0-3-trim-then-speed-before');
-      await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
+      await propTab('speed'); await page.locator('.tle-studio select[data-tl=speed]').selectOption('2');
       await sleep(650);
       const cs = await clipsOf();
       await shot('p0-3-trim-then-speed-after');

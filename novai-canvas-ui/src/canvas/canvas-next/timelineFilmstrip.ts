@@ -6,9 +6,9 @@
  */
 import { useEffect, useRef, useState } from "react";
 
-const FRAME_H = 54;
-const MAX_CACHE = 360;
-const MAX_FRAMES = 20;
+const FRAME_H = 96;
+const MAX_CACHE = 480;
+const MAX_FRAMES = 24;
 
 const cache = new Map<string, string>();
 const keyOf = (url: string, at: number) => url + "#" + at.toFixed(2);
@@ -60,7 +60,7 @@ async function frameAtOnce(url: string, at: number, k: string): Promise<string> 
       if (Math.abs(el.currentTime - want) > 0.02) { const sk = waitFor(el, "seeked", 4000); el.currentTime = want; if (!(await sk)) return ""; }
       const c = document.createElement("canvas"); c.height = FRAME_H; c.width = Math.max(1, Math.round((el.videoWidth / Math.max(1, el.videoHeight)) * FRAME_H));
       c.getContext("2d")!.drawImage(el, 0, 0, c.width, c.height);
-      return c.toDataURL("image/jpeg", 0.62);
+      return c.toDataURL("image/jpeg", 0.84);
     } catch { return ""; }
   });
   if (data) remember(k, data);
@@ -70,20 +70,28 @@ async function frameAtOnce(url: string, at: number, k: string): Promise<string> 
 /** 帧数按片段宽度定（约每 96px 一帧，最多 12 帧），返回与取样点等长的地址数组（没取到的为空串） */
 export function useFilmstrip(url: string, from: number, to: number, px: number, paused = false): string[] {
   const span = Math.max(0.05, to - from);
-  const n = px < 48 ? 1 : Math.max(1, Math.min(MAX_FRAMES, Math.round(px / 84)));
+  const n = px < 48 ? 1 : Math.max(1, Math.min(MAX_FRAMES, Math.round(px / 72)));
   const sig = url ? url + "|" + n + "|" + from.toFixed(2) + "|" + to.toFixed(2) : "";
   const [cells, setCells] = useState<string[]>([]);
+  const cellsRef = useRef<string[]>([]); cellsRef.current = cells;
+  const urlRef = useRef("");
   const alive = useRef(true);
   useEffect(() => () => { alive.current = false; }, []);
   useEffect(() => {
     alive.current = true;
     if (paused) return; // 连续缩放 / 拖动时先沿用已有帧，停手后再按新宽度补取，避免每帧重算缩略图
-    if (!url) { setCells([]); return; }
+    if (!url) { urlRef.current = ""; setCells([]); return; }
+    const sameUrl = urlRef.current === url;
+    urlRef.current = url;
     const times = Array.from({ length: n }, (_, i) => from + ((i + 0.5) * span) / n);
     const ready = times.map((t) => cache.get(keyOf(url, t)) || "");
-    setCells(ready);
+    // 窗口尺寸 / 缩放变化会改变取样点：先把旧胶片留在画面上，等新一批缩略图全部取好再整体替换，
+    // 避免清空后逐帧闪回来；只有切换到另一条素材时才立刻清空。
+    if (!sameUrl) setCells(ready);
+    else if (ready.length && ready.every(Boolean)) setCells(ready);
+    else if (!cellsRef.current.length) setCells(ready);
     void Promise.all(times.map((t) => (cache.get(keyOf(url, t)) ? cache.get(keyOf(url, t))! : frameAt(url, t))))
-      .then((all) => { if (alive.current) setCells(all); });
+      .then((all) => { if (alive.current && all.length && all.some(Boolean)) setCells(all); });
     // sig 把「地址 / 帧数 / 入出点」编码进来：只有取样点真的变了才重新取
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sig, paused]);

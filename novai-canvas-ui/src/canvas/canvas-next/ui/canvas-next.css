@@ -5186,3 +5186,42 @@ body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 .cn-root .tle-zbar.k-text{background:#5b5956}
 .cn-root .tle-zbar.k-vaudio{background:#3d3e40}
 .cn-root .tle-zbar.on{background:#77777c;opacity:1}
+
+/* ===== P1 视觉与交互精修（第五轮单独提交） ===== */
+/* 1) 胶片缩略图：提高清晰度（取样高度 54→96、JPEG 质量提升）与未选中亮度；选中仅保留顶部状态条 + 名称加粗，不用蓝色 */
+.cn-root{--clip-dim:brightness(.86)}
+.cn-root[data-theme=light]{--clip-dim:brightness(.97)}
+.cn-root .tle .tle-clip{opacity:.92;filter:var(--clip-dim)}
+.cn-root .tle .tle-clip:hover{filter:brightness(.93);opacity:.96}
+.cn-root .tle .tle-clip.on{filter:none;opacity:1;box-shadow:0 6px 18px rgba(0,0,0,.28)}
+.cn-root[data-theme=light] .tle .tle-clip.on{box-shadow:0 6px 16px rgba(0,0,0,.16)}
+.cn-root .tle-fs i{filter:contrast(1.03) saturate(1.04)}
+
+/* 2) 单轨默认布局：上下留白，不再贴着刻度尺和底部 */
+.cn-root .tle-studio .tle-lanes.tle-single .tle-inner{padding-top:10px;padding-bottom:18px}
+.cn-root .tle-studio .tle-lanes.tle-single .tle-track{margin-top:6px}
+.cn-root .tle-studio .tle-lanes.tle-single .tle-ruler{height:24px}
+
+/* 3) 属性分组：视频 / 音频 / 色彩 / 变速（灰白软底，无蓝色选中态） */
+.cn-root .tle-prop-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding:3px;border-radius:10px;background:rgba(var(--ink),.06);margin-bottom:2px}
+.cn-root .tle-prop-tabs button{height:26px;border-radius:7px;font-size:12px;font-weight:500;color:var(--fg2);background:transparent;transition:background-color .15s var(--e-std),color .15s var(--e-std)}
+.cn-root .tle-prop-tabs button:hover{color:var(--fg);background:rgba(var(--ink),.07)}
+.cn-root .tle-prop-tabs button.on{background:var(--panel);color:var(--hi);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.16)}
+.cn-root .tle-side .tle-sec[data-sec="尺寸"] .tle-rc{gap:4px}
+
+/* 4) 画面边缘控制点：n / e / s / w 四个中点手柄（和角点同样支持等比缩放） */
+.cn-root .tle-hd.edge{width:10px;height:10px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+.cn-root .tle-hd.edge.n{left:50%;top:-5px;transform:translateX(-50%);cursor:ns-resize}
+.cn-root .tle-hd.edge.s{left:50%;bottom:-5px;transform:translateX(-50%);cursor:ns-resize}
+.cn-root .tle-hd.edge.e{right:-5px;top:50%;transform:translateY(-50%);cursor:ew-resize}
+.cn-root .tle-hd.edge.w{left:-5px;top:50%;transform:translateY(-50%);cursor:ew-resize}
+
+/* 5) 工具栏文字与图标可读性：提高对比度、字号和图标可见度（保持线性图标 / 灰白体系） */
+.cn-root .tle-studio .tle-tbtn{font-size:12.5px;font-weight:500;letter-spacing:.01em;gap:6px;color:var(--fg1)}
+.cn-root:not([data-theme=light]) .tle-studio .tle-tbtn{color:#d6d6dc}
+.cn-root:not([data-theme=light]) .tle-studio .tle-tb-left .ib,.cn-root:not([data-theme=light]) .tle-studio .tle-tb-right .ib,.cn-root:not([data-theme=light]) .tle-studio .tle-sw-ic{color:#d2d2d9}
+.cn-root .tle-studio .tle-tb-left .ib:hover:not(:disabled),.cn-root .tle-studio .tle-tb-right .ib:hover:not(:disabled),.cn-root .tle-studio .tle-tbtn:hover:not(:disabled){color:var(--hi)}
+.cn-root .tle-studio .tle-tbar .ib svg.i,.cn-root .tle-studio .tle-tbtn svg.i{opacity:.96}
+.cn-root .tle-studio .tle-tbar .ib:disabled svg.i,.cn-root .tle-studio .tle-tbtn:disabled svg.i{opacity:.7}
+.cn-root .tle-studio .tle-tbtn:disabled{opacity:.46}
+

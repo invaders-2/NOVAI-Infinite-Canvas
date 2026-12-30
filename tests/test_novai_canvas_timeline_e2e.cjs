@@ -717,7 +717,8 @@ async function closeEditor(page) {
         await page.keyboard.press('Home');
         await page.locator('.tle-track.k-video .tle-clip').first().click();
         await sleep(150);
-        check('选中画面片段时预览画面内出现缩放手柄', await page.locator('[data-tl=handles] .tle-hd').count() === 5);
+        const handleCounts = await page.evaluate(() => ({ all: document.querySelectorAll('[data-tl=handles] .tle-hd').length, edges: document.querySelectorAll('[data-tl=handles] .tle-hd.edge').length, rot: document.querySelectorAll('[data-tl=handles] .tle-hd.rot').length }));
+        check('选中画面片段时预览画面内出现缩放手柄（4 角点 + 4 边缘控制点 + 旋转）', handleCounts.all === 9 && handleCounts.edges === 4 && handleCounts.rot === 1, handleCounts);
         await page.locator('[data-tl=annotate]').click();
         const cvBox = await page.locator('.tle-mon .tle-screen').boundingBox();
         await page.mouse.click(cvBox.x + cvBox.width * 0.5, cvBox.y + cvBox.height * 0.4);

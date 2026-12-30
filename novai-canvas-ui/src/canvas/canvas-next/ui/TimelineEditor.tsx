@@ -338,6 +338,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const [activeAnnot, setActiveAnnot] = useState<string | null>(null);
   const [audioTab, setAudioTab] = useState<"lib" | "music">("lib");
   const [textPreset, setTextPreset] = useState("default");
+  /** 属性面板分组（参考 LibTV）：视频 / 音频 / 色彩 / 变速 */
+  const [propTab, setPropTab] = useState<"video" | "audio" | "color" | "speed">("video");
   const [tlClipboard, setTlClipboard] = useState<Clip[]>([]);
   const [resizeTrack, setResizeTrack] = useState<{ tr: Track | "vaudio"; h: number } | null>(null);
   const [resizing, setResizing] = useState<"timeline" | "quick" | "side" | "mon" | null>(null);
@@ -2237,32 +2239,55 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           <button className="pill strong" data-tl="retake" title={c.mediaKind === "video" ? "在胶片条上截出要改的片段，写改法后重新生成，出片自动换进时间线" : "重新生成这张图，出新版本自动替换"} onClick={() => openRetake(c)}><Icon name="camera" size="xs" />{c.mediaKind === "video" ? "片段重拍" : "重拍"}</button>
           {takes > 1 ? <select className="tle-sel" data-tl="take" title="切换来源节点的版本" value={String(g!.hi)} onChange={(e) => { const i = Number(e.target.value); if (g!.hist[i]?.url) store.patchGen(src.id, { hi: i }, { history: true }); }}>{g!.hist.map((x, i) => (x.url ? <option key={i} value={String(i)}>第 {i + 1} 版</option> : null))}</select> : null}
         </div> : c.mediaKind !== "audio" ? <p className="tle-note">{orphan ? "来源节点已删除：片段还能用，但不能重拍" : "这个片段不是画布上生成的，不能重拍"}</p> : null}
-        {c.mediaKind === "image"
-          ? sec("时长", field("显示", Math.round(lenOf(c) * 10) / 10, (v) => patchSel({ inPoint: 0, outPoint: Math.max(0.1, v) }), { min: 0.1, max: 600, step: 0.5, unit: "秒", key: "imgdur" }))
-          : (() => { const curK = rateOf(c); const extra = SPEEDS.some((v) => Math.abs(v - curK) < 1e-6) ? null : <option key="cur" value={String(curK)}>{r3s(curK)}×（联动变速）</option>; return sec("速度", row("变速", <select className="tle-sel" data-tl="speed" value={String(curK)} onChange={(e) => patchSel({ speed: Number(e.target.value) }, true)}>{extra}{SPEEDS.map((v) => <option key={v} value={String(v)}>{v === 1 ? "1×（原速）" : v + "×"}</option>)}</select>)); })()}
-            {c.mediaKind !== "image" ? sec(tr === "audio" ? "声音" : "原声", <>
+        {(() => {
+          const activeTab: "video" | "audio" | "color" | "speed" = propTab === "video" && tr === "audio" ? "audio" : propTab;
+          const tabs: Array<["video" | "audio" | "color" | "speed", string]> = [["video", "视频"], ["audio", "音频"], ["color", "色彩"], ["speed", "变速"]];
+          const dims = elementBox && f ? { w: Math.max(1, Math.round(elementBox.bw * out.width)), h: Math.max(1, Math.round(elementBox.bh * out.height)) } : null;
+          const setDim = (axis: "w" | "h", v: number) => {
+            if (!elementBox) return;
+            const cur = axis === "w" ? elementBox.bw * out.width : elementBox.bh * out.height;
+            if (!(cur > 0)) return;
+            const s = elementBox.f.s * (v / cur);
+            patchTf(c, { s: Math.max(0.05, Math.min(5, Math.round(s * 1000) / 1000)) });
+          };
+          const curK = rateOf(c);
+          const extra = SPEEDS.some((v) => Math.abs(v - curK) < 1e-6) ? null : <option key="cur" value={String(curK)}>{r3s(curK)}×（联动变速）</option>;
+          return <>
+            <div className="tle-prop-tabs" data-tl="prop-tabs" role="tablist" aria-label="属性分组">
+              {tabs.map(([k2, label]) => <button key={k2} role="tab" aria-selected={activeTab === k2} data-prop={k2} className={activeTab === k2 ? "on" : ""}
+                onPointerDown={stopOnControl} onClick={() => setPropTab(k2)}>{label}</button>)}
+            </div>
+            {activeTab === "video" && tr !== "audio" ? <>
+              {tr === "video" ? sec("转场", <>
+                {row("进场", <select className="tle-sel" data-tl="trans" value={c.trans || "none"} onChange={(e) => patchSel({ trans: e.target.value as TransKind, transMs: c.transMs || 500 }, true)}>{Object.entries(TRANS_LABEL).map(([k2, v]) => <option key={k2} value={k2}>{v}</option>)}</select>)}
+                {c.trans && c.trans !== "none" ? field("时长", c.transMs || 500, (v) => patchSel({ transMs: v }), { min: 100, max: 2000, step: 100, unit: "毫秒", key: "transms" }) : null}
+              </>) : null}
+              {vis && f ? sec("画面", <>
+                <div className="tle-row"><span className="tle-rl">位置</span><div className="tle-rc">{pct("", "x", f.x, { min: -100, max: 200, step: 1 }, "X")}{pct("", "y", f.y, { min: -100, max: 200, step: 1 }, "Y")}</div></div>
+                {pct("缩放", "s", f.s, { min: 5, max: 500, step: 1 })}
+                {dims ? <div className="tle-row"><span className="tle-rl">尺寸</span><div className="tle-rc">{numBox(dims.w, (v) => setDim("w", v), { min: 8, max: 20000, step: 1, unit: "px", key: "tf-w" }, "W")}{numBox(dims.h, (v) => setDim("h", v), { min: 8, max: 20000, step: 1, unit: "px", key: "tf-h" }, "H")}</div></div> : null}
+                {pct("不透明", "o", f.o, { min: 0, max: 100, step: 5 })}
+                {pct("旋转", "r", f.r, { min: -360, max: 360, step: 1, mul: 1, unit: "°" })}
+                <p className="tle-note">也可以在预览画面里直接拖动、滚轮或边缘控制点缩放。点 ◆ 打关键帧做动画。</p>
+              </>, kfBar) : null}
+            </> : null}
+            {activeTab === "audio" && c.mediaKind !== "image" ? sec(tr === "audio" ? "声音" : "原声", <>
               {field("音量", Math.round(volOf(c) * 100), (v) => patchSel({ volume: v / 100 }), { min: 0, max: 200, step: 5, unit: "%", key: "volume" },
                 <button className={"tle-mini" + (volOf(c) === 0 ? " on" : "")} data-tl="mute" title={volOf(c) === 0 ? "取消静音（M）" : "静音（M）"} onClick={() => toggleMute()}><Icon name={volOf(c) === 0 ? "mute" : "volume"} size="xs" /></button>)}
               {field("淡入", Math.round(fadeOf(c).in * 10) / 10, (v) => patchSel({ fadeIn: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "fadein" })}
               {field("淡出", Math.round(fadeOf(c).out * 10) / 10, (v) => patchSel({ fadeOut: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "fadeout" })}
               {tr === "audio" ? row("自动压低", <select className="tle-sel" data-tl="duck" title="画面里的视频有声音时，把这段（通常是背景音乐）自动降下去" value={String(c.duck && c.duck < 1 ? c.duck : 1)} onChange={(e) => { const v = Number(e.target.value); patchSel({ duck: v < 1 ? v : undefined }, true); }}><option value="1">关</option><option value="0.4">人声时降到 40%</option><option value="0.25">人声时降到 25%</option><option value="0.1">人声时降到 10%</option></select>) : null}
             </>, tr !== "audio" ? <span className="tle-dim">视频自带的声音</span> : null) : null}
-            {tr === "video" ? sec("转场", <>
-              {row("进场", <select className="tle-sel" data-tl="trans" value={c.trans || "none"} onChange={(e) => patchSel({ trans: e.target.value as TransKind, transMs: c.transMs || 500 }, true)}>{Object.entries(TRANS_LABEL).map(([k2, v]) => <option key={k2} value={k2}>{v}</option>)}</select>)}
-              {c.trans && c.trans !== "none" ? field("时长", c.transMs || 500, (v) => patchSel({ transMs: v }), { min: 100, max: 2000, step: 100, unit: "毫秒", key: "transms" }) : null}
-            </>) : null}
-            {vis && f ? sec("画面", <>
-              <div className="tle-row"><span className="tle-rl">位置</span><div className="tle-rc">{pct("", "x", f.x, { min: -100, max: 200, step: 1 }, "X")}{pct("", "y", f.y, { min: -100, max: 200, step: 1 }, "Y")}</div></div>
-              {pct("缩放", "s", f.s, { min: 5, max: 500, step: 1 })}
-              {pct("不透明", "o", f.o, { min: 0, max: 100, step: 5 })}
-              {pct("旋转", "r", f.r, { min: -360, max: 360, step: 1, mul: 1, unit: "°" })}
-              <p className="tle-note">也可以在预览画面里直接拖动、滚轮缩放。点 ◆ 打关键帧做动画。</p>
-            </>, kfBar) : null}
-            {vis ? sec("调色", <>
+            {activeTab === "color" && vis ? sec("调色", <>
               {field("亮度", Number(c.color?.b ?? 100), (v) => patchSel({ color: { ...(c.color || {}), b: v } }), { min: 0, max: 200, step: 5, unit: "%", key: "col-b" })}
               {field("对比", Number(c.color?.c ?? 100), (v) => patchSel({ color: { ...(c.color || {}), c: v } }), { min: 0, max: 200, step: 5, unit: "%", key: "col-c" })}
               {field("饱和", Number(c.color?.s ?? 100), (v) => patchSel({ color: { ...(c.color || {}), s: v } }), { min: 0, max: 300, step: 5, unit: "%", key: "col-s" })}
             </>, c.color ? <button className="tle-mini" data-tl="col-reset" title="恢复原色" onClick={() => patchSel({ color: undefined }, true)}><Icon name="undo" size="xs" /></button> : null) : null}
+            {activeTab === "speed" ? (c.mediaKind === "image"
+              ? sec("变速", field("显示时长", Math.round(lenOf(c) * 10) / 10, (v) => patchSel({ inPoint: 0, outPoint: Math.max(0.1, v) }), { min: 0.1, max: 600, step: 0.5, unit: "秒", key: "imgdur" }))
+              : sec("变速", row("变速", <select className="tle-sel" data-tl="speed" value={String(curK)} onChange={(e) => patchSel({ speed: Number(e.target.value) }, true)}>{extra}{SPEEDS.map((v) => <option key={v} value={String(v)}>{v === 1 ? "1×（原速）" : v + "×"}</option>)}</select>))) : null}
+          </>;
+        })()}
         <div className="tle-side-acts">
           {c.sourceNodeId && !orphan ? <button className="pill" data-tl="locate" onClick={() => locate(c.id)}><Icon name="fit" size="xs" />定位源节点</button> : null}
           {vis ? <button className="pill" data-tl="layer" onClick={() => toggleLayer(c)}><Icon name="layers" size="xs" />{tr === "overlay" ? "移回主画面" : "改成画中画"}</button> : null}
@@ -2531,7 +2556,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   /** 可视区域渲染：视野外（含 260px 缓冲）的片段不进 DOM，缩放时大量片段也不会整条重排 */
   // 连续缩放期间保持已挂载片段不增删（避免反复卸载/挂载缩略图与波形），停手后再按可视区域裁剪
   const inView = (p: Placed) => zoomBusy || (p.end * pps >= lanesX - 260 && p.start * pps <= lanesX + viewWidth + 260);
-  const timelineLanes = <div className="tle-lanes" ref={lanes} data-tl="lanes" data-wheel="own" onWheel={onLanesWheel} onScroll={(e) => setLanesX(e.currentTarget.scrollLeft)} onPointerDown={(e) => { if (e.altKey || e.button === 1) startPan(e); }}>
+  const timelineLanes = <div className={"tle-lanes" + (!sugLayout.h && trackRows.length === 1 ? " tle-single" : "")} ref={lanes} data-tl="lanes" data-wheel="own" onWheel={onLanesWheel} onScroll={(e) => setLanesX(e.currentTarget.scrollLeft)} onPointerDown={(e) => { if (e.altKey || e.button === 1) startPan(e); }}>
       <div className="tle-inner" style={{ width: width + LAB }}>
         <div className="tle-ruler" data-tl="ruler" onPointerDown={scrub}>
           <span className="tle-ruler-lab tnum">30 FPS</span>
@@ -2651,6 +2676,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
             {editing && elementBox && !annotMode ? <div className={"tle-handles" + (selOne?.type === "text" ? " is-text" : "")} data-tl="handles"
               style={{ left: `${(elementBox.f.x - elementBox.bw / 2) * 100}%`, top: `${(elementBox.f.y - elementBox.bh / 2) * 100}%`, width: `${elementBox.bw * 100}%`, height: `${elementBox.bh * 100}%`, transform: `rotate(${elementBox.f.r}deg)` }}>
               {(["nw", "ne", "sw", "se"] as const).map((k) => <span key={k} className={"tle-hd " + k} data-handle={k} onPointerDown={(e) => dragHandle(e, "scale")} />)}
+              {(["n", "e", "s", "w"] as const).map((k) => <span key={k} className={"tle-hd edge " + k} data-handle={k} onPointerDown={(e) => dragHandle(e, "scale")} />)}
               <span className="tle-hd rot" data-handle="rot" title="拖动旋转（按住 ⇧ 每 15°）" onPointerDown={(e) => dragHandle(e, "rotate")}><Icon name="refresh" size="xs" /></span>
             </div> : null}
             {annotVisible.map((a) => { const idx = annots.findIndex((x) => x.id === a.id) + 1; return <div key={a.id} className={"tle-pin" + (activeAnnot === a.id ? " on" : "")} style={{ left: `${a.x * 100}%`, top: `${a.y * 100}%` }} onPointerDown={(e) => e.stopPropagation()}>

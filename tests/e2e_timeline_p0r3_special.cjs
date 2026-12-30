@@ -201,6 +201,7 @@ function ensure() {
     await selectClip('A'); await page.locator('.tle-panel-actions, .tle-side').first().waitFor().catch(() => {});
     await page.locator('.tle-studio [data-panel=inspect]').click().catch(() => {}); await sleep(200);
     await selectClip('A'); await sleep(300);
+    await page.locator('.tle-studio [data-tl=prop-tabs] [data-prop=speed]').click({ timeout: 800 }).catch(() => {}); await sleep(150);
     const spd = page.locator('.tle-studio select[data-tl=speed]');
     let speedOk = false;
     if (await spd.count()) { await spd.selectOption('2'); await sleep(650); }
