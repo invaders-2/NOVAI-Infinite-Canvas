@@ -2,8 +2,8 @@
 import type { CanvasStore } from './store';
 import { callTableLlm, splitConfigId, type TableLlmConfig } from './tableLlm';
 import type { ModelSpec } from './model';
-import { isScriptNode, parsePromptOptimizeReply, parseScriptReply, replaceShots, scriptOf, scriptVisibleDraft, splitPrompt, suggestPrompts, withScriptGenerator, optimizePrompt, composeStaticPrompt, composeVideoPrompt, SCRIPT_REF_LIMIT, type ScriptAdoptedOrigin, type ScriptCharacter, type ScriptEntry, type ScriptGeneratorData } from './scriptGenerator';
-import { patchShot, promptSourceSignature, acceptSuggestion, dismissSuggestion, selectFirstFrame } from './scriptGenerator';
+import { isScriptNode, parsePromptOptimizeReply, parseScriptReply, replaceShots, scriptOf, scriptVisibleDraft, splitPrompt, suggestPrompts, withScriptGenerator, optimizePrompt, SCRIPT_REF_LIMIT, staticPurposeOf, type ScriptAdoptedOrigin, type ScriptCharacter, type ScriptEntry, type ScriptGeneratorData, type LocalPromptComposeOptions, type LocalPromptPreview } from './scriptGenerator';
+import { patchShot, promptSourceSignature, acceptSuggestion, dismissSuggestion, selectFirstFrame, applyLocalPromptToShot, composeLocalPrompts } from './scriptGenerator';
 
 export type ScriptModelReady = { ok: true; cfg: TableLlmConfig; spec: ModelSpec; configId: string } | { ok: false; reason: string };
 export function scriptModelConfig(script: ScriptGeneratorData, models: ModelSpec[]): ScriptModelReady {
@@ -204,23 +204,27 @@ export async function chooseFirstFrame(store: CanvasStore, nodeId: string, shotI
 }
 
 /** 手动编辑提示词 / 字段时，同时把 meta 更新成当前输入基线，避免旧 AI 结果被误当新稿。 */
-export function setScriptShotField(store: CanvasStore, nodeId: string, shotId: string, field: 'duration' | 'description' | 'shotSize' | 'lighting' | 'dialogue' | 'sound' | 'camera' | 'staticPrompt' | 'videoPrompt' | 'ratio', value: string, history = false): void {
+export function setScriptShotField(store: CanvasStore, nodeId: string, shotId: string, field: 'duration' | 'description' | 'shotSize' | 'lighting' | 'dialogue' | 'sound' | 'camera' | 'staticPrompt' | 'videoPrompt' | 'ratio' | 'staticPurpose' | 'startState' | 'endState', value: string, history = false): void {
   const cur = readNode(store, nodeId); if (!cur) return;
   const val = String(value ?? '');
   setScript(store, nodeId, (s) => patchShot(s, shotId, (shot) => {
-    const next = { ...shot, [field]: val } as typeof shot;
-    if (field === 'staticPrompt') next.staticMeta = { source: 'manual', base: promptSourceSignature(next, s.assets, 'static'), updatedAt: Date.now() };
-    else if (field === 'videoPrompt') next.videoMeta = { source: 'manual', base: promptSourceSignature(next, s.assets, 'video'), updatedAt: Date.now() };
+    const next = { ...shot, [field]: field === 'staticPurpose' ? staticPurposeOf(val) : val } as typeof shot;
+    if (field === 'staticPrompt') next.staticMeta = { source: 'manual', base: promptSourceSignature(next, s.assets, 'static', s.refs), updatedAt: Date.now() };
+    else if (field === 'videoPrompt') next.videoMeta = { source: 'manual', base: promptSourceSignature(next, s.assets, 'video', s.refs), updatedAt: Date.now() };
     return next;
   }), history);
 }
 
+/** 用户明确点「本地组合」：按当前镜头、资产与参考顺序重写所选栏并记为 local（覆盖前由 UI 确认） */
 export function applyLocalPrompts(store: CanvasStore, nodeId: string, shotId: string, which: 'static' | 'video' | 'both', history = true): void {
   const cur = readNode(store, nodeId); if (!cur) return;
-  setScript(store, nodeId, (s) => patchShot(s, shotId, (shot) => {
-    const t = Date.now(); const next = { ...shot };
-    if (which === 'static' || which === 'both') { next.staticPrompt = composeStaticPrompt(shot); next.staticMeta = { source: 'local', base: promptSourceSignature(shot, s.assets, 'static'), updatedAt: t }; }
-    if (which === 'video' || which === 'both') { next.videoPrompt = composeVideoPrompt(shot); next.videoMeta = { source: 'local', base: promptSourceSignature(shot, s.assets, 'video'), updatedAt: t }; }
-    return next;
-  }), history);
+  setScript(store, nodeId, (s) => patchShot(s, shotId, (shot) => applyLocalPromptToShot(s, shot, which)), history);
+}
+
+/** 本地批量组合（纯本地、无请求）：默认只补齐缺失；opts.updateStale 时同时更新未手改的本地待复核项 */
+export function applyLocalPromptsBatch(store: CanvasStore, nodeId: string, opts: LocalPromptComposeOptions = {}, history = true): LocalPromptPreview | null {
+  const cur = readNode(store, nodeId); if (!cur) return null;
+  let preview: LocalPromptPreview | null = null;
+  setScript(store, nodeId, (s) => { const res = composeLocalPrompts(s, opts); preview = res.preview; return res.script; }, history);
+  return preview;
 }

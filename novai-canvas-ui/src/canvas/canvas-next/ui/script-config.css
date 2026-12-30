@@ -1,0 +1,13 @@
+/* 配置视频弹层：选中范围 / 首尾帧 / 源图与目标画幅预览 */
+.cn-root .sn-config-video .sn-config-head { margin-bottom: 6px; }
+.cn-root .sn-video-preview-list { display: flex; flex-direction: column; gap: 4px; max-height: 184px; overflow: auto; scrollbar-width: thin; }
+.cn-root .sn-video-preview-row { display: flex; align-items: center; gap: 8px; min-height: 46px; padding: 4px 8px; border-radius: 10px; background: var(--sp-fill-1); }
+.cn-root .sn-video-preview-row .n { flex: none; width: 16px; font: 400 12px/1 var(--sp-mono); color: var(--sp-ink-3); }
+.cn-root .sn-vp-frame { flex: none; width: 42px; height: 42px; border-radius: 8px; overflow: hidden; display: grid; place-items: center; background: var(--sp-fill-2); }
+.cn-root .sn-vp-frame .sn-thumb { width: 42px; height: 42px; }
+.cn-root .sn-vp-ph { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; font: 400 9px/1 var(--sp-font); color: var(--sp-ink-3); }
+.cn-root .sn-vp-meta { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font: 400 12px/17px var(--sp-font); color: var(--sp-ink-2); overflow-wrap: anywhere; }
+.cn-root .sn-vp-meta .warn { font-style: normal; color: var(--sp-danger, var(--bad)); }
+.cn-root .sn-vp-summary { margin-top: 6px; font: 400 12px/17px var(--sp-font); color: var(--sp-ink-3); font-variant-numeric: tabular-nums; }
+.cn-root .sn-vp-match { display: flex; align-items: flex-start; gap: 6px; margin-top: 6px; font: 400 12px/17px var(--sp-font); color: var(--sp-ink-2); cursor: pointer; }
+.cn-root .sn-vp-match input { margin-top: 2px; }

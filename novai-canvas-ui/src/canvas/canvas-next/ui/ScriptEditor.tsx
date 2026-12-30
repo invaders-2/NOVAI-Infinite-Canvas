@@ -3,14 +3,21 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
 import { creditsQuote, quoteModelOf } from '../cloudQuote';
-import { addAsset, addShotAt, assetUsage, composeStaticPrompt, composeVideoPrompt, dismissSuggestion, durationWarningOf, duplicateShot, isScriptNode, moveShot, patchAsset, patchShot, promptSourceSignature, removeAsset, removeShot, scriptDurationSummary, scriptOf, scriptPromptStatusCounts, setAssetShots, shotDurationSec, shotEffectiveRefs, shotPromptStatus, PROMPT_STATUS_LABEL, promptStatus, withScriptGenerator, type ScriptAsset, type ScriptAssetKind, type ScriptGeneratorData, type ScriptShot, type ScriptStage } from '../scriptGenerator';
-import { acceptScriptSuggestion, applyLocalPrompts, chooseFirstFrame, dismissScriptSuggestion, requestScriptOptimize, scriptModelConfig, setScriptShotField } from '../scriptAi';
+import { addAsset, addShotAt, assetUsage, applyLocalPromptPreview, composeStaticPrompt, composeVideoPrompt, dismissSuggestion, durationWarningOf, duplicateShot, isScriptNode, moveShot, patchAsset, patchShot, previewLocalPromptCompose, promptSourceSignature, removeAsset, removeShot, scriptDurationSummary, scriptOf, scriptPromptStatusCounts, setAssetShots, shotDurationSec, shotEffectiveRefs, shotPromptStatus, PROMPT_STATUS_LABEL, promptStatus, withScriptGenerator, SCRIPT_STATIC_PURPOSE_OPTIONS, STATIC_PURPOSE_HINT, STATIC_PURPOSE_LABEL, staticPurposeOf, type ScriptAsset, type ScriptAssetKind, type ScriptGeneratorData, type ScriptShot, type ScriptStage } from '../scriptGenerator';
+import { acceptScriptSuggestion, applyLocalPrompts, applyLocalPromptsBatch, chooseFirstFrame, dismissScriptSuggestion, requestScriptOptimize, scriptModelConfig, setScriptShotField } from '../scriptAi';
 import { downstreamScriptGens } from './scriptActions';
 import { openScriptImageSource, previewScriptImage, ScriptThumb } from './scriptMedia';
+import { ScriptAssetManager } from './ScriptAssetManager';
 import { openScriptConfigure } from './ScriptNode';
 import { useCtl, useS } from './ctx';
 import { Icon, type IconName } from './Icon';
 import { ModalHead, openModal, openPop } from './overlay';
+import './script-table.css';
+import './script-prompts.css';
+import { SCRIPT_COL_RESIZE_KEYBOARD_STEP, SCRIPT_COL_RESIZE_KEYBOARD_STEP_SHIFT, SCRIPT_TABLE_COLUMNS, anchoredEditorRows, anchoredEditorWidth, computeScriptTableLayout, dragColumnWidth, readStoredColumnWidths, resetScriptColumnWidth, writeStoredColumnWidths, type ScriptTableColKey, type ScriptTableContent, type ScriptTableManualWidths } from './scriptTableLayout';
+
+const browserStorage = (): { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem?(key: string): void } | null => { try { return typeof window !== 'undefined' ? window.localStorage : null; } catch { return null; } };
+const scriptColClassOf = (key: ScriptTableColKey, freeze = false) => ('col-' + key) + (freeze ? ' freeze' : '') + (key === 'description' ? ' col-desc' : '') + (key === 'dialogue' ? ' col-dialogue' : '') + (key === 'ops' ? ' col-ops' : '');
 
 const setScript = (store: ReturnType<typeof useCtl>['store'], id: string, fn: (s: ScriptGeneratorData) => ScriptGeneratorData, history = false) => {
   store.updateNode(id, (n) => withScriptGenerator(n, fn(scriptOf(n))), { history });
@@ -28,21 +35,27 @@ function AnchoredScriptEditor({ edit, onCommit, onCancel }: { edit: EditingCell;
   const [draft, setDraft] = useState(edit.value);
   const ref = useRef<HTMLTextAreaElement | null>(null);
   const done = useRef(false); const cancelled = useRef(false);
-  const [rect, setRect] = useState<{ left: number; top?: number; bottom?: number; width: number } | null>(null);
+  const [box, setBox] = useState<{ left: number; top: number; width: number; rows: number } | null>(null);
   useLayoutEffect(() => {
     const vw = window.innerWidth, vh = window.innerHeight;
-    const width = Math.max(280, Math.min(430, Math.max(edit.rect.width, 300)));
+    const width = anchoredEditorWidth(!!edit.long, edit.rect.width, vw);
+    const rows = edit.long ? anchoredEditorRows(edit.value, width) : 1;
+    const estHeight = edit.long ? 112 + rows * 20 : 120;
     const left = Math.max(8, Math.min(edit.rect.left, vw - width - 8));
-    const below = vh - edit.rect.bottom > 180;
-    setRect(below ? { left, top: edit.rect.bottom + 6, width } : { left, bottom: Math.max(8, vh - edit.rect.top + 6), width });
+    const spaceBelow = vh - edit.rect.bottom - 6;
+    const spaceAbove = edit.rect.top - 6;
+    const below = spaceBelow >= estHeight || spaceBelow >= spaceAbove;
+    const rawTop = below ? edit.rect.bottom + 6 : edit.rect.top - estHeight - 6;
+    const top = Math.max(8, Math.min(rawTop, vh - estHeight - 8));
+    setBox({ left, top, width, rows });
     requestAnimationFrame(() => { const el = ref.current; if (!el) return; el.focus({ preventScroll: true }); try { el.setSelectionRange(el.value.length, el.value.length); } catch { /* ignore */ } });
   }, [edit]);
   const commit = () => { if (done.current || cancelled.current) return; done.current = true; onCommit(draft); };
   const cancel = () => { if (cancelled.current) return; cancelled.current = true; onCancel(); };
   const host = typeof document !== 'undefined' ? (document.querySelector('.cn-root') || document.body) : null;
-  const node = <div className="sn-anchored-editor" data-script-cell-editor style={rect ? { left: rect.left, top: rect.top, bottom: rect.bottom, width: rect.width } : { visibility: 'hidden' }} onPointerDown={(e) => e.stopPropagation()}>
+  const node = <div className="sn-anchored-editor" data-script-cell-editor data-long={edit.long ? '1' : '0'} style={box ? { left: box.left, top: box.top, width: box.width, maxHeight: 'calc(100vh - 16px)' } : { visibility: 'hidden' }} onPointerDown={(e) => e.stopPropagation()}>
     <div className="sn-ae-head"><span>{edit.label}</span><small>{edit.long ? '⌘/Ctrl+Enter 保存 · Esc 放弃' : 'Enter 保存 · Esc 放弃'}</small></div>
-    <textarea ref={ref} rows={edit.long ? 4 : 1} value={draft} data-script-cell-input spellCheck={false} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+    <textarea ref={ref} rows={box ? box.rows : (edit.long ? 4 : 1)} value={draft} data-script-cell-input spellCheck={false} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
       onKeyDown={(e) => { e.stopPropagation(); const composing = e.nativeEvent.isComposing || (e.nativeEvent as KeyboardEvent).keyCode === 229; if (composing) return;
         if (e.key === 'Escape') { e.preventDefault(); cancel(); return; }
         if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || (!edit.long && !e.shiftKey))) { e.preventDefault(); commit(); }
@@ -55,7 +68,7 @@ function AnchoredScriptEditor({ edit, onCommit, onCancel }: { edit: EditingCell;
 function EditableCell({ shot, field, value, label, long, placeholder, store, nodeId, active, onActive, invalid, warn, onTouched }: { shot: ScriptShot; field: keyof ScriptShot; value: string; label: string; long?: boolean; placeholder?: string; store: ReturnType<typeof useCtl>['store']; nodeId: string; active?: string; onActive: (id: string) => void; invalid?: boolean; warn?: string; onTouched?: (shotId: string) => void }) {
   const [edit, setEdit] = useState<EditingCell | null>(null);
   const open = (el: HTMLElement) => { const r = el.getBoundingClientRect(); setEdit({ shotId: shot.id, field, label, value: String(value || ''), long: !!long, rect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width } }); onActive(shot.id); };
-  return <><div className={'sn-cell' + (edit ? ' editing' : '') + (invalid ? ' is-invalid' : '')} data-script-cell={shot.id + ':' + String(field)} {...(invalid ? { 'data-invalid': '' } : {})} tabIndex={0} onClick={(e) => open(e.currentTarget)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(e.currentTarget); } }}>
+  return <><div className={'sn-cell' + (edit ? ' editing' : '') + (invalid ? ' is-invalid' : '')} data-script-cell={shot.id + ':' + String(field)} {...(invalid ? { 'data-invalid': '' } : {})} tabIndex={0} title={long && value ? String(value) : undefined} onClick={(e) => open(e.currentTarget)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(e.currentTarget); } }}>
     {value ? <span className={long ? 'clamp2' : undefined}>{value}</span> : <span className="sn-placeholder">{placeholder || '点击填写'}</span>}
     {warn ? <i className="sn-cell-warn">{warn}</i> : null}
   </div>
@@ -64,7 +77,7 @@ function EditableCell({ shot, field, value, label, long, placeholder, store, nod
 
 function PresetCell({ shot, field, value, label, presets, custom, store, nodeId }: { shot: ScriptShot; field: 'shotSize' | 'camera'; value: string; label: string; presets: string[]; custom?: boolean; store: ReturnType<typeof useCtl>['store']; nodeId: string }) {
   const [edit, setEdit] = useState<EditingCell | null>(null);
-  const openCustom = (anchor: Element) => { const r = anchor.getBoundingClientRect(); setEdit({ shotId: shot.id, field, label, value, long: false, rect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width } }); };
+  const openCustom = (anchor: Element) => { const r = anchor.getBoundingClientRect(); setEdit({ shotId: shot.id, field, label, value, long: field === 'camera', rect: { left: r.left, top: r.top, bottom: r.bottom, width: r.width } }); };
   const pick = async (anchor: Element, p: string) => {
     if (value && value !== p) { const ok = await store.confirmAction(`「${label}」当前是「${value}」，是否替换为「${p}」？`); if (!ok) return; }
     setScriptShotField(store, nodeId, shot.id, field, p, true);
@@ -73,16 +86,65 @@ function PresetCell({ shot, field, value, label, presets, custom, store, nodeId 
     <div className="mh">{label}</div>
     <div className="sn-preset-grid">{presets.map((p) => <button key={p} type="button" className={'sn-preset' + (value === p ? ' on' : '')} data-script-preset={p} onClick={() => { void pick(anchor, p).then(() => close()); }}>{p}</button>)}</div>
     {custom ? <button type="button" className="mi" data-script-preset-custom onClick={() => { close(); openCustom(anchor); }}><Icon name="pencil" size="s" />自由输入…</button> : null}
-  </div>, 'down', 'left', 'sn-preset-pop'); }}>{value || <span className="sn-placeholder">{label}</span>}<Icon name="down" size="xs" /></button>
+  </div>, 'down', 'left', 'sn-preset-pop'); }} title={value ? String(value) : label}>{value ? <span className="sn-cell-value clamp2">{value}</span> : <span className="sn-placeholder">{label}</span>}<Icon name="down" size="xs" /></button>
   {edit ? <AnchoredScriptEditor edit={edit} onCommit={(v) => { setScriptShotField(store, nodeId, shot.id, field, v, true); setEdit(null); }} onCancel={() => setEdit(null)} /> : null}</>;
 }
 
-function StepShots({ node, script, store, activeShotId, setActive, validated }: { node: CanvasNode; script: ScriptGeneratorData; store: ReturnType<typeof useCtl>['store']; activeShotId: string; setActive: (id: string) => void; validated: boolean }) {
+function StepShots({ node, script, store, activeShotId, setActive, validated, manualWidths, onColumnWidth, onResetColumnWidth }: { node: CanvasNode; script: ScriptGeneratorData; store: ReturnType<typeof useCtl>['store']; activeShotId: string; setActive: (id: string) => void; validated: boolean; manualWidths: ScriptTableManualWidths; onColumnWidth: (key: ScriptTableColKey, width: number) => void; onResetColumnWidth: (key: ScriptTableColKey) => void }) {
   const ctl = useCtl();
   const [touched, setTouched] = useState<Set<string>>(() => new Set());
   useEffect(() => { setTouched(new Set()); }, [validated]);
   const videoModel = useMemo(() => { for (const gn of downstreamScriptGens(store, node.id)) if (gn.kind === 'video') { const m = store.modelOf(gn); if (m) return m; } return undefined; }, [store, node.id, node]);
   const summary = useMemo(() => scriptDurationSummary(script), [script]);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const [availableWidth, setAvailableWidth] = useState(0);
+  const [resizingKey, setResizingKey] = useState<ScriptTableColKey | null>(null);
+  useLayoutEffect(() => {
+    const el = wrapRef.current; if (!el) return;
+    const measure = () => setAvailableWidth(Math.floor(el.clientWidth));
+    measure();
+    if (typeof ResizeObserver !== 'undefined') { const ro = new ResizeObserver(measure); ro.observe(el); return () => ro.disconnect(); }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+  useEffect(() => () => { document.body.classList.remove('sn-col-resizing'); }, []);
+  const content = useMemo<ScriptTableContent>(() => ({
+    description: script.shots.map((s) => s.description),
+    lighting: script.shots.map((s) => s.lighting),
+    dialogue: script.shots.map((s) => s.dialogue),
+    sound: script.shots.map((s) => s.sound),
+  }), [script.shots]);
+  const layout = useMemo(() => computeScriptTableLayout({ availableWidth, manualWidths, content }), [availableWidth, manualWidths, content]);
+  const startResize = (e: React.PointerEvent<HTMLDivElement>, key: ScriptTableColKey) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.stopPropagation();
+    const handle = e.currentTarget;
+    const pointerId = e.pointerId;
+    const startX = e.clientX;
+    const startWidth = layout.widths[key];
+    setResizingKey(key);
+    document.body.classList.add('sn-col-resizing');
+    try { handle.setPointerCapture(pointerId); } catch { /* ignore */ }
+    const move = (ev: PointerEvent) => { if (ev.pointerId !== pointerId) return; onColumnWidth(key, dragColumnWidth(key, startWidth, ev.clientX - startX)); };
+    const finish = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', finish); handle.removeEventListener('pointercancel', finish); handle.removeEventListener('lostpointercapture', finish);
+      try { handle.releasePointerCapture(pointerId); } catch { /* ignore */ }
+      document.body.classList.remove('sn-col-resizing');
+      setResizingKey((cur) => (cur === key ? null : cur));
+    };
+    handle.addEventListener('pointermove', move); handle.addEventListener('pointerup', finish); handle.addEventListener('pointercancel', finish); handle.addEventListener('lostpointercapture', finish);
+  };
+  const onResizeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>, key: ScriptTableColKey) => {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault(); e.stopPropagation();
+      const step = e.shiftKey ? SCRIPT_COL_RESIZE_KEYBOARD_STEP_SHIFT : SCRIPT_COL_RESIZE_KEYBOARD_STEP;
+      onColumnWidth(key, dragColumnWidth(key, layout.widths[key], e.key === 'ArrowLeft' ? -step : step));
+    } else if (e.key === 'Enter') {
+      e.preventDefault(); e.stopPropagation();
+      onResetColumnWidth(key);
+    }
+  };
   const addAt = (at: number) => setScript(store, node.id, (s) => addShotAt(s, at).script, true);
   const markTouched = (id: string) => setTouched((cur) => cur.has(id) ? cur : new Set(cur).add(id));
   const rowMenu = (e: React.MouseEvent, shot: ScriptShot, index: number) => {
@@ -117,23 +179,28 @@ function StepShots({ node, script, store, activeShotId, setActive, validated }: 
         </>}
       </div></details>
     </div>
-    <div className="sn-table-wrap"><table className="sn-table" data-script-shots-table><thead><tr>
-      <th className="freeze">镜号</th><th>时长</th><th className="col-desc">画面描述</th><th>景别</th><th>光影氛围</th><th className="col-dialogue">对白或旁白</th><th>音效</th><th>运镜</th><th>提示词状态</th><th className="col-ops">操作</th>
-    </tr></thead><tbody>
+    <div className="sn-table-wrap" ref={wrapRef}><table className="sn-table" data-script-shots-table style={{ width: layout.totalWidth + 'px', minWidth: layout.totalWidth + 'px' }}>
+      <colgroup>{SCRIPT_TABLE_COLUMNS.map((c) => <col key={c.key} style={{ width: layout.widths[c.key] + 'px' }} />)}</colgroup>
+      <thead><tr>
+        {SCRIPT_TABLE_COLUMNS.map((c) => <th key={c.key} scope="col" className={scriptColClassOf(c.key, c.key === 'shotNo')} data-script-col={c.key}>
+          <span className="sn-col-label">{c.label}</span>
+          <div className={'sn-col-resize' + (resizingKey === c.key ? ' is-dragging' : '')} role="separator" aria-orientation="vertical" aria-label={`调整「${c.label}」列宽`} aria-valuenow={layout.widths[c.key]} aria-valuemin={c.min} aria-valuemax={c.max} tabIndex={0} data-script-col-resize={c.key} title="拖动调整列宽 · 双击恢复推荐宽度" onPointerDown={(e) => startResize(e, c.key)} onDoubleClick={(e) => { e.preventDefault(); e.stopPropagation(); onResetColumnWidth(c.key); }} onKeyDown={(e) => onResizeKeyDown(e, c.key)} />
+        </th>)}
+      </tr></thead><tbody>
       {script.shots.map((shot, i) => {
-        const missing = !shot.description.trim(); const dur = shotDurationSec(shot); const durWarn = durationWarningOf(shot, videoModel); const st = shotPromptStatus(shot, script.assets);
+        const missing = !shot.description.trim(); const dur = shotDurationSec(shot); const durWarn = durationWarningOf(shot, videoModel); const st = shotPromptStatus(shot, script.assets, script.refs);
         const showMissing = missing && (validated || touched.has(shot.id));
         return <tr key={shot.id} className={(activeShotId === shot.id ? 'is-active' : '')} data-script-shot-row={shot.id} data-shot-number={i + 1} onClick={(e) => { if (!(e.target as HTMLElement).closest('button,input,textarea,.sn-cell')) setActive(shot.id); }}>
-          <td className="freeze"><span className="sn-shot-no tnum">{String(i + 1).padStart(2, '0')}</span></td>
-          <td><EditableCell shot={shot} field="duration" value={shot.duration} label="时长（秒）" placeholder="5" store={store} nodeId={node.id} active={activeShotId} onActive={setActive} warn={!dur && shot.duration.trim() ? '需正数' : durWarn ? '按模型调整' : undefined} /></td>
-          <td className="col-desc"><EditableCell shot={shot} field="description" value={shot.description} label="画面描述（必填）" long placeholder={i === 0 && !shot.description.trim() ? '写下第一镜的画面' : '主体、动作、环境'} store={store} nodeId={node.id} active={activeShotId} onActive={setActive} invalid={showMissing} warn={showMissing ? '缺少画面描述' : undefined} onTouched={markTouched} /></td>
-          <td><PresetCell shot={shot} field="shotSize" value={shot.shotSize} label="景别" presets={['远景', '全景', '中景', '近景', '特写']} custom store={store} nodeId={node.id} /></td>
-          <td><EditableCell shot={shot} field="lighting" value={shot.lighting} label="光影氛围" long placeholder="雨夜霓虹" store={store} nodeId={node.id} active={activeShotId} onActive={setActive} /></td>
-          <td className="col-dialogue"><EditableCell shot={shot} field="dialogue" value={shot.dialogue} label="对白或旁白" long placeholder="可不填" store={store} nodeId={node.id} active={activeShotId} onActive={setActive} /></td>
-          <td><EditableCell shot={shot} field="sound" value={shot.sound} label="音效" long placeholder="雨声" store={store} nodeId={node.id} active={activeShotId} onActive={setActive} /></td>
-          <td><PresetCell shot={shot} field="camera" value={shot.camera} label="运镜" presets={['推', '拉', '摇', '跟拍', '俯拍', '仰拍']} custom store={store} nodeId={node.id} /></td>
-          <td><span className={'sn-state ' + st.key} data-script-prompt-state={shot.id}>{st.label}</span></td>
-          <td className="col-ops"><button type="button" className="sn-row-more" title="镜头操作" aria-label={`镜头 ${i + 1} 操作`} data-script-row-menu={shot.id} onClick={(e) => rowMenu(e, shot, i)}><Icon name="more" size="s" /></button></td>
+          <td className={scriptColClassOf('shotNo', true)}><span className="sn-shot-no tnum">{String(i + 1).padStart(2, '0')}</span></td>
+          <td className={scriptColClassOf('duration')}><EditableCell shot={shot} field="duration" value={shot.duration} label="时长（秒）" placeholder="5" store={store} nodeId={node.id} active={activeShotId} onActive={setActive} warn={!dur && shot.duration.trim() ? '需正数' : durWarn ? '按模型调整' : undefined} /></td>
+          <td className={scriptColClassOf('description')}><EditableCell shot={shot} field="description" value={shot.description} label="画面描述（必填）" long placeholder={i === 0 && !shot.description.trim() ? '写下第一镜的画面' : '主体、动作、环境'} store={store} nodeId={node.id} active={activeShotId} onActive={setActive} invalid={showMissing} warn={showMissing ? '缺少画面描述' : undefined} onTouched={markTouched} /></td>
+          <td className={scriptColClassOf('shotSize')}><PresetCell shot={shot} field="shotSize" value={shot.shotSize} label="景别" presets={['远景', '全景', '中景', '近景', '特写']} custom store={store} nodeId={node.id} /></td>
+          <td className={scriptColClassOf('lighting')}><EditableCell shot={shot} field="lighting" value={shot.lighting} label="光影氛围" long placeholder="雨夜霓虹" store={store} nodeId={node.id} active={activeShotId} onActive={setActive} /></td>
+          <td className={scriptColClassOf('dialogue')}><EditableCell shot={shot} field="dialogue" value={shot.dialogue} label="对白或旁白" long placeholder="可不填" store={store} nodeId={node.id} active={activeShotId} onActive={setActive} /></td>
+          <td className={scriptColClassOf('sound')}><EditableCell shot={shot} field="sound" value={shot.sound} label="音效" long placeholder="雨声" store={store} nodeId={node.id} active={activeShotId} onActive={setActive} /></td>
+          <td className={scriptColClassOf('camera')}><PresetCell shot={shot} field="camera" value={shot.camera} label="运镜" presets={['推', '拉', '摇', '跟拍', '俯拍', '仰拍']} custom store={store} nodeId={node.id} /></td>
+          <td className={scriptColClassOf('promptState')}><span className={'sn-state ' + st.key} data-script-prompt-state={shot.id}>{st.label}</span></td>
+          <td className={scriptColClassOf('ops')}><button type="button" className="sn-row-more" title="镜头操作" aria-label={`镜头 ${i + 1} 操作`} data-script-row-menu={shot.id} onClick={(e) => rowMenu(e, shot, i)}><Icon name="more" size="s" /></button></td>
         </tr>;
       })}
     </tbody></table></div>
@@ -143,87 +210,8 @@ function StepShots({ node, script, store, activeShotId, setActive, validated }: 
 }
 
 /* ---------- 第二步：资产 ---------- */
-function AssetApplyPop({ ctl, nodeId, asset }: { ctl: ReturnType<typeof useCtl>; nodeId: string; asset: ScriptAsset }) {
-  const [script, setLocal] = useState<ScriptGeneratorData | null>(null);
-  const store = ctl.store;
-  const liveScript = scriptOf(store.node(nodeId)!) || null;
-  const cur = script ? scriptOf(store.node(nodeId)!) : liveScript;
-  const selected = new Set(cur?.shots.filter((s) => s.assetIds.includes(asset.id)).map((s) => s.id) || []);
-  const apply = (ids: string[]) => { setScript(store, nodeId, (s) => setAssetShots(s, asset.id, ids), false); setLocal(scriptOf(store.node(nodeId)!) || null); };
-  const toggle = (id: string) => { const next = new Set(selected); if (next.has(id)) next.delete(id); else next.add(id); apply([...next]); };
-  return <div className="sn-asset-apply" data-script-asset-apply={asset.id}>
-    <div className="mh">「{asset.name || '未命名资产'}」应用到镜头</div>
-    <div className="sn-apply-actions"><button type="button" className="linkbtn" data-script-apply-all="1" onClick={() => apply(cur?.shots.map((s) => s.id) || [])}>应用全部镜头</button><button type="button" className="linkbtn" onClick={() => apply([])}>全部取消</button></div>
-    <div className="sn-apply-list">{(cur?.shots || []).map((s, i) => <label key={s.id} className="sn-apply-row"><input type="checkbox" checked={selected.has(s.id)} onChange={() => toggle(s.id)} /><span className="n tnum">{i + 1}</span><span>{s.description || '（缺画面描述）'}</span></label>)}</div>
-    <div className="mh">共享资产与单镜参考可同时存在；移除不会删除画布原节点。</div>
-  </div>;
-}
-
-function AssetCard({ ctl, nodeId, asset, script }: { ctl: ReturnType<typeof useCtl>; nodeId: string; asset: ScriptAsset; script: ScriptGeneratorData }) {
-  const store = ctl.store; const usage = assetUsage(script, asset.id);
-  const update = (patch: Partial<ScriptAsset>) => setScript(store, nodeId, (s) => patchAsset(s, asset.id, patch));
-  const remove = async () => {
-    const names = usage.map((u) => `镜头 ${u.index + 1}`).join('、');
-    const ok = await store.confirmAction(usage.length ? `「${asset.name || '未命名资产'}」正在被 ${names} 使用（共 ${usage.length} 镜）。移除后会解除这些关联，但不会删除画布上的原节点。确认移除？` : `确认移除资产「${asset.name || '未命名资产'}」？不会删除画布上的原节点。`);
-    if (!ok) return;
-    setScript(store, nodeId, (s) => removeAsset(s, asset.id).script, true); store.toast('已移除资产（画布原节点保留）');
-  };
-  return <div className="sn-asset-editor" data-script-asset-editor={asset.id} data-asset-kind={asset.kind}>
-    <div className="sn-asset-editor-media">
-      {asset.image ? <ScriptThumb url={asset.image} title={asset.name || '资产图'} size={112} onClick={(e) => previewScriptImage(e.currentTarget, asset.image, asset.name || '资产参考图')} /> : <span className="sn-asset-ph"><Icon name={asset.kind === 'character' ? 'user' : asset.kind === 'scene' ? 'image' : 'layers'} /></span>}
-      <button type="button" className="sn-ghost-btn" data-script-asset-image={asset.id} onClick={(e) => openScriptImageSource(ctl, e.currentTarget, (url, sourceNodeId) => update({ image: url, ...(sourceNodeId ? { sourceNodeId } : {}) }), { title: asset.image ? '替换资产图' : '添加资产图' })}><Icon name="upload" size="xs" />{asset.image ? '替换图片' : '上传 / 引用'}</button>
-    </div>
-    <div className="sn-asset-main">
-      <input className="sn-field sn-asset-name" data-script-asset-name={asset.id} value={asset.name} placeholder="资产名称" onChange={(e) => update({ name: e.target.value })} />
-      <textarea className="sn-field" data-script-asset-desc={asset.id} rows={2} value={asset.description} placeholder="描述外形、材质、颜色等稳定特征" onChange={(e) => update({ description: e.target.value })} />
-      <div className="sn-asset-actions">
-        <button type="button" className="sn-ghost-btn" data-script-apply-asset={asset.id} onClick={(e) => openPop(e.currentTarget, () => <AssetApplyPop ctl={ctl} nodeId={nodeId} asset={asset} />, 'down', 'left', 'sn-apply-pop')}><Icon name="layers" size="xs" />应用到镜头</button>
-        {asset.image || asset.sourceNodeId ? <button type="button" className="sn-ghost-btn" data-script-unlink-asset={asset.id} onClick={() => update({ image: '', ...(asset.sourceNodeId ? { sourceNodeId: '' } : {}) })}><Icon name="link" size="xs" />解除关联</button> : null}
-        <button type="button" className="sn-ghost-btn danger" data-script-remove-asset={asset.id} onClick={() => void remove()}><Icon name="trash" size="xs" />移除</button>
-      </div>
-      <div className="sn-asset-usage" data-script-asset-usage={asset.id}>{usage.length ? <>使用于：{usage.map((u) => <button type="button" key={u.shotId} className="sn-usage-chip" onClick={() => setScript(store, nodeId, (s) => patchShot({ ...s }, u.shotId, (sh) => ({ ...sh, updatedAt: Date.now() })))}>镜头 {u.index + 1}</button>)}</> : <span className="sn-placeholder">尚未应用到镜头 · 可跳过</span>}</div>
-    </div>
-  </div>;
-}
-
-function StepAssets({ node, script, store, ctl }: { node: CanvasNode; script: ScriptGeneratorData; store: ReturnType<typeof useCtl>['store']; ctl: ReturnType<typeof useCtl> }) {
-  const [expandedId, setExpandedId] = useState<string>('');
-  const add = (kind: ScriptAssetKind) => {
-    let created = '';
-    setScript(store, node.id, (s) => { const r = addAsset(s, kind); created = r.asset?.id || ''; return r.script; }, true);
-    if (created) setExpandedId(created);
-  };
-  const expanded = script.assets.find((a) => a.id === expandedId) || null;
-  const shotRefs = (shot: ScriptShot) => shotEffectiveRefs(script, shot);
-  const kindIcon = (kind: ScriptAssetKind): IconName => kind === 'character' ? 'user' : kind === 'scene' ? 'image' : 'layers';
-  return <div className="sn-step-body" data-script-step-body="2">
-    <div className="sn-step-head">
-      <div className="sn-step-lead"><h2>镜头资产</h2><span className="sn-step-note">没有资产也可直接跳过，走纯文生图</span></div>
-      <span className="sp" />
-      <span className="sn-step-note">参考图只作参考，不会自动成为生成结果或视频首帧</span>
-    </div>
-    {([['character', '角色'], ['scene', '场景'], ['prop', '道具']] as Array<[ScriptAssetKind, string]>).map(([kind, label]) => {
-      const list = script.assets.filter((a) => a.kind === kind);
-      return <section className="sn-asset-section" key={kind} data-script-asset-section={kind}>
-        <div className="sn-sec-head"><h3>{label}</h3><span className="tnum">{list.length}</span></div>
-        <div className="sn-asset-grid">
-          {list.map((asset) => {
-            const usage = assetUsage(script, asset.id);
-            return <button type="button" key={asset.id} className={'sn-asset-card' + (expandedId === asset.id ? ' on' : '')} data-script-asset={asset.id} data-asset-kind={asset.kind} onClick={() => setExpandedId(expandedId === asset.id ? '' : asset.id)}>
-              <span className="sn-asset-thumb">{asset.image ? <ScriptThumb url={asset.image} title={asset.name || label} size={148} /> : <span className="sn-asset-art"><Icon name={kindIcon(asset.kind)} /></span>}</span>
-              <span className="sn-asset-meta"><b>{asset.name || '未命名资产'}</b><small>{usage.length ? `用于 ${usage.length} 镜` : '未关联镜头'}</small></span>
-            </button>;
-          })}
-          <button type="button" className="sn-asset-add" data-script-add-asset={kind} aria-label={`新增${label}`} title={`新增${label}`} onClick={() => add(kind)}><Icon name="plus" /></button>
-        </div>
-      </section>;
-    })}
-    {expanded ? <AssetCard key={expanded.id} ctl={ctl} nodeId={node.id} asset={expanded} script={script} /> : null}
-    <section className="sn-asset-section sn-shot-refs-section" data-script-shot-refs-section>
-      <div className="sn-sec-head"><h3>按镜头核对实际引用</h3><span className="tnum">{script.shots.length} 镜</span></div>
-      <div className="sn-shot-refs-list">{script.shots.map((shot, i) => { const refs = shotRefs(shot); return <div key={shot.id} className="sn-shot-ref-row" data-script-shot-refs={shot.id}><div className="sn-shot-ref-head"><span className="n tnum">镜头 {i + 1}</span><span>{shot.description || '（缺画面描述）'}</span><span className="sp" /><button type="button" className="sn-ghost-btn" data-script-add-shot-ref={shot.id} onClick={(e) => openScriptImageSource(ctl, e.currentTarget, (url) => setScript(store, node.id, (s) => patchShot(s, shot.id, (sh) => ({ ...sh, refs: [...new Set([...sh.refs, url])].slice(0, 8) })), true), { title: '添加单镜参考图' })}><Icon name="plus" size="xs" />单镜参考</button></div><div className="sn-shot-ref-body">{refs.length ? refs.map((r) => <span key={r.url} className="sn-ref-pill"><ScriptThumb url={r.url} title={r.label} size={34} onClick={(e) => previewScriptImage(e.currentTarget, r.url, r.label)} /><span>{r.label}</span>{r.origin === 'shot' ? <button type="button" aria-label="移除单镜参考" onClick={() => setScript(store, node.id, (s) => patchShot(s, shot.id, (sh) => ({ ...sh, refs: sh.refs.filter((u) => u !== r.url) })), true)}><Icon name="x" size="xs" /></button> : <small>{r.origin === 'asset' ? '共享资产' : '参考图'}</small>}</span>) : <span className="sn-placeholder">本镜没有参考图（可跳过，走纯文生图）</span>}</div></div>; })}</div>
-    </section>
-  </div>;
+function StepAssets({ node, script, store, ctl, onJumpShot }: { node: CanvasNode; script: ScriptGeneratorData; store: ReturnType<typeof useCtl>['store']; ctl: ReturnType<typeof useCtl>; onJumpShot?: (shotId: string) => void }) {
+  return <ScriptAssetManager node={node} script={script} store={store} ctl={ctl} onJumpShot={onJumpShot} />;
 }
 
 /* ---------- 第三步：提示词 ---------- */
@@ -261,6 +249,55 @@ function OptimizeConfirmDialog({ ctl, nodeId, shotIds, close }: { ctl: ReturnTyp
   </div>;
 }
 
+function StateField({ label, value, placeholder, dataAttr, onCommit }: { label: string; value: string; placeholder: string; dataAttr: string; onCommit: (v: string) => void }) {
+  const [draft, setDraft] = useState(value); const focused = useRef(false);
+  useEffect(() => { if (!focused.current) setDraft(value); }, [value]);
+  return <label className="sn-state-field">
+    <span>{label}</span>
+    <input {...{ [dataAttr]: '1' }} value={draft} placeholder={placeholder} spellCheck={false}
+      onFocus={() => { focused.current = true; }}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => { focused.current = false; if (draft !== value) onCommit(draft); }}
+      onKeyDown={(e) => { e.stopPropagation(); const composing = e.nativeEvent.isComposing || (e.nativeEvent as KeyboardEvent).keyCode === 229; if (composing) return; if (e.key === 'Enter') { e.preventDefault(); focused.current = false; if (draft !== value) onCommit(draft); (e.target as HTMLInputElement).blur(); return; } if (e.key === 'Escape') { e.preventDefault(); setDraft(value); focused.current = false; (e.target as HTMLInputElement).blur(); } }} />
+  </label>;
+}
+
+const PROMPT_WHICH_LABEL = (which: 'static' | 'video') => (which === 'static' ? '静态绘图提示词' : '动态视频提示词');
+const PROTECTED_REASON_LABEL: Record<string, string> = { 'protected-manual': '手写', 'protected-ai': '已确认 AI', 'protected-legacy': '旧手写', 'protected-failed': '失败保留' };
+
+function PromptCompareDialog({ ctl, nodeId, close }: { ctl: ReturnType<typeof useCtl>; nodeId: string; close: () => void }) {
+  const store = ctl.store; const doc = useS((s) => s.doc);
+  const node = doc.nodes.find((n) => n.id === nodeId);
+  const script = node && isScriptNode(node) ? scriptOf(node) : null;
+  const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
+  if (!script) { close(); return null; }
+  const preview = previewLocalPromptCompose(script, { which: 'both', fillMissing: true, updateStale: true });
+  const pending = preview.items.filter((i) => i.changed && !i.protected && !dismissed.has(i.shotId + ':' + i.which));
+  const accept = (item: { shotId: string; which: 'static' | 'video'; shotIndex: number }) => {
+    setScript(store, nodeId, (s) => applyLocalPromptPreview(s, previewLocalPromptCompose(s, { which: 'both', fillMissing: true, updateStale: true }), (x) => x.shotId === item.shotId && x.which === item.which).script, true);
+    store.toast(`已更新镜头 ${item.shotIndex + 1} · ${PROMPT_WHICH_LABEL(item.which)}`, 2600);
+  };
+  const acceptAll = () => {
+    setScript(store, nodeId, (s) => applyLocalPromptPreview(s, previewLocalPromptCompose(s, { which: 'both', fillMissing: true, updateStale: true })).script, true);
+    close(); store.toast(`已更新 ${pending.length} 项未手改的提示词；手写与已确认内容保持不变`, 3400);
+  };
+  const dismiss = (item: { shotId: string; which: 'static' | 'video' }) => setDismissed((cur) => new Set(cur).add(item.shotId + ':' + item.which));
+  return <div className="sn-compare-dialog" data-script-prompt-compare onPointerDown={(e) => e.stopPropagation()}>
+    <ModalHead title="本地组合 · 待更新预览" icon="wand" />
+    <div className="sn-compare-body">
+      <div className="sn-hint"><Icon name="check" size="xs" /><span>本地组合，不请求模型、不消耗积分。逐条确认后才会写入；手写、已确认与失败保留的提示词不会被自动覆盖。</span></div>
+      {preview.protected.length ? <div className="sn-compare-protected" data-script-compare-protected><span className="sn-label">已保留（不自动覆盖）</span><div className="sn-compare-tags">{preview.protected.slice(0, 16).map((i) => <span key={i.shotId + i.which} className="sn-compare-tag">镜头 {i.shotIndex + 1} · {i.which === 'static' ? '静态' : '动态'}（{PROTECTED_REASON_LABEL[i.reason] || '保留'}）</span>)}</div></div> : null}
+      {pending.length ? <div className="sn-compare-list">{pending.map((item) => <div key={item.shotId + ':' + item.which} className="sn-compare-item" data-script-compare-item={item.shotId + ':' + item.which}>
+        <div className="sn-compare-head"><b>镜头 {item.shotIndex + 1} · {PROMPT_WHICH_LABEL(item.which)}</b><span className={'sn-state ' + item.status}>{item.action === 'fill' ? '补全缺失' : '源字段已变更'}</span></div>
+        <div className="sn-compare-before"><span className="sn-label">当前</span><p>{item.before || '（空）'}</p></div>
+        <div className="sn-compare-after"><span className="sn-label">本地组合后</span><p>{item.after}</p></div>
+        <div className="sn-compare-actions"><button type="button" className="btn thin" data-compare-dismiss onClick={() => dismiss(item)}>放弃</button><button type="button" className="btn thin solid" data-compare-accept={item.shotId + ':' + item.which} onClick={() => accept(item)}>接受</button></div>
+      </div>)}</div> : <div className="sn-empty-hint"><Icon name="check" size="s" /><span>待更新的提示词已全部处理。</span></div>}
+    </div>
+    <div className="sn-config-foot"><button type="button" className="btn thin" data-compare-close onClick={close}>关闭</button><button type="button" className="btn thin solid" data-compare-accept-all disabled={!pending.length} onClick={acceptAll}>全部接受（{pending.length}）</button></div>
+  </div>;
+}
+
 function StepPrompts({ node, script, store, ctl, setActive }: { node: CanvasNode; script: ScriptGeneratorData; store: ReturnType<typeof useCtl>['store']; ctl: ReturnType<typeof useCtl>; setActive: (id: string) => void }) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set(script.shots.map((s) => s.id)));
   const [listOpen, setListOpen] = useState(false);
@@ -274,21 +311,54 @@ function StepPrompts({ node, script, store, ctl, setActive }: { node: CanvasNode
   const current = script.shots.find((s) => s.id === script.activeShotId) || script.shots[0] || null;
   const currentIndex = current ? script.shots.findIndex((s) => s.id === current.id) : -1;
   const optimize = () => { if (!selectedIds.length) { store.toast('请先勾选要优化的镜头'); return; } if (!ready.ok) { store.toast(ready.reason, 5000); return; } openModal((close) => <OptimizeConfirmDialog ctl={ctl} nodeId={node.id} shotIds={selectedIds} close={close} />, 'sn-config-modal'); };
-  const local = (shot: ScriptShot, which: 'static' | 'video', cur: string, next: string) => { if (!next) { store.toast('画面描述为空，无法本地组合'); return; } if (!cur.trim()) { applyLocalPrompts(store, node.id, shot.id, which, true); store.toast('已本地组合（无需模型）'); return; } if (cur === next) return; void Promise.resolve(store.confirmAction('该字段已有内容，是否用本地组合替换当前内容？')).then((ok) => { if (ok) { applyLocalPrompts(store, node.id, shot.id, which, true); store.toast('已本地组合'); } }); };
-  const localAll = () => { setScript(store, node.id, (s) => { const t = Date.now(); return { ...s, shots: s.shots.map((shot) => { const nxt = { ...shot }; if (!nxt.staticPrompt.trim()) { nxt.staticPrompt = composeStaticPrompt(shot); nxt.staticMeta = { source: 'local', base: promptSourceSignature(shot, s.assets, 'static'), updatedAt: t }; } if (!nxt.videoPrompt.trim()) { nxt.videoPrompt = composeVideoPrompt(shot); nxt.videoMeta = { source: 'local', base: promptSourceSignature(shot, s.assets, 'video'), updatedAt: t }; } return nxt; }), updatedAt: t }; }, true); store.toast('已为缺失的镜头补全本地组合（已有手写内容保持不变）'); };
+  const local = (shot: ScriptShot, which: 'static' | 'video') => {
+    const preview = previewLocalPromptCompose(script, { shotIds: [shot.id], which, fillMissing: false, updateStale: true });
+    const item = preview.items.find((x) => x.which === which);
+    if (!item || !item.after) { store.toast('画面描述为空，无法本地组合'); return; }
+    const cur = which === 'static' ? shot.staticPrompt : shot.videoPrompt;
+    if (!cur.trim()) { applyLocalPrompts(store, node.id, shot.id, which, true); store.toast('已本地组合（无需模型）'); return; }
+    if (item.action === 'update') { applyLocalPrompts(store, node.id, shot.id, which, true); store.toast('已更新本地组合（未手改内容）'); return; }
+    if (cur === item.after) { store.toast('提示词已是最新'); return; }
+    const protectedNote = item.protected ? '该字段是手写或已确认内容，替换会覆盖当前文字。' : '';
+    void Promise.resolve(store.confirmAction(`${protectedNote}是否用本地组合替换当前内容？`)).then((ok) => { if (ok) { applyLocalPrompts(store, node.id, shot.id, which, true); store.toast('已本地组合'); } });
+  };
+  const localAll = () => {
+    if (!selectedIds.length) { store.toast('请先勾选要组合的镜头'); return; }
+    const preview = previewLocalPromptCompose(script, { shotIds: selectedIds, which: 'both', fillMissing: true, updateStale: true });
+    if (!preview.changed.length) {
+      store.toast(preview.protected.length ? `没有可自动更新的提示词（${preview.protected.length} 项手写/已确认内容已保留）` : '提示词均为最新或缺少画面描述', 3200);
+      return;
+    }
+    const updates = preview.changed.filter((i) => i.action === 'update');
+    if (!updates.length) {
+      const applied = applyLocalPromptsBatch(store, node.id, { shotIds: selectedIds, which: 'both', fillMissing: true, updateStale: true }, true);
+      store.toast(`已补全 ${applied ? applied.changed.filter((i) => i.action === 'fill').length : preview.changed.length} 项本地组合（已有手写内容保持不变）`, 2800);
+      return;
+    }
+    openModal((close) => <PromptCompareDialog ctl={ctl} nodeId={node.id} close={close} />, 'sn-compare-modal');
+  };
   const accept = async (shot: ScriptShot, field: 'static' | 'video') => { const sg = script.suggestions[shot.id]; if (!sg) return; const sug = field === 'static' ? sg.staticPrompt : sg.videoPrompt; if (sug === undefined) return; const cur = field === 'static' ? shot.staticPrompt : shot.videoPrompt; if (cur.trim() && cur !== (field === 'static' ? sg.beforeStatic : sg.beforeVideo)) { const ok = await store.confirmAction('该字段在 AI 返回后有手改内容，接受建议会覆盖当前手改。仍要接受吗？'); if (!ok) return; } acceptScriptSuggestion(store, node.id, shot.id, field); };
   const discard = (shotId: string) => { dismissScriptSuggestion(store, node.id, shotId); store.toast('已放弃该镜 AI 建议，当前手改内容保留'); };
   const setFirst = async (shotId: string, url: string) => { const ok = await chooseFirstFrame(store, node.id, shotId, url, 'first'); if (ok) store.toast('已设为该镜首帧'); };
   const failedRun = script.aiRun?.status === 'failed';
-  const statusLabel = (shot: ScriptShot) => { const s = promptStatus(shot, 'static', script.assets); const v = promptStatus(shot, 'video', script.assets); return s === 'done' && v === 'done' ? '已合成' : s === 'done' || v === 'done' ? '部分合成' : '待合成'; };
+  const statusLabel = (shot: ScriptShot) => { const s = promptStatus(shot, 'static', script.assets, script.refs); const v = promptStatus(shot, 'video', script.assets, script.refs); return s === 'done' && v === 'done' ? '已合成' : s === 'done' || v === 'done' ? '部分合成' : '待合成'; };
   const renderPrompt = (shot: ScriptShot, field: 'static' | 'video') => {
     const isStatic = field === 'static';
-    const st = isStatic ? promptStatus(shot, 'static', script.assets) : promptStatus(shot, 'video', script.assets);
+    const st = isStatic ? promptStatus(shot, 'static', script.assets, script.refs) : promptStatus(shot, 'video', script.assets, script.refs);
     const sg = script.suggestions[shot.id];
     const sug = isStatic ? sg?.staticPrompt : sg?.videoPrompt;
+    const purpose = shot.staticPurpose || 'representative';
     return <div className="sn-prompt-col" {...(isStatic ? { 'data-script-static-col': '' } : { 'data-script-video-col': '' })}>
-      <div className="sn-prompt-col-head"><b>{isStatic ? '绘图提示词' : '视频提示词'}</b><span className={'sn-state ' + st} {...(isStatic ? { 'data-script-static-status': st } : { 'data-script-video-status': st })}>{PROMPT_STATUS_LABEL[st]}</span><span className="sp" /><button type="button" className="sn-ghost-btn" {...(isStatic ? { 'data-script-local-static': '' } : { 'data-script-local-video': '' })} onClick={() => local(shot, field, isStatic ? shot.staticPrompt : shot.videoPrompt, isStatic ? composeStaticPrompt(shot) : composeVideoPrompt(shot))}><Icon name="wand" size="xs" />本地组合</button></div>
-      <LocalPromptArea key={shot.id + ':' + field} value={isStatic ? shot.staticPrompt : shot.videoPrompt} dataAttr={isStatic ? 'data-script-static-input' : 'data-script-video-input'} placeholder={isStatic ? '手动编写或本地组合绘图提示词（主体、构图、环境与光线）' : '手动编写视频提示词（动作、运镜与节奏）'} onCommit={(v) => setScriptShotField(store, node.id, shot.id, isStatic ? 'staticPrompt' : 'videoPrompt', v, true)} />
+      <div className="sn-prompt-col-head"><b>{isStatic ? '绘图提示词' : '视频提示词'}</b><span className={'sn-state ' + st} {...(isStatic ? { 'data-script-static-status': st } : { 'data-script-video-status': st })}>{PROMPT_STATUS_LABEL[st]}</span><span className="sp" /><button type="button" className="sn-ghost-btn" {...(isStatic ? { 'data-script-local-static': '' } : { 'data-script-local-video': '' })} onClick={() => local(shot, field)}><Icon name="wand" size="xs" />本地组合</button></div>
+      {isStatic ? <div className="sn-purpose-row">
+        <span className="sn-label">静态用途</span>
+        <select className="sn-purpose-select" data-script-purpose={shot.id} value={purpose} title={STATIC_PURPOSE_HINT[purpose]}
+          onChange={(e) => { setScriptShotField(store, node.id, shot.id, 'staticPurpose', e.target.value, true); store.toast(`已设为本镜静态用途：${STATIC_PURPOSE_LABEL[staticPurposeOf(e.target.value)]}`, 2400); }}>
+          {SCRIPT_STATIC_PURPOSE_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+        <span className="sn-purpose-hint">{STATIC_PURPOSE_HINT[purpose]}</span>
+      </div> : null}
+      <LocalPromptArea key={shot.id + ':' + field} value={isStatic ? shot.staticPrompt : shot.videoPrompt} dataAttr={isStatic ? 'data-script-static-input' : 'data-script-video-input'} placeholder={isStatic ? (purpose === 'first' ? '动作开始前可见状态（主体位置、朝向、细节）' : purpose === 'final' ? '动作完成后的空间关系（位置、接触、阴影）' : '手动编写或本地组合绘图提示词（主体、构图、环境与光线）') : '手动编写视频提示词（起点、运动方向、速度、运镜与终点）'} onCommit={(v) => setScriptShotField(store, node.id, shot.id, isStatic ? 'staticPrompt' : 'videoPrompt', v, true)} />
       {sug !== undefined ? <div className="sn-suggestion" data-script-suggestion={field}><div className="sn-sugg-head"><Icon name="sparkle" size="xs" /><span>AI 建议</span><span className="sp" /><button type="button" className="linkbtn" data-script-sugg-discard onClick={() => discard(shot.id)}>放弃</button><button type="button" className="linkbtn" data-script-sugg-accept={field} onClick={() => void accept(shot, field)}>接受</button></div><p>{sug}</p></div> : null}
       {isStatic ? <div className="sn-prompt-foot-hint">对白、音效与时长不会整行拼进绘图提示词。</div> : null}
     </div>;
@@ -298,7 +368,7 @@ function StepPrompts({ node, script, store, ctl, setActive }: { node: CanvasNode
       <label className="sn-select-all"><input type="checkbox" data-script-select-all-shots checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(script.shots.map((s) => s.id)))} /><span>全选镜头</span></label>
       <span className="tnum sn-selected-count">已选 {selectedIds.length} 镜</span>
       <span className="sp" />
-      <button type="button" className="btn thin" data-script-local-all onClick={localAll} title="为缺失提示词的镜头补全本地组合；已有手写内容保持不变" aria-label="批量组合：为缺失提示词的镜头补全本地组合"><Icon name="wand" size="xs" />批量组合</button>
+      <button type="button" className="btn thin" data-script-local-all onClick={localAll} title="本地组合选中镜头：补全缺失；待更新项先逐条预览，手写与已确认内容不自动覆盖" aria-label="批量组合：本地组合选中镜头，手写与已确认内容不自动覆盖"><Icon name="wand" size="xs" />批量组合</button>
       <button type="button" className="btn thin" data-script-ai-optimize disabled={script.aiRun?.status === 'running' || !ready.ok || !selectedIds.length} title={ready.ok ? '先展示范围与报价，确认后才请求 AI 优化' : ready.reason} aria-label={`AI 优化选中镜头（已选 ${selectedIds.length} 镜）`} onClick={optimize}><Icon name="sparkle" size="xs" />{script.aiRun?.status === 'running' ? 'AI 优化中…' : 'AI 优化'} <span className="tnum">{selectedIds.length}</span></button>
       <button type="button" className="btn thin" data-script-configure-video disabled={!selectedIds.length} onClick={() => openScriptConfigure(ctl, node.id, 'video', selectedIds)} aria-label="用所选镜头配置视频"><Icon name="video" size="xs" />配置视频</button>
       <button type="button" className="btn thin solid" data-script-configure-image disabled={!selectedIds.length} onClick={() => openScriptConfigure(ctl, node.id, 'image', selectedIds)} aria-label="用所选镜头配置分镜图"><Icon name="image" size="xs" />配置分镜图</button>
@@ -326,6 +396,10 @@ function StepPrompts({ node, script, store, ctl, setActive }: { node: CanvasNode
       {current ? <section className="sn-prompt-editor" data-script-prompt-shot={current.id} data-shot-number={currentIndex + 1}>
         <div className="sn-pe-head"><div className="sn-pe-title"><span className="n tnum">镜头 {String(currentIndex + 1).padStart(2, '0')}</span><h2>{current.description || '（缺画面描述）'}</h2></div><span className="sn-pe-meta">{current.duration ? current.duration + 's' : '时长未填'}{current.shotSize ? ' · ' + current.shotSize : ''}{current.camera ? ' · ' + current.camera : ''}</span></div>
         <div className="sn-prompt-assets"><span className="sn-label">关联素材</span>{shotEffectiveRefs(script, current).length ? <div className="sn-thumbs">{shotEffectiveRefs(script, current).map((r) => <span key={r.url} className="sn-ref-pill"><ScriptThumb url={r.url} title={r.label} size={34} onClick={(e) => previewScriptImage(e.currentTarget, r.url, r.label)} /><span>{r.label}</span></span>)}</div> : <span className="sn-placeholder">无（纯文生图 / 文生视频）</span>}</div>
+        <div className="sn-state-fields" data-script-state-fields={current.id}>
+          <StateField label="起点状态（视频首帧）" value={current.startState || ''} placeholder="动作开始前可见的状态：主体位置、朝向、细节" dataAttr="data-script-start-state" onCommit={(v) => setScriptShotField(store, node.id, current.id, 'startState', v, true)} />
+          <StateField label="终点状态（最终画面）" value={current.endState || ''} placeholder="动作完成后的空间关系：落点、接触、阴影" dataAttr="data-script-end-state" onCommit={(v) => setScriptShotField(store, node.id, current.id, 'endState', v, true)} />
+        </div>
         <div className="sn-prompt-columns">{renderPrompt(current, 'static')}{renderPrompt(current, 'video')}</div>
         {(current.imageResult?.urls.length || current.firstFrame) ? <div className="sn-prompt-results" data-script-step3-results={current.id}>
           <div className="sn-results-head"><span className="sn-label">候选图与首帧</span>{current.firstFrame ? <span className="sn-state done">已选首帧</span> : <span className="sn-state missing">未选首帧</span>}<span className="sp" /><span className="sn-hint-text">参考图不会自动成为结果；候选需明确选择</span></div>
@@ -343,8 +417,33 @@ function ScriptEditor({ id, initialStage, store, close, backRef }: { id: string;
   const node = doc.nodes.find((n) => n.id === id);
   const script = node && isScriptNode(node) ? scriptOf(node) : null;
   const [validateShots, setValidateShots] = useState(false);
+  const [manualByNode, setManualByNode] = useState<Record<string, ScriptTableManualWidths>>({});
+  const loadedNodes = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (loadedNodes.current.has(id)) return;
+    loadedNodes.current.add(id);
+    const stored = readStoredColumnWidths(id, browserStorage());
+    if (Object.keys(stored).length) setManualByNode((cur) => (cur[id] ? cur : { ...cur, [id]: stored }));
+  }, [id]);
+  const updateColumnWidth = useCallback((key: ScriptTableColKey, width: number) => {
+    setManualByNode((cur) => {
+      const next: ScriptTableManualWidths = { ...(cur[id] || {}), [key]: width };
+      writeStoredColumnWidths(id, next, browserStorage());
+      return { ...cur, [id]: next };
+    });
+  }, [id]);
+  const resetColumnWidth = useCallback((key: ScriptTableColKey) => {
+    setManualByNode((cur) => {
+      const next = resetScriptColumnWidth(cur[id] || {}, key);
+      writeStoredColumnWidths(id, next, browserStorage());
+      const copy = { ...cur };
+      if (Object.keys(next).length) copy[id] = next; else delete copy[id];
+      return copy;
+    });
+  }, [id]);
   useEffect(() => { requestAnimationFrame(() => backRef.current?.focus({ preventScroll: true })); }, []);
   if (!node || !script) return null;
+  const manualWidths = manualByNode[id] || {};
   const stage = script.stage || 1;
   const summary = scriptDurationSummary(script); const counts = scriptPromptStatusCounts(script);
   const setStage = (n: ScriptStage) => { setValidateShots(false); setScript(store, id, (s) => ({ ...s, stage: n })); };
@@ -353,6 +452,12 @@ function ScriptEditor({ id, initialStage, store, close, backRef }: { id: string;
   const labels: Record<ScriptStage, string> = { 1: '确认镜头', 2: '准备资产', 3: '合成提示词' };
   const topStats = `${script.shots.length} 个镜头 · ${summary.total || 0} 秒`;
   const go = (n: ScriptStage) => { setStage(n); const el = document.querySelector('[data-scriptdoc] .sc-scroll'); if (el) el.scrollTop = 0; };
+  const jumpShot = (shotId: string) => {
+    if (!script.shots.some((s) => s.id === shotId)) return;
+    setValidateShots(false);
+    setScript(store, id, (s) => ({ ...s, stage: 1, activeShotId: shotId }));
+    requestAnimationFrame(() => { const el = document.querySelector(`[data-script-shot-row="${shotId}"]`) as HTMLElement | null; if (el) el.scrollIntoView({ block: 'center' }); });
+  };
   const next = () => { if (stage === 1 && summary.missingDescription.length > 0) { setValidateShots(true); return; } if (stage < 3) go((stage + 1) as ScriptStage); else close(); };
   const prev = () => { if (stage > 1) go((stage - 1) as ScriptStage); };
   const saveLabel = saving === 'saving' ? '保存中…' : saving === 'error' || saving === 'conflict' ? '保存失败 · 重试' : '已保存';
@@ -382,8 +487,8 @@ function ScriptEditor({ id, initialStage, store, close, backRef }: { id: string;
         </div>
       </header>
       <div className="sc-scroll" data-script-scroll>
-        {stage === 1 ? <StepShots node={node} script={script} store={store} activeShotId={script.activeShotId} setActive={setActive} validated={validateShots} /> : null}
-        {stage === 2 ? <StepAssets node={node} script={script} store={store} ctl={ctl} /> : null}
+        {stage === 1 ? <StepShots node={node} script={script} store={store} activeShotId={script.activeShotId} setActive={setActive} validated={validateShots} manualWidths={manualWidths} onColumnWidth={updateColumnWidth} onResetColumnWidth={resetColumnWidth} /> : null}
+        {stage === 2 ? <StepAssets node={node} script={script} store={store} ctl={ctl} onJumpShot={jumpShot} /> : null}
         {stage === 3 ? <StepPrompts node={node} script={script} store={store} ctl={ctl} setActive={setActive} /> : null}
       </div>
       <footer className="sc-foot">

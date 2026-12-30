@@ -1,0 +1,210 @@
+/* 确认镜头表格：固定行高、两行截断、可拖动列宽、固定表头 / 镜号列、表格内横滚与磨砂玻璃底。
+   仅作用于 .scriptdoc 内的脚本表格与脚本单元格就近编辑器，不改 canvas-next.css。 */
+
+/* 防止整页横向溢出：横向滚动只发生在 .sn-table-wrap 内部 */
+.cn-root .scriptdoc,
+.cn-root .scriptdoc .sc-panel,
+.cn-root .scriptdoc .sc-scroll,
+.cn-root .scriptdoc .sn-step-body { min-width: 0; }
+.cn-root .scriptdoc .sn-step-body { max-width: min(1560px, 100%); box-sizing: border-box; }
+.cn-root .scriptdoc .sc-scroll { overflow-x: hidden; }
+
+/* ---------- 表格容器：磨砂玻璃 + 柔和投影；横滚 / 纵滚都在这里 ---------- */
+.cn-root .scriptdoc .sn-table-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  max-height: calc(100vh - 286px);
+  overflow: auto;
+  border-radius: 14px;
+  background: var(--sp-glass-strong);
+  -webkit-backdrop-filter: var(--sp-material-regular);
+  backdrop-filter: var(--sp-material-regular);
+  box-shadow: var(--sp-shadow-float);
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scroll-padding-top: 44px;
+}
+
+.cn-root .scriptdoc .sn-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  min-width: 0;
+  font: 400 13px/20px var(--sp-font);
+  color: var(--sp-ink);
+}
+
+/* 列宽由 ScriptEditor 写入 colgroup / 表格总宽；覆盖旧的 nth-child 固定列宽 */
+.cn-root .scriptdoc .sn-table > thead > tr > th,
+.cn-root .scriptdoc .sn-table > tbody > tr > td { width: auto; box-sizing: border-box; }
+
+.cn-root .scriptdoc .sn-table > thead > tr > th {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  height: 42px;
+  padding: 11px 14px 11px 10px;
+  background: color-mix(in srgb, var(--sp-solid) 92%, transparent);
+  -webkit-backdrop-filter: var(--sp-material-thick);
+  backdrop-filter: var(--sp-material-thick);
+  color: var(--sp-ink-3);
+  font: 500 12px/16px var(--sp-font);
+  letter-spacing: .01em;
+  text-align: left;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.cn-root .scriptdoc .sn-table > thead > tr > th:first-child { padding-left: 10px; }
+
+.cn-root .scriptdoc .sn-table > tbody > tr { height: 72px; }
+.cn-root .scriptdoc .sn-table > tbody > tr > td {
+  height: 72px;
+  padding: 4px;
+  vertical-align: middle;
+  background: transparent;
+  color: var(--sp-ink);
+}
+.cn-root .scriptdoc .sn-table > tbody > tr > td:first-child { padding-left: 4px; }
+
+/* 行悬停 / 当前镜头：软底提亮，不用描边 */
+.cn-root .scriptdoc .sn-table > tbody > tr:hover > td:not(.freeze) { background: var(--sp-fill-1); }
+.cn-root .scriptdoc .sn-table > tbody > tr.is-active > td:not(.freeze) { background: var(--sp-fill-1); }
+
+/* 固定镜号列与表头交叉层级 */
+.cn-root .scriptdoc .sn-table > thead > tr > th.freeze,
+.cn-root .scriptdoc .sn-table > tbody > tr > td.freeze {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: color-mix(in srgb, var(--sp-solid) 93%, transparent);
+  -webkit-backdrop-filter: var(--sp-material-regular);
+  backdrop-filter: var(--sp-material-regular);
+}
+.cn-root .scriptdoc .sn-table > thead > tr > th.freeze {
+  z-index: 5;
+  background: color-mix(in srgb, var(--sp-solid) 92%, transparent);
+}
+.cn-root .scriptdoc .sn-table > tbody > tr:hover > td.freeze,
+.cn-root .scriptdoc .sn-table > tbody > tr.is-active > td.freeze {
+  background: color-mix(in srgb, var(--sp-solid) 88%, var(--sp-ink) 8%);
+}
+
+/* ---------- 单元格：统一行高内垂直居中，最长两行 ---------- */
+.cn-root .scriptdoc .sn-table .sn-cell {
+  width: 100%;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 8px;
+  border-radius: 8px;
+  gap: 2px;
+  align-items: flex-start;
+  justify-content: center;
+  overflow-wrap: anywhere;
+  text-align: left;
+  font: 400 13px/20px var(--sp-font);
+  color: var(--sp-ink);
+}
+.cn-root .scriptdoc .sn-table .sn-cell .clamp2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40px;
+  line-height: 20px;
+}
+.cn-root .scriptdoc .sn-table .sn-cell-preset {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px;
+  cursor: pointer;
+  color: var(--sp-ink);
+  text-align: left;
+}
+.cn-root .scriptdoc .sn-table .sn-cell-preset .sn-cell-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+.cn-root .scriptdoc .sn-table .sn-cell-preset .sn-placeholder { flex: 1 1 auto; min-width: 0; }
+.cn-root .scriptdoc .sn-table .sn-cell-preset svg.i { color: var(--sp-ink-3); flex: none; align-self: center; }
+
+/* 紧凑列居中 / 对齐：镜号、时长、景别、提示词状态、操作 */
+.cn-root .scriptdoc .sn-table > thead > tr > th.col-shotNo,
+.cn-root .scriptdoc .sn-table > thead > tr > th.col-duration,
+.cn-root .scriptdoc .sn-table > thead > tr > th.col-shotSize,
+.cn-root .scriptdoc .sn-table > thead > tr > th.col-promptState,
+.cn-root .scriptdoc .sn-table > thead > tr > th.col-ops { padding-left: 4px; padding-right: 12px; }
+.cn-root .scriptdoc .sn-table .col-shotNo,
+.cn-root .scriptdoc .sn-table .col-duration,
+.cn-root .scriptdoc .sn-table .col-shotSize,
+.cn-root .scriptdoc .sn-table .col-promptState,
+.cn-root .scriptdoc .sn-table .col-ops { text-align: center; }
+.cn-root .scriptdoc .sn-table .col-shotNo .sn-shot-no { padding-left: 0; }
+.cn-root .scriptdoc .sn-table .col-duration .sn-cell { align-items: center; text-align: center; }
+.cn-root .scriptdoc .sn-table .col-shotSize .sn-cell-preset { justify-content: center; gap: 2px; }
+.cn-root .scriptdoc .sn-table .col-shotSize .sn-cell-preset .sn-cell-value,
+.cn-root .scriptdoc .sn-table .col-shotSize .sn-cell-preset .sn-placeholder { flex: 0 1 auto; text-align: center; min-width: 0; }
+.cn-root .scriptdoc .sn-table .col-ops .sn-row-more { margin: 0 auto; }
+
+/* ---------- 列宽拖拽把手（线性小圆条，无边框） ---------- */
+.cn-root .scriptdoc .sn-table > thead > tr > th .sn-col-resize {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 2;
+  border-radius: 6px;
+  outline-offset: -2px;
+}
+.cn-root .scriptdoc .sn-table > thead > tr > th .sn-col-resize::after {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--sp-ink-4);
+  opacity: 0;
+  transition: opacity var(--sp-duration-fast) var(--sp-ease-out), height var(--sp-duration-fast) var(--sp-ease-out), background-color var(--sp-duration-fast) var(--sp-ease-out);
+}
+.cn-root .scriptdoc .sn-table > thead > tr > th:hover .sn-col-resize::after { opacity: .5; }
+.cn-root .scriptdoc .sn-table > thead > tr > th .sn-col-resize:hover::after,
+.cn-root .scriptdoc .sn-table > thead > tr > th .sn-col-resize:focus-visible::after,
+.cn-root .scriptdoc .sn-table > thead > tr > th .sn-col-resize.is-dragging::after { opacity: 1; height: 22px; background: var(--sp-ink-2); }
+body.sn-col-resizing,
+body.sn-col-resizing * { cursor: col-resize !important; user-select: none !important; -webkit-user-select: none !important; }
+
+/* ---------- 就近编辑：长文 420–600 宽、4–8 行，超出滚动；浮层磨砂玻璃 ---------- */
+.cn-root .sn-anchored-editor[data-script-cell-editor] {
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--sp-solid) 94%, transparent);
+  -webkit-backdrop-filter: var(--sp-material-thick);
+  backdrop-filter: var(--sp-material-thick);
+  box-shadow: var(--sp-shadow-dialog);
+}
+.cn-root .sn-anchored-editor[data-script-cell-editor] textarea {
+  box-sizing: border-box;
+  max-height: min(260px, calc(100vh - 180px));
+  overflow-y: auto;
+  resize: vertical;
+  background: var(--sp-fill-1);
+}
+.cn-root .sn-anchored-editor[data-script-cell-editor] textarea:hover,
+.cn-root .sn-anchored-editor[data-script-cell-editor] textarea:focus { background: var(--sp-fill-2); }

@@ -1,0 +1,33 @@
+/* 合成提示词阶段：静态用途选择、起止状态、本地组合逐条比较弹窗 */
+.cn-root .sn-purpose-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
+.cn-root .sn-purpose-row .sn-purpose-select {
+  height: 28px; padding: 0 24px 0 8px; border: 0; border-radius: 8px; background-color: var(--sp-fill-1); color: var(--sp-ink);
+  font: 500 12px/1 var(--sp-font); appearance: none; background-repeat: no-repeat; background-position: calc(100% - 8px) 50%; background-size: 10px;
+  background-image: var(--select-caret);
+}
+.cn-root .sn-purpose-row .sn-purpose-select:hover { background-color: var(--sp-fill-2); }
+.cn-root .sn-purpose-hint { font: 400 11px/16px var(--sp-font); color: var(--sp-ink-3); min-width: 0; overflow-wrap: anywhere; }
+.cn-root .sn-state-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-bottom: 10px; }
+@media (max-width: 760px) { .cn-root .sn-state-fields { grid-template-columns: 1fr; } }
+.cn-root .sn-state-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cn-root .sn-state-field > span { font: 500 11px/16px var(--sp-font); color: var(--sp-ink-3); }
+.cn-root .sn-state-field input {
+  width: 100%; height: 34px; border: 0; border-radius: 10px; background: var(--sp-fill-1); color: var(--sp-ink);
+  padding: 0 10px; font: 400 12px/18px var(--sp-font); outline: none;
+}
+.cn-root .sn-state-field input::placeholder { color: var(--sp-ink-4, var(--sp-ink-3)); }
+.cn-root .sn-state-field input:focus { background: var(--sp-fill-2); }
+.cn-root .sn-compare-dialog { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cn-root .sn-compare-body { display: flex; flex-direction: column; gap: 10px; max-height: min(62vh, 560px); overflow: auto; padding: 0 2px; scrollbar-width: thin; }
+.cn-root .sn-compare-protected { display: flex; flex-direction: column; gap: 4px; }
+.cn-root .sn-compare-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.cn-root .sn-compare-tag { padding: 2px 8px; border-radius: 999px; background: var(--sp-fill-1); color: var(--sp-ink-2); font: 400 11px/16px var(--sp-font); }
+.cn-root .sn-compare-list { display: flex; flex-direction: column; gap: 8px; }
+.cn-root .sn-compare-item { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; background: var(--sp-fill-1); }
+.cn-root .sn-compare-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font: 500 12px/18px var(--sp-font); }
+.cn-root .sn-compare-head .sn-state { margin-left: auto; }
+.cn-root .sn-compare-before p, .cn-root .sn-compare-after p { margin: 2px 0 0; font: 400 12px/18px var(--sp-font); object-fit: contain; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cn-root .sn-compare-before p { color: var(--sp-ink-3); }
+.cn-root .sn-compare-after p { color: var(--sp-ink); }
+.cn-root .sn-compare-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.cn-root .sn-compare-dialog .sn-config-foot { display: flex; justify-content: flex-end; gap: 6px; padding-top: 2px; }

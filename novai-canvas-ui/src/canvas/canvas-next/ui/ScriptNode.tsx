@@ -4,7 +4,8 @@ import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
 import { genOf, inputsOf, srcOf } from '../model';
 import { creditsQuote, quoteModelOf } from '../cloudQuote';
 import { addScriptImageLink, addShotAt, buildReplacePreview, cleanupScriptImageLinks, ensureScriptImageLinks, isScriptNode, removeScriptImageRef, scriptDurationSummary, scriptImageRefEdgeIds, scriptOf, scriptPromptStatusCounts, shotPromptStatus, withScriptGenerator, scriptVisibleDraft, SCRIPT_REF_LIMIT, type ScriptEntry, type ScriptGeneratorData } from '../scriptGenerator';
-import { cancelScriptReplace, confirmScriptReplace, requestScriptSplit, requestScriptDraftOptimize, scriptModelConfig } from '../scriptAi';
+import { cancelScriptReplace, confirmScriptReplace, requestScriptSplit, requestScriptDraftOptimize, scriptModelConfig, setScriptShotField } from '../scriptAi';
+import { ratioLabelOfWH, ratioMismatch } from '../aspectRatio';
 import { connectScriptTarget, downstreamScriptGens, exportScriptCsv, scriptTextUpstream } from './scriptActions';
 import { openScriptImageSource, previewScriptImage, scriptImageUrl, ScriptThumb } from './scriptMedia';
 import { useCtl, useS } from './ctx';
@@ -16,6 +17,7 @@ import { OptimizeButton } from './OptimizeButton';
 import { keyHint } from './shortcuts';
 import { openModelMenu } from './ModelMenu';
 import { NodePanel, NodePanelTop, NodePanelPortal, PresetAction, SendAction } from './NodePanel';
+import './script-config.css';
 
 const setScript = (store: ReturnType<typeof useCtl>['store'], id: string, fn: (s: ScriptGeneratorData) => ScriptGeneratorData, history = false) => {
   store.updateNode(id, (n) => withScriptGenerator(n, fn(scriptOf(n))), { history });
@@ -460,15 +462,42 @@ function ScriptConfigureDialog({ ctl, scriptId, kind, initialShotIds, close }: {
   const [targetId, setTargetId] = useState<string>(existing[0]?.id || '__new__');
   const [shotIds, setShotIds] = useState<string[]>(() => { const all = script?.shots.map((s) => s.id) || []; return initialShotIds?.length ? all.filter((id) => initialShotIds.includes(id)) : all; });
   const [count, setCount] = useState(2);
+  const [matchFirst, setMatchFirst] = useState(false);
   const chosen = existing.find((n) => n.id === targetId) || null;
   const model = chosen ? store.modelOf(chosen) : store.defaultModel(kind);
+  const chosenParams = chosen ? (genOf(chosen).params as { ratio?: string; res?: string; dur?: number | string; sound?: boolean }) : null;
+  const targetRatio = chosenParams?.ratio || model?.ratios?.[0] || '';
+  const targetRes = chosenParams?.res || ((model?.res || []).includes('720p') ? '720p' : (model?.res?.[0] || ''));
+  const targetDur = chosenParams?.dur != null ? String(chosenParams.dur) : '';
+  const targetSound = chosenParams ? chosenParams.sound === true : (model?.audio === true && (model as { audioDefaultOn?: boolean }).audioDefaultOn === true);
+  const frameRatioOf = (url?: string): string | null => {
+    if (!url) return null;
+    for (const n of doc.nodes) {
+      if (n.kind !== 'image') continue;
+      for (const o of genOf(n).hist || []) { const oo = o as { url?: string; w?: number; h?: number }; if (oo.url === url && oo.w && oo.h) { const lbl = ratioLabelOfWH(oo.w, oo.h); if (lbl) return lbl; } }
+    }
+    return null;
+  };
   const title = kind === 'image' ? '配置分镜图' : '配置视频';
   if (!node || !script) { close(); return null; }
   const toggle = (id: string) => setShotIds((cur) => cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
   const allOn = script.shots.length > 0 && shotIds.length === script.shots.length;
+  const selectedShots = script.shots.filter((s) => shotIds.includes(s.id));
+  const videoMismatchShots = kind === 'video' ? selectedShots.map((s) => ({ shot: s, src: frameRatioOf(s.firstFrame) })).filter((x) => !!x.src && ratioMismatch(x.src, targetRatio)) : [];
+  const canMatchFirst = kind === 'video' && selectedShots.some((s) => { const src = frameRatioOf(s.firstFrame); return !!src && ratioMismatch(src, targetRatio) && (model?.ratios || []).includes(src); });
   const confirm = () => {
     if (!shotIds.length) return;
     const target = connectScriptTarget(ctl, scriptId, kind, shotIds, { ...(chosen ? { targetId: chosen.id } : {}), ...(kind === 'image' ? { count } : {}) });
+    if (target && kind === 'video' && matchFirst) {
+      let changed = 0;
+      for (const s of selectedShots) {
+        const src = frameRatioOf(s.firstFrame);
+        if (!src || !ratioMismatch(src, targetRatio) || !(model?.ratios || []).includes(src)) continue;
+        setScriptShotField(store, scriptId, s.id, 'ratio', src, true);
+        changed += 1;
+      }
+      if (changed) store.toast(`已把 ${changed} 镜的目标画幅匹配为首帧比例`, 3200);
+    }
     close();
     if (target) store.toast(kind === 'image' ? '已连接分镜图片节点：请在任务预览里确认每镜提示词、素材与计划张数，再点生成' : '已连接分镜视频节点：请核对首帧、动态词与时长后再点生成', 4600);
   };
@@ -480,10 +509,25 @@ function ScriptConfigureDialog({ ctl, scriptId, kind, initialShotIds, close }: {
       <div className="sn-config-section"><div className="sn-config-head"><div className="sn-config-label">选择镜头</div><button type="button" className="linkbtn" data-script-select-all onClick={() => setShotIds(allOn ? [] : script.shots.map((s) => s.id))}>{allOn ? '取消全选' : '全选'}</button><span className="sp" /><span className="tnum">{shotIds.length}/{script.shots.length} 镜</span></div>
         {!script.shots.length ? <div className="sn-hint warn"><Icon name="alert" size="xs" /><span>还没有镜头，请先在「确认镜头」里添加镜头</span></div> : null}
         <div className="sn-shot-picks">{script.shots.map((s, i) => {
-          const on = shotIds.includes(s.id); const missingDesc = !s.description.trim(); const st = shotPromptStatus(s, script.assets); const vwarn = kind === 'video' && !s.firstFrame && model && model.modes && model.modes.length > 0 && !model.modes.includes('文生视频');
+          const on = shotIds.includes(s.id); const missingDesc = !s.description.trim(); const st = shotPromptStatus(s, script.assets, script.refs); const vwarn = kind === 'video' && !s.firstFrame && model && model.modes && model.modes.length > 0 && !model.modes.includes('文生视频');
           return <label key={s.id} className={'sn-shot-pick' + (on ? ' on' : '')} data-script-shot-pick={s.id}><input type="checkbox" checked={on} onChange={() => toggle(s.id)} /><span className="n tnum">{i + 1}</span><span className="md"><b>{s.description || '（缺画面描述）'}</b><small>{s.duration ? s.duration + 's' : '时长未填'}{s.shotSize ? ' · ' + s.shotSize : ''}{s.camera ? ' · ' + s.camera : ''} · 提示词{st.label}{kind === 'video' ? (s.firstFrame ? ' · 有首帧' : ' · 无首帧') : (s.imageResult && s.imageResult.urls.length ? ' · 已有候选' : '')}</small>{missingDesc ? <i className="warn">缺画面描述</i> : null}{vwarn ? <i className="warn">缺少首帧：当前模型不支持文生视频，请先选首帧或换支持文生视频的模型</i> : null}</span></label>;
         })}</div>
       </div>
+      {kind === 'video' ? <div className="sn-config-section sn-config-video" data-script-video-config-preview>
+        <div className="sn-config-head"><div className="sn-config-label">视频预览</div><span className="sp" /><span className="tnum">入口 {script.entry === 'character' ? '角色' : script.entry === 'manual' ? '手写' : '剧本'} · 已选 {selectedShots.length}/{script.shots.length} 镜</span></div>
+        {selectedShots.length ? <div className="sn-video-preview-list">{selectedShots.map((s) => {
+          const i = script.shots.indexOf(s); const src = frameRatioOf(s.firstFrame); const mm = !!src && ratioMismatch(src, targetRatio);
+          return <div key={s.id} className="sn-video-preview-row" data-script-config-video-shot={s.id}>
+            <span className="n tnum">{i + 1}</span>
+            <span className="sn-vp-frame">{s.firstFrame ? <ScriptThumb url={s.firstFrame} title="首帧" size={42} /> : <span className="sn-vp-ph"><Icon name="frame" size="s" />无首帧</span>}</span>
+            <span className="sn-vp-frame">{s.lastFrame ? <ScriptThumb url={s.lastFrame} title="尾帧" size={42} /> : <span className="sn-vp-ph"><Icon name="frame" size="s" />无尾帧</span>}</span>
+            <span className="sn-vp-meta">{s.firstFrame ? `源图 ${src || '待测量'} → 目标 ${targetRatio || '默认'}` : (model?.modes?.includes('文生视频') ? '无首帧 · 文生视频' : '无首帧 · 当前模型不支持文生视频')}{mm ? <i className="warn" data-script-config-aspect-warn>画幅不同，生成后构图可能变化</i> : null}</span>
+          </div>;
+        })}</div> : null}
+        {selectedShots.length ? <div className="sn-vp-summary">{targetRatio ? `目标 ${targetRatio}` : '目标比例默认'}{targetRes ? ` · ${targetRes}` : ''}{targetDur ? ` · ${targetDur}s` : ' · 时长默认'} · 音频{targetSound ? '开' : '关'}{videoMismatchShots.length ? ` · ${videoMismatchShots.length} 镜画幅不同` : ''}</div> : null}
+        {canMatchFirst ? <label className="sn-vp-match" data-script-match-first-toggle><input type="checkbox" checked={matchFirst} onChange={() => setMatchFirst((v) => !v)} /><span>确认后把画幅不同的镜头目标比例匹配为首帧比例（只改本次弹窗确认的镜头）</span></label> : null}
+        {!model?.modes?.includes('文生视频') && selectedShots.some((s) => !s.firstFrame) ? <div className="sn-hint warn"><Icon name="alert" size="xs" /><span>有镜头没有首帧且当前模型不支持文生视频：请先在「合成提示词」为该镜选首帧，或换支持文生视频的模型。</span></div> : null}
+      </div> : null}
       {kind === 'image' ? <div className="sn-config-section sn-config-row"><div className="sn-config-label">每镜张数</div><input type="number" min={1} max={8} value={count} data-script-count onChange={(e) => setCount(Math.max(1, Math.min(8, Number(e.target.value) || 1)))} /><span className="sn-hint">计划张数 = 所选镜头数 × 每镜张数（按模型实际能力计算）</span></div> : <div className="sn-config-section"><div className="sn-hint"><Icon name="video" size="xs" /><span>{model?.modes?.includes('文生视频') ? '模型支持文生视频：无首帧的镜头会走无图路径，不会自动生图。' : '无首帧的镜头无法用当前模型生成，请先选择首帧或换支持文生视频的模型。'}</span></div></div>}
       {model ? <div className="sn-config-model">目标模型：{model.name}{kind === 'video' && model.durs?.length ? ` · 支持 ${model.durs.join('/')} 秒` : ''}</div> : <div className="sn-hint warn"><Icon name="alert" size="xs" /><span>还没有可用的{kind === 'image' ? '图片' : '视频'}模型，连接后请在节点面板选择模型</span></div>}
     </div>

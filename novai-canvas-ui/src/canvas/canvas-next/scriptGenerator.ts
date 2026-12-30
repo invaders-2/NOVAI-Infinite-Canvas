@@ -17,6 +17,25 @@ export type ScriptEntry = 'script' | 'character' | 'manual';
 export type ScriptStage = 1 | 2 | 3;
 export type ScriptPromptSource = 'ai' | 'local' | 'manual';
 export type ScriptPromptStatus = 'missing' | 'done' | 'stale' | 'failed';
+export type ScriptStaticPurpose = 'representative' | 'first' | 'final';
+/** 静态用途默认沿用旧的「代表画面」 */
+export const SCRIPT_STATIC_PURPOSE_DEFAULT: ScriptStaticPurpose = 'representative';
+export const SCRIPT_STATIC_PURPOSE_OPTIONS: Array<[ScriptStaticPurpose, string]> = [
+  ['representative', '代表画面'],
+  ['first', '视频首帧'],
+  ['final', '最终画面'],
+];
+/** 兼容旧调用方的别名 */
+export const SCRIPT_STATIC_PURPOSES = SCRIPT_STATIC_PURPOSE_OPTIONS;
+export const STATIC_PURPOSE_LABEL: Record<ScriptStaticPurpose, string> = { representative: '代表画面', first: '视频首帧', final: '最终画面' };
+export const STATIC_PURPOSE_HINT: Record<ScriptStaticPurpose, string> = {
+  representative: '静态代表画面：主体、构图、环境与光线的完整定格',
+  first: '视频首帧：动作开始前可见的画面状态',
+  final: '最终画面：动作完成后的空间关系',
+};
+export function staticPurposeOf(v: unknown): ScriptStaticPurpose {
+  return v === 'first' || v === 'final' || v === 'representative' ? v : SCRIPT_STATIC_PURPOSE_DEFAULT;
+}
 export type PromptMeta = { source: ScriptPromptSource; base: string; error?: string; updatedAt?: number };
 export type ScriptImageResult = { nodeId?: string; runId?: string; batchId?: string; taskId?: string; inputVersion: string; urls: string[]; at?: number; };
 export type ScriptShot = {
@@ -32,6 +51,12 @@ export type ScriptShot = {
   videoPrompt: string;
   staticMeta?: PromptMeta;
   videoMeta?: PromptMeta;
+  /** 静态词用途：代表画面 / 视频首帧 / 最终画面（旧数据缺省按代表画面） */
+  staticPurpose?: ScriptStaticPurpose;
+  /** 动作开始前的起点状态（视频首帧），供用户填写，自动组合不编造 */
+  startState?: string;
+  /** 动作完成后的终点状态（最终画面），供用户填写，自动组合不编造 */
+  endState?: string;
   firstFrame: string;
   lastFrame: string;
   ratio?: string;
@@ -84,6 +109,7 @@ export function newShot(init: Partial<ScriptShot> = {}): ScriptShot {
     id: str(init.id, 80) || uid('shot'), duration: str(init.duration, 40), description: str(init.description, SCRIPT_LIMITS.text),
     shotSize: str(init.shotSize, 80), lighting: str(init.lighting, 2000), dialogue: str(init.dialogue, 4000), sound: str(init.sound, 2000), camera: str(init.camera, 160),
     staticPrompt: str(init.staticPrompt, SCRIPT_LIMITS.prompt), videoPrompt: str(init.videoPrompt, SCRIPT_LIMITS.prompt),
+    staticPurpose: staticPurposeOf(init.staticPurpose), startState: str(init.startState, 4000), endState: str(init.endState, 4000),
     ...(init.staticMeta ? { staticMeta: init.staticMeta } : {}), ...(init.videoMeta ? { videoMeta: init.videoMeta } : {}),
     firstFrame: str(init.firstFrame, 4000), lastFrame: str(init.lastFrame, 4000), ...(init.ratio ? { ratio: str(init.ratio, 24) } : {}),
     refs: arrStr(init.refs), assetIds: arrStr(init.assetIds, 80),
@@ -137,6 +163,7 @@ function normShot(raw: unknown, index: number, fallbackId?: string): ScriptShot 
     id, duration: str(r.duration, 40), description: str(r.description, SCRIPT_LIMITS.text), shotSize: str(r.shotSize, 80),
     lighting: str(r.lighting, 2000), dialogue: str(r.dialogue, 4000), sound: str(r.sound, 2000), camera: str(r.camera, 160),
     staticPrompt: str(r.staticPrompt, SCRIPT_LIMITS.prompt), videoPrompt: str(r.videoPrompt, SCRIPT_LIMITS.prompt),
+    staticPurpose: staticPurposeOf(r.staticPurpose), startState: str(r.startState, 4000), endState: str(r.endState, 4000),
     ...(normMeta(r.staticMeta) ? { staticMeta: normMeta(r.staticMeta) } : {}), ...(normMeta(r.videoMeta) ? { videoMeta: normMeta(r.videoMeta) } : {}),
     firstFrame: str(r.firstFrame, 4000), lastFrame: str(r.lastFrame, 4000), ...(typeof r.ratio === 'string' && r.ratio.trim() ? { ratio: r.ratio.trim().slice(0, 24) } : {}),
     refs: arrStr(r.refs), assetIds: arrStr(r.assetIds, 80),
@@ -229,49 +256,173 @@ export function shotDurationSec(shot: ScriptShot): number {
   const n = m ? Number(m[1]) : NaN;
   return Number.isFinite(n) && n > 0 && n <= 36000 ? n : 0;
 }
-export function promptSourceSignature(shot: ScriptShot, assets: ScriptAsset[], which: 'static' | 'video' = 'video'): string {
-  const related = assets.filter((a) => shot.assetIds.includes(a.id)).map((a) => `${a.id}:${a.name}:${a.description}:${a.image}`).sort().join('|');
-  const base = which === 'static' ? [shot.description, shot.shotSize, shot.lighting] : [shot.description, shot.shotSize, shot.lighting, shot.dialogue, shot.sound, shot.camera, shot.duration];
-  return [...base, shot.refs.join(','), related].join('\u001f');
+export type PromptScriptContext = Pick<ScriptGeneratorData, 'assets' | 'refs'>;
+export type PromptFieldWhich = 'static' | 'video';
+const cleanPromptText = (v: unknown): string => String(v ?? '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+const cleanField = (v: unknown): string => {
+  let s = cleanPromptText(v).replace(/\s+/g, ' ');
+  // 折叠拼接产生或用户误输入的连续标点（。；、；。、、，，等），保留单个有意义的标点
+  s = s.replace(/([，,；;、。])(?:\s*[，,；;、。])+/g, (m) => (m.includes('。') ? '。' : m.includes('；') ? '；' : (m.includes('，') || m.includes(',')) ? '，' : '、'));
+  s = s.replace(/^[\s,，;；、。.]+/, '').replace(/[\s,，;；、。.]+$/, '');
+  return s;
+};
+const SHOT_LABEL_PREFIX = /^\s*(?:镜头\s*(?:[0-9０-９]+|[一二三四五六七八九十百千万零〇两]+)|镜号\s*(?:[0-9０-９]+|[一二三四五六七八九十百千万零〇两]+)?|第\s*(?:[0-9０-９]+|[一二三四五六七八九十百千万零〇两]+)\s*镜)\s*(?:[:：、.．\-—]\s*|\s+)/;
+/** 自动组合时去掉「镜头二：」这类镜号标签前缀；不改写原始 shot.description，也不用于手写提示词 */
+export function stripShotLabelPrefix(text: string): string {
+  return String(text ?? '').replace(SHOT_LABEL_PREFIX, '');
 }
-export function composeStaticPrompt(shot: ScriptShot): string {
-  const parts: string[] = [];
-  if (shot.description.trim()) parts.push(shot.description.trim());
+function joinPromptClauses(parts: string[]): string {
+  let out = '';
+  for (const raw of parts) {
+    const p = cleanField(raw); if (!p) continue;
+    if (!out) { out = p; continue; }
+    out += (/[！？!?…]$/.test(out) ? ' ' : '；') + p;
+  }
+  return out;
+}
+function finishPrompt(body: string): string {
+  const t = String(body || '').trim(); if (!t) return '';
+  return /[。！？!?…]$/.test(t) ? t : `${t}。`;
+}
+const LIGHTING_WORD = /(?:氛围|光影|光线|光效|光照|光感|灯光|阳光|月光|星光|逆光|侧光|顶光|底光|柔光|硬光|冷光|暖光|阴影|影子|倒影|明暗|光)/;
+const LIGHTING_GENERIC = /(?:柔和|自然|温暖|明亮|昏暗|冷色|暖色|光线|光影|氛围|效果|形成|的|与|和|及|并|感觉)/g;
+function lightingClause(lighting: string): string {
+  const t = cleanField(lighting); if (!t) return '';
+  // 已含光影/氛围/光，或已是完整句子/较长描述时不再机械追加「光影氛围」
+  const complete = LIGHTING_WORD.test(t) || /[，,。；;！？!?]/.test(t) || t.length > 16;
+  return complete ? t : `${t}光影氛围`;
+}
+function lightingAlreadyIn(description: string, lighting: string): boolean {
+  const d = cleanPromptText(description).replace(/\s+/g, ' ');
+  const l = cleanField(lighting); if (!d || !l) return false;
+  if (d.includes(l)) return true;
+  const core = l.replace(LIGHTING_GENERIC, '');
+  if (core.length >= 2 && (d.includes(core) || [...core].every((ch) => d.includes(ch)))) return true;
+  if (core.length === 0 && LIGHTING_WORD.test(d)) return true;
+  return false;
+}
+function cameraAlreadyInText(camera: string, description: string): boolean {
+  const c = camera.replace(/\s+/g, ''); const d = description.replace(/\s+/g, '');
+  if (!c || !d) return false;
+  if (c.length >= 2 && d.includes(c)) return true;
+  if (/(?:镜头|运镜|机位)/.test(d) && d.includes(c)) return true;
+  if (c.length >= 3) {
+    const core = c.replace(/(?:镜头|摄影机|机位|轻轻|缓缓|缓慢|慢慢|逐渐|平稳|平滑|快速|迅速|微微)/g, '');
+    if (core.length >= 2 && d.includes(core)) return true;
+  }
+  return false;
+}
+function relatedAssetList(script: PromptScriptContext | undefined, shot: ScriptShot): ScriptAsset[] {
+  if (!script) return [];
+  const byId = new Map(script.assets.map((a) => [a.id, a]));
+  const seen = new Set<string>(); const out: ScriptAsset[] = [];
+  for (const id of shot.assetIds) { if (seen.has(id)) continue; seen.add(id); const a = byId.get(id); if (a) out.push(a); }
+  return out;
+}
+function assetPromptClause(script: PromptScriptContext | undefined, shot: ScriptShot): string {
+  const items = relatedAssetList(script, shot).map((a) => {
+    const name = cleanField(a.name); const desc = cleanField(a.description);
+    return name ? (desc ? `${name}（${desc}）` : name) : desc;
+  }).filter(Boolean);
+  return items.length ? `关联素材：${items.join('、')}` : '';
+}
+function refOrderPromptClause(script: PromptScriptContext | undefined, shot: ScriptShot): string {
+  if (!script) return '';
+  const refs = shotEffectiveRefs(script, shot);
+  return refs.length ? `参考图顺序：${refs.map((r) => r.label).join(' → ')}` : '';
+}
+const shotDescription = (shot: ScriptShot): string => cleanField(stripShotLabelPrefix(shot.description));
+const shotState = (v: string | undefined): string => cleanField(v || '');
+export function promptSourceSignature(shot: ScriptShot, assets: ScriptAsset[], which: 'static' | 'video' = 'video', sharedRefs: string[] = []): string {
+  const byId = new Map(assets.map((a) => [a.id, a]));
+  const seen = new Set<string>(); const relatedParts: string[] = [];
+  for (const id of shot.assetIds) { if (seen.has(id)) continue; seen.add(id); const a = byId.get(id); if (a) relatedParts.push(`${a.id}:${a.name}:${a.description}:${a.image}`); }
+  const shared = (sharedRefs || []).map((u) => String(u || '').trim()).filter(Boolean).join('\u001e');
+  const purpose = staticPurposeOf(shot.staticPurpose);
+  const base = which === 'static'
+    ? [shot.description, shot.shotSize, shot.lighting, purpose, shot.startState || '', shot.endState || '']
+    : [shot.description, shot.shotSize, shot.lighting, shot.dialogue, shot.sound, shot.camera, shot.duration, purpose, shot.startState || '', shot.endState || ''];
+  return [...base, shared, shot.refs.join(','), relatedParts.join('|')].join('\u001f');
+}
+export function composeStaticPrompt(shot: ScriptShot, script?: PromptScriptContext): string {
+  const purpose = staticPurposeOf(shot.staticPurpose);
+  const description = shotDescription(shot);
+  const startState = shotState(shot.startState);
+  const endState = shotState(shot.endState);
+  // 首帧看开始前状态、最终画面看完成后状态；缺状态字段时退回画面描述，不凭空编造主体 / 方向 / 场景
+  const primary = purpose === 'first' ? (startState || description) : purpose === 'final' ? (endState || description) : description;
   const extra: string[] = [];
-  if (shot.shotSize.trim()) extra.push(`${shot.shotSize.trim()}构图`);
-  if (shot.lighting.trim()) extra.push(`${shot.lighting.trim()}光影氛围`);
-  if (extra.length) parts.push(extra.join('，'));
-  if (!parts.length) return '';
-  return `画面：${parts.join('；')}。主体清晰，构图完整，环境细节与光线层次自然，静态画面，无文字水印。`;
+  const shotSize = cleanField(shot.shotSize);
+  if (shotSize) extra.push(/构图$/.test(shotSize) ? shotSize : `${shotSize}构图`);
+  const lighting = cleanField(shot.lighting);
+  if (lighting && !lightingAlreadyIn(`${primary} ${description}`, lighting)) {
+    const clause = lightingClause(lighting); if (clause) extra.push(clause);
+  }
+  const assets = assetPromptClause(script, shot); if (assets) extra.push(assets);
+  const refs = refOrderPromptClause(script, shot); if (refs) extra.push(refs);
+  const main = primary ? `画面：${primary}` : '';
+  const extraText = extra.length ? extra.join('，') : '';
+  if (!main && !extraText) return '';
+  const tail = purpose === 'first'
+    ? '静态画面，定格动作开始前的可见状态，无文字水印'
+    : purpose === 'final'
+      ? '静态画面，呈现动作完成后的空间关系，无文字水印'
+      : '主体清晰，构图完整，静态画面，无文字水印';
+  return finishPrompt(joinPromptClauses([main, extraText, tail]));
 }
-export function composeVideoPrompt(shot: ScriptShot): string {
+export function composeVideoPrompt(shot: ScriptShot, script?: PromptScriptContext): string {
+  const description = shotDescription(shot);
+  const startState = shotState(shot.startState);
+  const endState = shotState(shot.endState);
+  const camera = cleanField(shot.camera);
+  const shotSize = cleanField(shot.shotSize);
+  const lighting = cleanField(shot.lighting);
+  const duration = shotDurationSec(shot);
+  if (!description && !startState && !endState && !camera && !shotSize && !lighting) return '';
+  const motion: string[] = [];
+  if (description) motion.push(description);
+  if (camera && !cameraAlreadyInText(camera, description)) motion.push(`运镜：${camera}`);
+  if (duration > 0) motion.push(`时长约 ${Number.isInteger(duration) ? duration : Math.round(duration * 100) / 100} 秒`);
+  if (shotSize) motion.push(`景别：${shotSize}`);
+  if (lighting && !lightingAlreadyIn(`${startState} ${description} ${endState}`, lighting)) {
+    const clause = lightingClause(lighting);
+    if (clause) motion.push(/^(?:光影|光线|氛围|灯光)/.test(clause) ? clause : `光影：${clause}`);
+  }
+  const assets = assetPromptClause(script, shot); if (assets) motion.push(assets);
+  const refs = refOrderPromptClause(script, shot); if (refs) motion.push(refs);
+  // 顺序固定：起点状态 → 运动描述（描述 / 运镜 / 时长）→ 终点状态；不自动补动作方向，避免意外反向
   const parts: string[] = [];
-  if (shot.description.trim()) parts.push(shot.description.trim());
-  const extra: string[] = [];
-  if (shot.camera.trim()) extra.push(`运镜：${shot.camera.trim()}`);
-  if (shot.shotSize.trim()) extra.push(`景别：${shot.shotSize.trim()}`);
-  if (shot.lighting.trim()) extra.push(`氛围：${shot.lighting.trim()}`);
-  if (extra.length) parts.push(extra.join('，'));
+  if (startState) parts.push(`起点：${startState}`);
+  if (motion.length) parts.push(`运动：${motion.join('，')}`);
+  if (endState) parts.push(`终点：${endState}`);
   if (!parts.length) return '';
-  return `${parts.join('；')}。动作连贯自然，镜头运动平稳，节奏与画面情绪一致，无文字水印。`;
+  return finishPrompt(joinPromptClauses([...parts, '动作连贯自然，镜头运动平稳，节奏与画面情绪一致，无文字水印']));
 }
-export function effectiveStaticPrompt(shot: ScriptShot): string {
-  return shot.staticPrompt.trim() || composeStaticPrompt(shot);
+export function composeShotPrompts(script: ScriptGeneratorData, shot: ScriptShot, which: 'static' | 'video' | 'both' = 'both'): { staticPrompt: string; videoPrompt: string } {
+  const wantStatic = which === 'static' || which === 'both';
+  const wantVideo = which === 'video' || which === 'both';
+  return {
+    staticPrompt: wantStatic ? composeStaticPrompt(shot, script) : '',
+    videoPrompt: wantVideo ? composeVideoPrompt(shot, script) : '',
+  };
 }
-export function effectiveVideoPrompt(shot: ScriptShot): string {
-  return shot.videoPrompt.trim() || composeVideoPrompt(shot);
+export function effectiveStaticPrompt(shot: ScriptShot, script?: PromptScriptContext): string {
+  return shot.staticPrompt.trim() || composeStaticPrompt(shot, script);
 }
-export function promptStatus(shot: ScriptShot, which: 'static' | 'video', assets: ScriptAsset[]): ScriptPromptStatus {
+export function effectiveVideoPrompt(shot: ScriptShot, script?: PromptScriptContext): string {
+  return shot.videoPrompt.trim() || composeVideoPrompt(shot, script);
+}
+export function promptStatus(shot: ScriptShot, which: 'static' | 'video', assets: ScriptAsset[], sharedRefs: string[] = []): ScriptPromptStatus {
   const text = which === 'static' ? shot.staticPrompt : shot.videoPrompt;
   if (!text.trim()) return 'missing';
   const meta = which === 'static' ? shot.staticMeta : shot.videoMeta;
   if (meta?.error) return 'failed';
-  if (meta?.base && meta.base !== promptSourceSignature(shot, assets, which)) return 'stale';
+  if (meta?.base && meta.base !== promptSourceSignature(shot, assets, which, sharedRefs)) return 'stale';
   return 'done';
 }
 export const PROMPT_STATUS_LABEL: Record<ScriptPromptStatus, string> = { missing: '缺失', done: '已完成', stale: '待复核', failed: '失败' };
-export function shotPromptStatus(shot: ScriptShot, assets: ScriptAsset[]): { key: ScriptPromptStatus; label: string } {
-  const a = promptStatus(shot, 'static', assets); const b = promptStatus(shot, 'video', assets);
+export function shotPromptStatus(shot: ScriptShot, assets: ScriptAsset[], sharedRefs: string[] = []): { key: ScriptPromptStatus; label: string } {
+  const a = promptStatus(shot, 'static', assets, sharedRefs); const b = promptStatus(shot, 'video', assets, sharedRefs);
   if (a === 'failed' || b === 'failed') return { key: 'failed', label: '失败' };
   if (a === 'stale' || b === 'stale') return { key: 'stale', label: '待复核' };
   if (a === 'missing' && b === 'missing') return { key: 'missing', label: '缺失' };
@@ -280,14 +431,14 @@ export function shotPromptStatus(shot: ScriptShot, assets: ScriptAsset[]): { key
 export function scriptTableOf(script: ScriptGeneratorData): TableData {
   const columns = ['镜号', '时长', '画面描述', '景别', '光影氛围', '对白或旁白', '音效', '运镜', '提示词状态', '静态绘图提示词', '动态视频提示词', '首帧', '尾帧', '关联资产'];
   const assetsById = new Map(script.assets.map((a) => [a.id, a]));
-  const rows = script.shots.map((s, i) => [String(i + 1), s.duration, s.description, s.shotSize, s.lighting, s.dialogue, s.sound, s.camera, shotPromptStatus(s, script.assets).label, s.staticPrompt, s.videoPrompt, s.firstFrame, s.lastFrame, s.assetIds.map((id) => assetsById.get(id)?.name).filter(Boolean).join('、')]);
+  const rows = script.shots.map((s, i) => [String(i + 1), s.duration, s.description, s.shotSize, s.lighting, s.dialogue, s.sound, s.camera, shotPromptStatus(s, script.assets, script.refs).label, s.staticPrompt, s.videoPrompt, s.firstFrame, s.lastFrame, s.assetIds.map((id) => assetsById.get(id)?.name).filter(Boolean).join('、')]);
   const roles = ['label', 'dur', 'prompt', '', '', '', '', '', '', 'prompt', 'prompt', 'first', 'last', 'skip'];
   const types = ['number', 'text', 'text', 'single', '', '', '', 'single', '', 'text', 'text', 'image', 'image', 'text'];
   return { kind: 'table', version: 1, title: script.title || '脚本生成器', columns, rows, roles, types };
 }
 export function scriptPromptStatusCounts(script: ScriptGeneratorData): Record<ScriptPromptStatus, number> {
   const out: Record<ScriptPromptStatus, number> = { missing: 0, done: 0, stale: 0, failed: 0 };
-  script.shots.forEach((s) => { const st = shotPromptStatus(s, script.assets).key; out[st] += 1; });
+  script.shots.forEach((s) => { const st = shotPromptStatus(s, script.assets, script.refs).key; out[st] += 1; });
   return out;
 }
 export function scriptDurationSummary(script: ScriptGeneratorData): { total: number; missingDescription: string[]; invalidDuration: string[]; validCount: number } {
@@ -366,7 +517,7 @@ export function assetUsage(script: ScriptGeneratorData, assetId: string): Array<
   script.shots.forEach((s, i) => { if (s.assetIds.includes(assetId)) out.push({ shotId: s.id, index: i }); });
   return out;
 }
-export function shotEffectiveRefs(script: ScriptGeneratorData, shot: ScriptShot): Array<{ url: string; label: string; origin: 'shared' | 'asset' | 'shot' }> {
+export function shotEffectiveRefs(script: Pick<ScriptGeneratorData, 'refs' | 'assets'>, shot: ScriptShot): Array<{ url: string; label: string; origin: 'shared' | 'asset' | 'shot' }> {
   const out: Array<{ url: string; label: string; origin: 'shared' | 'asset' | 'shot' }> = []; const seen = new Set<string>();
   const push = (url: string, label: string, origin: 'shared' | 'asset' | 'shot') => { const u = String(url || '').trim(); if (!u || seen.has(u)) return; seen.add(u); out.push({ url: u, label, origin }); };
   script.refs.forEach((u, i) => push(u, `参考图 ${i + 1}`, 'shared'));
@@ -375,6 +526,138 @@ export function shotEffectiveRefs(script: ScriptGeneratorData, shot: ScriptShot)
   return out;
 }
 
+/* ---------- 本地提示词批量组合 / 手改保护 / 逐条预览 ---------- */
+export type LocalPromptReason = 'missing' | 'stale-local' | 'protected-manual' | 'protected-ai' | 'protected-legacy' | 'protected-failed' | 'unchanged';
+export type LocalPromptChange = {
+  shotId: string; shotIndex: number; which: PromptFieldWhich;
+  before: string; after: string; changed: boolean; protected: boolean;
+  action: 'fill' | 'update' | 'keep';
+  reason: LocalPromptReason; status: ScriptPromptStatus; metaSource?: ScriptPromptSource;
+};
+export type LocalPromptPreview = {
+  items: LocalPromptChange[];
+  changed: LocalPromptChange[];
+  protected: LocalPromptChange[];
+  unchanged: LocalPromptChange[];
+  summary: { total: number; changed: number; filled: number; updated: number; protected: number; unchanged: number };
+};
+export type LocalPromptComposeOptions = {
+  shotIds?: string[];
+  which?: 'static' | 'video' | 'both';
+  /** 补齐空提示词（默认 true） */
+  fillMissing?: boolean;
+  /** 仅更新未被手改、本地组合且源字段已变化的待更新项（默认 false，批量只补缺失） */
+  updateStale?: boolean;
+};
+/** 纯函数：逐条给出手动/已确认保护、补齐缺失或更新待复核项的 before/after/changed/protected 预览，不发任何请求 */
+export function previewLocalPromptCompose(script: ScriptGeneratorData, opts: LocalPromptComposeOptions = {}): LocalPromptPreview {
+  const wantStatic = opts.which !== 'video';
+  const wantVideo = opts.which !== 'static';
+  const only = opts.shotIds ? new Set(opts.shotIds) : null;
+  const fillMissing = opts.fillMissing !== false;
+  const updateStale = opts.updateStale === true;
+  const items: LocalPromptChange[] = [];
+  script.shots.forEach((shot, index) => {
+    if (only && !only.has(shot.id)) return;
+    const fields: PromptFieldWhich[] = [];
+    if (wantStatic) fields.push('static');
+    if (wantVideo) fields.push('video');
+    for (const which of fields) {
+      const before = which === 'static' ? shot.staticPrompt : shot.videoPrompt;
+      const meta = which === 'static' ? shot.staticMeta : shot.videoMeta;
+      const after = which === 'static' ? composeStaticPrompt(shot, script) : composeVideoPrompt(shot, script);
+      const status = promptStatus(shot, which, script.assets, script.refs);
+      let reason: LocalPromptReason = 'unchanged';
+      let action: 'fill' | 'update' | 'keep' = 'keep';
+      let isProtected = false;
+      if (!before.trim()) {
+        reason = 'missing';
+        if (fillMissing && after) action = 'fill';
+      } else if (meta?.error) {
+        isProtected = true; reason = 'protected-failed';
+      } else if (!meta) {
+        // 旧数据或手写但没有 meta 的非空提示词，视为手写保护
+        isProtected = true; reason = 'protected-legacy';
+      } else if (meta.source === 'manual') {
+        isProtected = true; reason = 'protected-manual';
+      } else if (meta.source === 'ai') {
+        // 已接受的 AI 词属于用户已确认内容，同样不被本地批量覆盖
+        isProtected = true; reason = 'protected-ai';
+      } else if (status === 'stale') {
+        reason = 'stale-local';
+        if (updateStale && !isProtected && after && after !== before) action = 'update';
+      }
+      const item: LocalPromptChange = {
+        shotId: shot.id, shotIndex: index, which, before, after,
+        changed: action !== 'keep', protected: isProtected, action, reason, status,
+        ...(meta?.source ? { metaSource: meta.source } : {}),
+      };
+      items.push(item);
+    }
+  });
+  const changed = items.filter((i) => i.changed);
+  const protectedItems = items.filter((i) => i.protected);
+  const unchanged = items.filter((i) => !i.changed && !i.protected);
+  return {
+    items, changed, protected: protectedItems, unchanged,
+    summary: {
+      total: items.length, changed: changed.length,
+      filled: changed.filter((i) => i.action === 'fill').length,
+      updated: changed.filter((i) => i.action === 'update').length,
+      protected: protectedItems.length, unchanged: unchanged.length,
+    },
+  };
+}
+/** 纯函数：应用预览中的条目（可用 accept 逐条接受或放弃）；只写入 accepted 且未被保护的项，不修改入参脚本 */
+export function applyLocalPromptPreview(script: ScriptGeneratorData, preview: LocalPromptPreview, accept?: (item: LocalPromptChange) => boolean): { script: ScriptGeneratorData; accepted: LocalPromptChange[]; skipped: LocalPromptChange[] } {
+  const accepted: LocalPromptChange[] = []; const skipped: LocalPromptChange[] = [];
+  const eligible = new Map<string, LocalPromptChange>();
+  const shotById = new Map(script.shots.map((s) => [s.id, s]));
+  for (const item of preview.items) {
+    const shot = shotById.get(item.shotId);
+    const current = shot ? (item.which === 'static' ? shot.staticPrompt : shot.videoPrompt) : undefined;
+    const ok = !!shot && item.action !== 'keep' && !item.protected && current === item.before && (!accept || accept(item));
+    if (ok) { eligible.set(item.shotId + ':' + item.which, item); accepted.push(item); } else skipped.push(item);
+  }
+  if (!accepted.length) return { script, accepted, skipped };
+  const t = now();
+  const shots = script.shots.map((shot) => {
+    const staticItem = eligible.get(shot.id + ':static');
+    const videoItem = eligible.get(shot.id + ':video');
+    if (!staticItem && !videoItem) return shot;
+    const next: ScriptShot = { ...shot };
+    if (staticItem) {
+      next.staticPrompt = staticItem.after;
+      next.staticMeta = { source: 'local', base: promptSourceSignature(next, script.assets, 'static', script.refs), updatedAt: t };
+    }
+    if (videoItem) {
+      next.videoPrompt = videoItem.after;
+      next.videoMeta = { source: 'local', base: promptSourceSignature(next, script.assets, 'video', script.refs), updatedAt: t };
+    }
+    next.updatedAt = t;
+    return next;
+  });
+  return { script: { ...script, shots, updatedAt: t }, accepted, skipped };
+}
+/** 纯函数：本地批量组合（默认只补齐缺失；updateStale:true 时同时更新未手改的本地待复核项），全程无请求 */
+export function composeLocalPrompts(script: ScriptGeneratorData, opts: LocalPromptComposeOptions = {}): { script: ScriptGeneratorData; preview: LocalPromptPreview; accepted: LocalPromptChange[]; skipped: LocalPromptChange[] } {
+  const preview = previewLocalPromptCompose(script, opts);
+  const applied = applyLocalPromptPreview(script, preview);
+  return { script: applied.script, preview, accepted: applied.accepted, skipped: applied.skipped };
+}
+/** 纯函数：按 script 的资产与参考顺序组合单个镜头的提示词，返回下一份 shot（不修改入参） */
+export function applyLocalPromptToShot(script: Pick<ScriptGeneratorData, 'assets' | 'refs'>, shot: ScriptShot, which: 'static' | 'video' | 'both', updatedAt: number = now()): ScriptShot {
+  const next: ScriptShot = { ...shot };
+  if (which === 'static' || which === 'both') {
+    next.staticPrompt = composeStaticPrompt(shot, script);
+    next.staticMeta = { source: 'local', base: promptSourceSignature(shot, script.assets, 'static', script.refs), updatedAt };
+  }
+  if (which === 'video' || which === 'both') {
+    next.videoPrompt = composeVideoPrompt(shot, script);
+    next.videoMeta = { source: 'local', base: promptSourceSignature(shot, script.assets, 'video', script.refs), updatedAt };
+  }
+  return next;
+}
 /* ---------- 批量行派生（仅脚本节点按目标生成专属输入） ---------- */
 export function scriptRowSignature(row: Pick<BatchRow, 'text' | 'media' | 'dur' | 'ratio' | 'label' | 'shotId'> & { kind?: string }): string {
   const media = (row.media || []).map((m) => `${m.kind}:${m.as || ''}:${m.url || m.src || ''}`).join('|');
@@ -392,14 +675,14 @@ export function scriptBatchRows(scriptNode: CanvasNode, script: ScriptGeneratorD
     const media: TableMedia[] = [];
     let text = ''; let dur: number | undefined; let ratio: string | undefined;
     if (kind === 'image') {
-      text = effectiveStaticPrompt(shot);
+      text = effectiveStaticPrompt(shot, script);
       for (const ref of shotEffectiveRefs(script, shot)) {
         const origin = ref.origin === 'asset' ? `asset:${shot.assetIds.find((id) => assets.get(id)?.image === ref.url) || 'unknown'}` : ref.origin === 'shared' ? 'shared' : `shot:${shot.id}`;
         media.push({ nodeId: `script-ref:${scriptNode.id}:${origin}:${ref.url}`, kind: 'image', title: ref.label, src: ref.url, url: ref.url, as: 'ref' });
       }
       ratio = shot.ratio || defaultRatio;
     } else {
-      text = effectiveVideoPrompt(shot);
+      text = effectiveVideoPrompt(shot, script);
       if (shot.firstFrame) media.push({ nodeId: `script-frame:${scriptNode.id}:${shot.id}:first`, kind: 'image', title: `${label} · 首帧`, src: shot.firstFrame, url: shot.firstFrame, as: 'first' });
       if (shot.lastFrame) media.push({ nodeId: `script-frame:${scriptNode.id}:${shot.id}:last`, kind: 'image', title: `${label} · 尾帧`, src: shot.lastFrame, url: shot.lastFrame, as: 'last' });
       dur = shotDurationSec(shot) || undefined;
@@ -451,6 +734,7 @@ function shotDraftFrom(raw: unknown, index: number): ScriptShot | null {
     description, shotSize: str(r.shotSize ?? r['景别'], 80), lighting: str(r.lighting ?? r['光影氛围'], 2000),
     dialogue: str(r.dialogue ?? r['对白或旁白'] ?? r['对白'], 4000), sound: str(r.sound ?? r['音效'], 2000), camera: str(r.camera ?? r['运镜'], 160),
     staticPrompt: str(r.staticPrompt ?? r['静态绘图提示词'], SCRIPT_LIMITS.prompt), videoPrompt: str(r.videoPrompt ?? r['动态视频提示词'], SCRIPT_LIMITS.prompt),
+    staticPurpose: staticPurposeOf(r.staticPurpose ?? r['静态用途']), startState: str(r.startState ?? r['起点状态'], 4000), endState: str(r.endState ?? r['终点状态'], 4000),
   });
 }
 export function parseScriptReply(text: string): ScriptShot[] {
@@ -486,7 +770,7 @@ export function suggestPrompts(script: ScriptGeneratorData, updates: Record<stri
   const t = now(); const suggestions = { ...script.suggestions };
   for (const [shotId, up] of Object.entries(updates)) {
     const shot = script.shots.find((s) => s.id === shotId); if (!shot) continue;
-    suggestions[shotId] = { shotId, ...up, base: promptSourceSignature(shot, script.assets), beforeStatic: shot.staticPrompt, beforeVideo: shot.videoPrompt, createdAt: t };
+    suggestions[shotId] = { shotId, ...up, base: promptSourceSignature(shot, script.assets, 'video', script.refs), beforeStatic: shot.staticPrompt, beforeVideo: shot.videoPrompt, createdAt: t };
   }
   return { ...script, suggestions, aiRun: { status: 'done', shotIds: Object.keys(updates), ...(model ? { model } : {}), at: t }, updatedAt: t };
 }
@@ -495,10 +779,10 @@ export function acceptSuggestion(script: ScriptGeneratorData, shotId: string, fi
   const next = patchShot(script, shotId, (s) => {
     if (field === 'static') {
       const text = sg.staticPrompt; if (text === undefined) return s;
-      return { ...s, staticPrompt: text, staticMeta: { source: 'ai', base: promptSourceSignature(s, script.assets, 'static'), updatedAt: now() } };
+      return { ...s, staticPrompt: text, staticMeta: { source: 'ai', base: promptSourceSignature(s, script.assets, 'static', script.refs), updatedAt: now() } };
     }
     const text = sg.videoPrompt; if (text === undefined) return s;
-    return { ...s, videoPrompt: text, videoMeta: { source: 'ai', base: promptSourceSignature(s, script.assets, 'video'), updatedAt: now() } };
+    return { ...s, videoPrompt: text, videoMeta: { source: 'ai', base: promptSourceSignature(s, script.assets, 'video', script.refs), updatedAt: now() } };
   });
   const remaining: PromptSuggestion = { ...sg };
   if (field === 'static') delete remaining.staticPrompt; else delete remaining.videoPrompt;
@@ -702,12 +986,29 @@ export function splitPrompt(script: ScriptGeneratorData, entry: ScriptEntry, sna
 }
 export function optimizePrompt(script: ScriptGeneratorData, shots: ScriptShot[], withImages: boolean): string {
   const lines = shots.map((s, i) => {
-    const assets = script.assets.filter((a) => s.assetIds.includes(a.id)).map((a) => `${a.name}${a.description ? `（${a.description}）` : ''}`).join('、');
-    return [`镜头 ${i + 1}（id=${s.id}）`, `画面描述：${s.description}`, `景别：${s.shotSize}`, `光影：${s.lighting}`, `运镜：${s.camera}`, `对白/旁白：${s.dialogue}`, `音效：${s.sound}`, `时长：${s.duration}`, assets ? `关联素材：${assets}` : '', s.staticPrompt ? `现有静态提示词：${s.staticPrompt}` : '', s.videoPrompt ? `现有动态提示词：${s.videoPrompt}` : ''].filter(Boolean).join('\n');
+    const assets = relatedAssetList(script, s).map((a) => `${a.name}${a.description ? `（${a.description}）` : ''}`).join('、');
+    const refs = shotEffectiveRefs(script, s).map((r) => r.label).join(' → ');
+    const purpose = staticPurposeOf(s.staticPurpose);
+    return [
+      `镜头 ${i + 1}（id=${s.id}）`,
+      `画面描述：${s.description}`,
+      `景别：${s.shotSize}`, `光影：${s.lighting}`, `运镜：${s.camera}`, `对白/旁白：${s.dialogue}`, `音效：${s.sound}`, `时长：${s.duration}`,
+      `静态用途：${STATIC_PURPOSE_LABEL[purpose]}（${STATIC_PURPOSE_HINT[purpose]}）`,
+      `起点状态（视频首帧）：${s.startState || '未填写'}`,
+      `终点状态（最终画面）：${s.endState || '未填写'}`,
+      s.firstFrame ? '用户已选定首帧：是（不要建议替换或改动）' : '用户已选定首帧：否',
+      s.lastFrame ? '用户已选定尾帧：是（不要建议替换或改动）' : '用户已选定尾帧：否',
+      assets ? `关联素材（跨镜保持同一名称与关键外观）：${assets}` : '',
+      refs ? `参考图有效顺序：${refs}` : '',
+      s.staticPrompt ? `现有静态提示词：${s.staticPrompt}` : '',
+      s.videoPrompt ? `现有动态提示词：${s.videoPrompt}` : '',
+    ].filter(Boolean).join('\n');
   }).join('\n\n');
   return [
     '请逐镜优化分镜提示词，只输出 JSON，不要解释，不要 Markdown。格式：{"shots":[{"id":"镜头 id","staticPrompt":"静态绘图提示词","videoPrompt":"动态视频提示词"}]}。',
-    '静态绘图提示词只写主体、构图、环境与光线，供图片生成；不要把对白、音效、时长整行拼进静态提示词。动态视频提示词补充动作、运镜与节奏，供视频生成。保持每个镜头原有意图与 id，不要合并或改顺序。',
+    '静态绘图提示词只写主体、构图、环境与光线，供图片生成；不要把对白、音效、时长整行拼进静态提示词；按该镜「静态用途」生成：代表画面是静态代表画面，视频首帧是动作开始前可见的状态，最终画面是动作完成后的空间关系。信息不足时不要凭空编造主体、方向或场景。',
+    '动态视频提示词按「起点状态 → 运动描述（动作方向、速度、运镜）→ 终点状态」组织，补充动作、运镜与节奏，供视频生成；不要出现与起点/终点相反的动作，也不要重复同一动作或运镜指令。',
+    '同一资产在不同镜头中复用同一名称与关键外观描述，保持跨镜一致；不要改动用户明确选定的首帧或尾帧，不要覆盖用户手写的现有提示词（可参考其意图）；只返回 staticPrompt / videoPrompt，保持每个镜头原有意图与 id，不要合并或改顺序。',
     withImages ? '已附相关参考图，可用于保持主体一致。' : '',
     `待优化镜头：\n${lines}`,
   ].filter(Boolean).join('\n\n');
