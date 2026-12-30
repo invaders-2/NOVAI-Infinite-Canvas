@@ -491,12 +491,15 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
    * 统一编辑事务：先规范化（唯一 ID），若主轨起止/顺序发生变化，再对附属片段做一次归属映射（移动 / 裁短 / 删除 / 随分割切开）。
    * 所有会改时间的操作都必须走这里，禁止在按钮处理里各自再加一次联动 delta。
    */
-  const commit = (next: Clip[], opts?: { relink?: boolean; split?: Array<{ oldId: string; newId: string; cut: number }>; skipIds?: Iterable<string>; protectHidden?: Partial<Record<Track | "vaudio", boolean>> }) => {
+  const applyRelink = (next: Clip[], opts?: { relink?: boolean; split?: Array<{ oldId: string; newId: string; cut: number }>; skipIds?: Iterable<string>; protectHidden?: Partial<Record<Track | "vaudio", boolean>> }) => {
     const old = clips; let list = normalize(next);
     if (opts?.relink !== false && mainSig(old) !== mainSig(list)) {
       list = normalize(relinkAfterEdit(old, list, { linkOn, linkOpts: activeLinkOpts, locked, protectHidden: opts?.protectHidden, split: opts?.split, skipIds: opts?.skipIds, mkId: () => uid("clip") }));
     }
-    store.snapshot(); store.updateNode(node.id, (n) => ({ ...n, clips: list }));
+    return list;
+  };
+  const commit = (next: Clip[], opts?: { relink?: boolean; split?: Array<{ oldId: string; newId: string; cut: number }>; skipIds?: Iterable<string>; protectHidden?: Partial<Record<Track | "vaudio", boolean>> }) => {
+    store.snapshot(); store.updateNode(node.id, (n) => ({ ...n, clips: applyRelink(next, opts) }));
   };
   const sugOf = () => (((store.node(node.id)?.data as TlData | undefined)?.tlSugs) || []) as Sug[];
   const setSugs = (list: Sug[]) => store.updateNode(node.id, (n) => ({ ...n, data: { ...((n.data as object) || {}), tlSugs: list.length ? list : undefined } }), { history: false });
@@ -640,40 +643,42 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
 
   /* ---------- 编辑操作 ---------- */
   const split = () => {
-    // 选中片段压着播放头：只切它（视频则只切主轨，并由事务联动附属轨）；否则切所有未锁定未隐藏的主轨视频
+    // 选中片段压着播放头：只切它（视频则只切主轨，并由事务联动附属轨）；否则切所有未锁定未隐藏的主轨视频。
+    // 所有切分都基于「完整时间轴」的 place(clips, 轨) 真实位置：绝不把单个片段抽出来传给 splitAt，
+    // 否则非首段会丢失全局起点（场景 A/B 复现的根因）。
     const editable = (c: Clip) => !isLocked(c) && !hidden[trackOf(c)];
-    const picked = selOne && place(clips, trackOf(selOne)).some((q) => q.clip.id === selOne.id && t > q.start && t < q.end) ? selOne.id : undefined;
+    const pickedPlaced = selOne ? place(clips, trackOf(selOne)).find((q) => q.clip.id === selOne.id) : undefined;
+    const picked = pickedPlaced && t > pickedPlaced.start && t < pickedPlaced.end ? selOne!.id : undefined;
     if (picked && selOne && !editable(selOne)) { store.toast(isLocked(selOne) ? "选中的片段所在轨道已锁定" : "选中的片段所在轨道已隐藏"); return; }
     const mkId = () => uid("clip");
     if (picked) {
       const sc = clips.find((x) => x.id === picked)!; const tr = trackOf(sc);
-      if (tr === "video") {
-        const r0 = splitAt([sc], t, picked, mkId);
-        if (!r0.made.length) { store.toast("播放头要停在片段中间才能切开"); return; }
-        const left = r0.clips.find((x) => x.id === picked) || r0.clips.find((x) => x.id !== picked)!;
-        const right = r0.clips.find((x) => x.id !== picked)!;
-        const edited = clips.flatMap((x) => (x.id === picked ? [left, right] : [x]));
-        commit(edited, { split: [{ oldId: picked, newId: r0.made[0], cut: t }], protectHidden: { ...hidden } });
-        setSel(new Set(r0.made));
-        return;
-      }
-      // 字幕 / 文字 / 音频 / 画中画选中：只切这一段，不联动主轨
-      const r0 = splitAt([sc], t, picked, mkId);
+      const r0 = splitAt(clips, t, picked, mkId);
       if (!r0.made.length) { store.toast("播放头要停在片段中间才能切开"); return; }
-      commit(clips.flatMap((x) => (x.id === picked ? r0.clips : [x])), { relink: false });
+      const rightId = r0.made[0];
+      const left = r0.clips.find((x) => x.id === picked);
+      const right = r0.clips.find((x) => x.id === rightId);
+      if (!left || !right) { store.toast("播放头要停在片段中间才能切开"); return; }
+      const edited = clips.flatMap((x) => (x.id === picked ? [left, right] : [x]));
+      if (tr === "video") commit(edited, { split: [{ oldId: picked, newId: rightId, cut: t }], protectHidden: { ...hidden } });
+      else commit(edited, { relink: false }); // 字幕 / 文字 / 音频 / 画中画：只切这一段，不联动主轨
       setSel(new Set(r0.made));
       return;
     }
-    const editableMain = clips.filter((c) => trackOf(c) === "video" && editable(c));
-    const crossing = place(editableMain, "video").filter((p) => t > p.start + MIN_LEN && t < p.end - MIN_LEN).map((p) => p.clip.id);
+    // 用完整主轨布局判断播放头压着哪些可编辑片段（锁定 / 隐藏片段仍占真实时间位置）
+    const crossing = place(clips, "video").filter((p) => editable(p.clip) && t > p.start + MIN_LEN && t < p.end - MIN_LEN).map((p) => p.clip.id);
     if (!crossing.length) { store.toast("播放头要停在片段中间才能切开"); return; }
-    const r0 = splitAt(editableMain, t, undefined, mkId);
-    if (!r0.made.length) { store.toast("播放头要停在片段中间才能切开"); return; }
-    const splitMap = crossing.map((oldId, i) => ({ oldId, newId: r0.made[i], cut: t })).filter((x) => x.newId);
-    const edited = [...clips.filter((c) => !(trackOf(c) === "video" && editable(c))), ...r0.clips];
-    // 受保护的锁定/隐藏片段原样保留在 edited 里，既不会被切、也不会被重复追加
-    commit(edited, { split: splitMap, protectHidden: { ...hidden } });
-    if (r0.made.length === 1) setSel(new Set(r0.made));
+    let next = clips; const splitMap: Array<{ oldId: string; newId: string; cut: number }> = [];
+    for (const oldId of crossing) {
+      const r = splitAt(next, t, oldId, mkId);
+      if (!r.made.length) continue;
+      next = r.clips;
+      splitMap.push({ oldId, newId: r.made[0], cut: t });
+    }
+    if (!splitMap.length) { store.toast("播放头要停在片段中间才能切开"); return; }
+    // 锁定 / 隐藏片段原样保留（id 过滤 + place 真实位置，不复制、不重复追加）
+    commit(next, { split: splitMap, protectHidden: { ...hidden } });
+    if (splitMap.length === 1) setSel(new Set([splitMap[0].newId]));
   };
   /** Q / E：把播放头所在片段的左边 / 右边剪掉（只改使用区间，源视频不动）；主轨长度变化后走统一事务联动附属片段 */
   const trimTo = (side: "l" | "r") => {
@@ -746,18 +751,19 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     return () => window.removeEventListener("keydown", onWinKey, true);
   }, [store]);
   /** 批量改片段属性（多选时作用于全部选中） */
-  const TIMING_KEYS = ["speed", "start", "end", "inPoint", "outPoint", "srcDur"];
+  const TIMING_KEYS = ["speed", "start", "end", "inPoint", "outPoint", "srcDur", "trans", "transMs"];
   const patchSel = (p: Partial<Clip>, history = false) => {
     // 只改当前选中的片段：调色是片段自身属性，不会顺带改动未选中的画中画或其它镜头
     const ids = new Set(selClips.filter((c) => !isLocked(c)).map((c) => c.id)); if (!ids.size) return;
-    let next = normalize(clips.map((c) => (ids.has(c.id) ? { ...c, ...p } : c)));
+    const base = normalize(clips.map((c) => (ids.has(c.id) ? { ...c, ...p } : c)));
     const timing = Object.keys(p).some((k) => TIMING_KEYS.includes(k));
     const mainTouched = [...ids].some((id) => { const c = clips.find((x) => x.id === id); return c && trackOf(c) === "video"; });
-    if (timing && mainTouched) {
-      // 速度 / 入出点 / 时长变化会改变主轨区间：按统一事务联动附属片段；本次同时被手工修改的附属片段不二次套用联动
-      const skipIds = [...ids].filter((id) => { const c = clips.find((x) => x.id === id); return c && trackOf(c) !== "video"; });
-      next = normalize(relinkAfterEdit(clips, next, { linkOn, linkOpts: activeLinkOpts, locked, skipIds }));
-    }
+    // 速度 / 入出点 / 转场（trans / transMs 会改变重叠进场的起点与主轨布局）统一走 applyRelink：
+    // 主轨区间由 place 真实重算，转场面板与属性面板两个入口都调这里，得到同一条联动结果。
+    // 本次同时被手工修改的附属片段（skipIds）不二次套用联动。
+    const next = timing && mainTouched
+      ? applyRelink(base, { skipIds: [...ids].filter((id) => { const c = clips.find((x) => x.id === id); return c && trackOf(c) !== "video"; }) })
+      : base;
     if (history) store.snapshot();
     store.updateNode(node.id, (n) => ({ ...n, clips: next }));
   };
@@ -2309,34 +2315,48 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     (document.querySelector(".cn-root") as HTMLElement | null) || document.body,
   ) : null;
   // 自动收纳：只有真正带声音的主轨视频才显示「原声」轨（用波形解码结果判断，glasses.mp4 这类无声视频不长期占一条空轨）
-  const mainVideoUrls = useMemo(() => Array.from(new Set(clips.filter((c) => trackOf(c) === "video" && c.mediaKind === "video" && c.url).map((c) => c.url as string))).slice(0, 16), [clips]);
-  const mainVideoKey = mainVideoUrls.join("\\n");
+  // 探测全部不同的主轨视频 URL（不再只探测前 16 个）；每个 URL 独立重试，失败不会永久拉黑
+  const mainVideoUrls = useMemo(() => Array.from(new Set(clips.filter((c) => trackOf(c) === "video" && c.mediaKind === "video" && c.url).map((c) => c.url as string))), [clips]);
+  const mainVideoKey = mainVideoUrls.join("\n");
   const [audioInfo, setAudioInfo] = useState<Record<string, boolean>>({});
-  const probedAudio = useRef<Set<string>>(new Set());
-  const audioTries = useRef<Map<string, number>>(new Map());
+  const audioKnown = useRef<Record<string, boolean>>({});
   useEffect(() => {
-    let alive = true;
-    const urls = mainVideoKey ? mainVideoKey.split("\\n") : [];
-    const check = async () => {
-      for (const url of urls) {
-        if (probedAudio.current.has(url)) continue;
-        try {
-          const u = await resolveMediaUrl(store.backend, url);
-          const pk = await peaksOf(u || url);
-          if (!alive) return;
-          if (pk) { probedAudio.current.add(url); setAudioInfo((prev) => (prev[url] ? prev : { ...prev, [url]: true })); }
-          else {
-            const n = (audioTries.current.get(url) || 0) + 1; audioTries.current.set(url, n);
-            if (n <= 3) setTimeout(() => { if (alive) void check(); }, 250 * n); else probedAudio.current.add(url);
-          }
-        } catch {
-          const n = (audioTries.current.get(url) || 0) + 1; audioTries.current.set(url, n);
-          if (n <= 3) setTimeout(() => { if (alive) void check(); }, 250 * n); else probedAudio.current.add(url);
-        }
+    const urls = mainVideoKey ? mainVideoKey.split("\n") : [];
+    let cancelled = false;
+    const timers: number[] = [];
+    // 单个 URL：失败按退避重试（最多 8 次，总等待约 5 秒）；只要组件还挂着且 URL 仍在列表中就会继续尝试。
+    // 旧 effect 清理只会取消自己的定时器，不会把 URL 写进「已探测失败」黑名单；重新进入/刷新/快速切换都会重新探测。
+    const probeOne = async (url: string, attempt: number): Promise<void> => {
+      if (cancelled || audioKnown.current[url]) return;
+      let ok = false;
+      try {
+        const u = await resolveMediaUrl(store.backend, url);
+        const pk = await peaksOf(u || url);
+        ok = !!pk;
+      } catch { ok = false; }
+      if (cancelled) return;
+      if (ok) {
+        audioKnown.current[url] = true;
+        setAudioInfo((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+        return;
+      }
+      if (attempt + 1 <= 8) {
+        const tid = window.setTimeout(() => { void probeOne(url, attempt + 1); }, Math.min(2000, 150 * 2 ** attempt));
+        timers.push(tid);
       }
     };
-    void check();
-    return () => { alive = false; };
+    // 最多 3 个 URL 并发探测，避免一次解码几十个视频把主线程/音频解码器打满
+    let active = 0; let idx = 0;
+    const pump = () => {
+      while (!cancelled && active < 3 && idx < urls.length) {
+        const url = urls[idx++];
+        if (audioKnown.current[url]) continue;
+        active += 1;
+        void probeOne(url, 0).finally(() => { active -= 1; pump(); });
+      }
+    };
+    pump();
+    return () => { cancelled = true; timers.forEach((id) => window.clearTimeout(id)); };
   }, [mainVideoKey, store]);
   const hasRealAudio = clips.some((c) => trackOf(c) === "video" && c.mediaKind === "video" && c.url && audioInfo[c.url] === true);
   const hasVideoAudio = hidden.vaudio || hasRealAudio;

@@ -174,10 +174,12 @@ export function splitAt(clips: Clip[], time: number, id?: string, mkId: (c: Clip
   const used = new Set(next.map((x) => x.id));
   const unique = (base: string) => { let v = base, n = 1; while (!v || used.has(v)) { n += 1; v = base + "_" + n; } used.add(v); return v; };
   for (const t of ALL_TRACKS) {
-    for (const p of place(next, t)) {
+    const placed = place(next, t);
+    for (const p of placed) {
       if (id && p.clip.id !== id) continue;
       if (time <= p.start + MIN_LEN || time >= p.end - MIN_LEN) continue;
       const c = p.clip; const nid = unique(mkId(c));
+      const prev = t === "video" && p.index > 0 ? placed[p.index - 1] : undefined;
       let a: Clip, b: Clip;
       if (t === "subtitle" || t === "text") { a = { ...c, end: r3(time) }; b = { ...c, id: nid, start: r3(time) }; }
       else if (t === "overlay") {
@@ -190,6 +192,14 @@ export function splitAt(clips: Clip[], time: number, id?: string, mkId: (c: Clip
         const at = time - p.start;
         a = { ...c, outPoint: cut, ...(c.kf ? { kf: c.kf.filter((k) => k.t <= at) } : {}) };
         b = { ...c, id: nid, inPoint: cut, trans: "none", transMs: 0, order: c.order + 0.5, ...(Number.isFinite(Number(c.start)) ? { start: r3(time) } : {}), ...(c.kf ? { kf: c.kf.filter((k) => k.t >= at).map((k) => ({ ...k, t: r3(k.t - at) })) } : {}) };
+        // 切口落在入场重叠转场内部时，左段变短会让 transOf 把有效转场压短，place 重算出的左段起点右移、切口偏离播放头。
+        // 此时钉住左段原起点（保留真实时间位置），右段仍从播放头开始，保证切口与播放头一致。
+        if (t === "video" && !Number.isFinite(Number(c.start)) && OVERLAP_TRANS.includes(transOf(a, prev && prev.clip).kind)) {
+          const trA = transOf(a, prev && prev.clip);
+          const prevEnd = prev ? prev.end : 0;
+          const startNoPin = r3(Math.max(0, prevEnd - trA.sec));
+          if (Math.abs(startNoPin - p.start) > 1e-4) a = { ...a, start: r3(p.start) };
+        }
       }
       next = next.flatMap((x) => (x.id === c.id ? [a, b] : [x])); made.push(nid);
     }
@@ -321,17 +331,42 @@ export function linkOwner(iv: { start: number; end: number }, mains: Placed[]): 
   const hits = mains.filter((m) => iv.start >= m.start - 0.05 && iv.end <= m.end + 0.05);
   return hits.length === 1 ? hits[0] : null;
 }
-/** 按所属主轨新边界平移并裁剪附属片段；整个落在被裁掉的部分返回 null（删除） */
-function clampLinked(c: Clip, tr: Track, ns: number, ne: number, ownerStart: number, ownerEnd: number): Clip | null {
-  const s = Math.max(ns, ownerStart); const e = Math.min(ne, ownerEnd);
-  if (e - s < MIN_LEN - 1e-4) return null; // 所属主轨被裁短后完全不含这段附属内容
-  if (Math.abs(s - ns) < 1e-4 && Math.abs(e - ne) < 1e-4) {
-    return tr === "subtitle" || tr === "text" ? { ...c, start: r3(s), end: r3(e) } : { ...c, start: r3(s) };
+/**
+ * 把附属片段按所属主轨「保留的素材源时间区间」重映射：
+ * 旧时间轴区间 → 旧主轨素材源时间 → 与编辑后主轨素材源区间求交 → 新主轨时间轴区间。
+ * 这样左裁会丢掉被裁掉的源内容并把剩余内容移到新时间轴位置（而不是按起点差平移再按终点截断）；
+ * 变速时片段内部内容按素材时间压缩/拉伸，后续片段及其附属内容按真实时长差平移。
+ * 保留区间为空返回 null（删除）。主轨/关联片段的入出点、速度、关键帧一起换算。
+ */
+function remapLinked(c: Clip, tr: Track, iv: { start: number; end: number }, oldOwner: Placed, newOwner: Placed): Clip | null {
+  const oc = oldOwner.clip, nc = newOwner.clip;
+  const oldK = speedOf(oc), newK = speedOf(nc);
+  const oldIn = Number(oc.inPoint) || 0, newIn = Number(nc.inPoint) || 0, newOut = Number(nc.outPoint) || 0;
+  const A = oldIn + (iv.start - oldOwner.start) * oldK;
+  const B = oldIn + (iv.end - oldOwner.start) * oldK;
+  const A2 = Math.max(A, newIn), B2 = Math.min(B, newOut);
+  const ns = newOwner.start + (A2 - newIn) / newK;
+  const ne = newOwner.start + (B2 - newIn) / newK;
+  const newDur = ne - ns;
+  if (!(newDur >= MIN_LEN - 1e-4)) return null;
+  if (tr === "subtitle" || tr === "text") return { ...c, start: r3(ns), end: r3(ne) };
+  const k = speedOf(c);
+  const mapKf = (dur: number) => (c.kf && c.kf.length
+    ? c.kf.map((x) => ({ ...x, t: r3(((A + x.t * oldK) - A2) / newK) }))
+        .filter((x) => x.t >= -1e-6 && x.t <= dur + 1e-6)
+        .map((x) => ({ ...x, t: r3(Math.max(0, Math.min(dur, x.t))) }))
+    : c.kf);
+  if (c.mediaKind === "image") {
+    const kf = mapKf(newDur);
+    return { ...c, start: r3(ns), inPoint: 0, outPoint: r3(newDur * k), ...(kf ? { kf } : {}) };
   }
-  if (tr === "subtitle" || tr === "text") return { ...c, start: r3(s), end: r3(e) };
-  const len = e - s;
-  const outPoint = c.mediaKind === "image" ? r3(Math.max(c.inPoint + MIN_LEN, c.inPoint + len)) : r3(Math.max(c.inPoint + MIN_LEN, c.inPoint + len * speedOf(c)));
-  return { ...c, start: r3(s), outPoint };
+  const ownIn = (Number(c.inPoint) || 0) + k * (A2 - A) / oldK;
+  const ownOut = (Number(c.inPoint) || 0) + k * (B2 - A) / oldK;
+  const wantK = k * newK / oldK;
+  const kNew = Math.max(0.25, Math.min(4, wantK));
+  const outPoint = Math.abs(wantK - kNew) < 1e-6 ? ownOut : ownIn + kNew * newDur;
+  const kf = mapKf(newDur);
+  return { ...c, start: r3(ns), inPoint: r3(ownIn), outPoint: r3(outPoint), ...(Math.abs(kNew - k) > 1e-6 ? { speed: r3(kNew) } : {}), ...(kf ? { kf } : {}) };
 }
 /** 主轨在 cut 处切开的镜头：跨 cut 的联动附属片段同步切开（左段保留原 id，右段新 id） */
 function splitLinked(c: Clip, tr: Track, cut: number, nid: string): [Clip, Clip] {
@@ -381,12 +416,17 @@ export function relinkAfterEdit(oldClips: Clip[], nextClips: Clip[], opts: Relin
     const ownerId = rightSplit ? sp!.newId : owner.clip.id;
     const no = newById.get(ownerId);
     if (!no) { continue; } // 所属主轨被删除：只删除归属于它的附属片段
-    // 右半段是原位切开：绝对时间不变，不能按「新段 start - 旧段 start」平移
-    const changedOwner = rightSplit ? false : (Math.abs(no.start - owner.start) > 1e-4 || Math.abs(no.end - owner.end) > 1e-4);
-    if (!changedOwner) { out.push(c); continue; }
-    const d = rightSplit ? 0 : no.start - owner.start;
-    const shifted = clampLinked(c, tr, iv.start + d, iv.end + d, no.start, no.end);
-    if (shifted) out.push(shifted);
+    // 所属主轨完全没有变化（同 id 且起止/入出点/速度都没变）：保持原对象不动，避免无关片段被重算舍入
+    if (!rightSplit) {
+      const oc = owner.clip, nc = no.clip;
+      const same = Math.abs(no.start - owner.start) < 1e-9 && Math.abs(no.end - owner.end) < 1e-9
+        && Math.abs((Number(nc.inPoint) || 0) - (Number(oc.inPoint) || 0)) < 1e-9
+        && Math.abs((Number(nc.outPoint) || 0) - (Number(oc.outPoint) || 0)) < 1e-9
+        && Math.abs(speedOf(nc) - speedOf(oc)) < 1e-9;
+      if (same) { out.push(c); continue; }
+    }
+    const mapped = remapLinked(c, tr, iv, owner, no);
+    if (mapped) out.push(mapped);
   }
   return out;
 }

@@ -8,15 +8,33 @@ import { useEffect, useRef, useState } from "react";
 
 export type Peaks = { dur: number; step: number; data: Float32Array };
 const MAX_BYTES = 60 * 1024 * 1024;
-const MAX_ENTRIES = 8;
+const MAX_ENTRIES = 64;
 const STEP = 1 / 50;
 
 const cache = new Map<string, Promise<Peaks | null>>();
-let ctx: AudioContext | null = null;
-const audioCtx = () => {
-  if (!ctx) { const C = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext; if (!C) return null; ctx = new C(); }
+let ctx: BaseAudioContext | null = null;
+/** 优先用 OfflineAudioContext 解码：不占用音频设备、不需要用户手势，避免 AudioContext 处于 suspended / 被系统回收时解码间歇失败 */
+const audioCtx = (): BaseAudioContext | null => {
+  if (ctx) return ctx;
+  const W = globalThis as unknown as { OfflineAudioContext?: typeof OfflineAudioContext; AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
+  try {
+    if (W.OfflineAudioContext) ctx = new W.OfflineAudioContext(1, 1, 44100);
+    else {
+      const C = W.AudioContext || W.webkitAudioContext;
+      if (C) ctx = new C();
+    }
+  } catch { ctx = null; }
   return ctx;
 };
+async function readBytes(url: string): Promise<ArrayBuffer> {
+  if (url.startsWith("data:")) {
+    const comma = url.indexOf(","); const meta = url.slice(5, comma); const body = url.slice(comma + 1);
+    if (/;base64$/i.test(meta)) { const bin = atob(body); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+    return new TextEncoder().encode(decodeURIComponent(body)).buffer as ArrayBuffer;
+  }
+  const res = await fetch(url); if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.arrayBuffer();
+}
 
 function peaksFrom(buffer: AudioBuffer): Peaks {
   const n = Math.max(1, Math.ceil(buffer.duration / STEP));
@@ -37,6 +55,11 @@ export function peaksOf(url: string): Promise<Peaks | null> {
   const hit = cache.get(url); if (hit) return hit;
   const job = (async (): Promise<Peaks | null> => {
     try {
+      if (url.startsWith("data:")) {
+        const buf = await readBytes(url); if (buf.byteLength > MAX_BYTES) return null;
+        const ac = audioCtx(); if (!ac) return null;
+        return peaksFrom(await ac.decodeAudioData(buf));
+      }
       const res = await fetch(url); if (!res.ok) return null;
       const size = Number(res.headers.get("content-length") || 0); if (size > MAX_BYTES) return null;
       const buf = await res.arrayBuffer(); if (buf.byteLength > MAX_BYTES) return null;
@@ -48,7 +71,13 @@ export function peaksOf(url: string): Promise<Peaks | null> {
   cache.set(url, job);
   // 解码失败（并发解码太多 / 临时错误）不留缓存，下次还能重试；成功结果才长期缓存
   void job.then((pk) => { if (!pk && cache.get(url) === job) cache.delete(url); });
-  if (cache.size > MAX_ENTRIES) { const first = cache.keys().next().value; if (first && first !== url) cache.delete(first); }
+  // 超过上限只淘汰最久未用的其它条目（当前 URL 不淘汰）
+  if (cache.size > MAX_ENTRIES) {
+    for (const key of [...cache.keys()]) {
+      if (cache.size <= MAX_ENTRIES) break;
+      if (key !== url) cache.delete(key);
+    }
+  }
   return job;
 }
 
