@@ -29,18 +29,14 @@ import { isSplitNode } from "./SplitNode";
 import { keyHint } from "./shortcuts";
 import { ratioDisplayLabel, sourceBoxForNode, sourceSizeForTier, type RatioParams, type SourceBox } from "../originalRatio";
 import { fitSourceBox, isAdaptiveRatio } from "../mediaFit";
-import { ComboMenu } from "./combo";
 import { FloatMenuBar, FloatMenuButton, FloatMenuConfirmButton } from "./FloatMenu";
 import { Icon, type IconName } from "./Icon";
 import { AnimatedSendIcon } from "./AnimatedSendIcon";
 import { ITEMS, download, type AddNodeType } from "./menus";
 import { makeScriptNode } from "./scriptActions";
 import { saveNodeToLibrary } from "./Library";
-import { VendorLogo } from "./VendorLogo";
 import { ModalHead, openModal, openPop, closePop } from "./overlay";
-import { PromptExpandShell } from "./PromptPreview";
 import { PromptCollapseIcon, PromptFullscreenIcon } from "./PromptPreviewIcon";
-import { openModelCatalog } from "./ModelCatalog";
 import { togglePromptPresets } from "./PromptPresets";
 import { AiContentGeneratorIcon } from "./HugeAnimatedIcons";
 import { ThumbImg } from "./thumb";
@@ -64,6 +60,8 @@ import { sourceVideoOf } from "./TableViews";
 import { getParseSettings, parseMedia, parseMediaFrame, PARSE_TEMPLATES, setParseSettings, type ParseTemplate } from "./parseMedia";
 import { createSegRetake, replaceSourceWithTake, segRetakeOf, segRetakeReady, SegRetakeStrip, SEG_RETAKE_PH } from "./SegRetake";
 import type { CanvasStore } from "../store";
+import { openModelMenu } from "./ModelMenu";
+import { NodePanel, NodePanelTop, NodePanelPortal, PresetAction, SendAction } from "./NodePanel";
 
 /**
  * 停止窗口（10 秒）是按时间走的：生成中每秒重算一次按钮状态。
@@ -144,14 +142,14 @@ export function SelectionUI() {
         for (const sel of ["#zb", "#hint", "#orb", "[data-timeline-dock]"]) { const r = rectIn(sel); if (!r) continue; if (r.top > sr.top + sr.height * 0.5) bottomEdge = Math.min(bottomEdge, r.top - sr.top - 12); }
         bottomEdge = Math.max(topSafe + 120, bottomEdge);
         // 先按建议宽度量真实高度，再决定放置形态
-        const naturalW = Math.min(624, Math.max(300, sr.width - 24));
+        const naturalW = Math.min(640, Math.max(280, sr.width - 16));
         const wantW = naturalW + "px";
         if (gpEl.style.width !== wantW) gpEl.style.width = wantW;
         gpEl.style.maxHeight = ""; delete gpEl.dataset.docked;
         const gh = gpEl.offsetHeight || 168;
         let width = naturalW;
         const nodeTop0 = a.y - sr.top; const cardBottom0 = b.y - sr.top;
-        const panelEntry = gpEl.querySelector(".sn-panel")?.getAttribute("data-entry") || "";
+        const panelEntry = gpEl.querySelector(".gp-in")?.getAttribute("data-entry") || "";
         const panelExpanded = !!gpEl.querySelector(".sn-panel.expanded");
         const panelKey = panelEntry + ":" + (panelExpanded ? "1" : "0") + ":" + Math.round(gh);
         const allowPan = !scriptPanRef.current || scriptPanRef.current.id !== node.id || scriptPanRef.current.key !== panelKey;
@@ -836,15 +834,9 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     setExpanded(false);
   }, [doc, expanded, node.id]);
   /** 展开态把同一份 UI 经独立 portal 挂进 .cn-root；未展开留在原 #gp 里 */
-  const wrapPanel = (ui: React.ReactNode, video: boolean) => {
-    if (!expanded) return ui;
-    const host = typeof document !== "undefined" ? document.querySelector(".cn-root") || document.body : null;
-    if (!host) return null;
-    return createPortal(
-      <PromptExpandShell video={video} camOpen={camOpen} styleOpen={styleOpen} onClose={closeExpanded}>{ui}</PromptExpandShell>,
-      host,
-    );
-  };
+  const wrapPanel = (ui: React.ReactNode, video: boolean) => (
+    <NodePanelPortal expanded={expanded} video={video} camOpen={camOpen} styleOpen={styleOpen} onClose={closeExpanded}>{ui}</NodePanelPortal>
+  );
 
   const warns: string[] = [];
   if (!m) warns.push(`还没有可用的${TYPE_LABEL[kind]}模型，请在 设置 › 模型 里添加。`);
@@ -1168,10 +1160,11 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     gline.push(<span key="gp-bar1" className="gp-bar" />, seg("output", OUTPUT_MODES.find((o) => o[0] === (tp.output || "text"))![1], tp.output === "table" || tp.output === "storyboard"));
     if (!m || m.search) gline.push(gdot("c2"), <button key="gp-net" className={"gp-seg" + (tp.search ? " on" : "") + (!m ? " muted" : "")} data-seg="tsearch" disabled={!m} onClick={() => set({ search: !tp.search })}>联网{tp.search ? " 开" : ""}</button>);
   }
-  return wrapPanel(<>
-    <div className="gp-in">
-      <button className={"sq tipT" + (pick === node.id ? " on" : "")} data-p="pick" data-tip="从画布选择输入" onClick={() => { const on = pick !== node.id; if (expanded) closeExpanded(); store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" /></button>
-      <div className={"vp-strip" + (stripFade.left ? " is-fade-left" : "") + (stripFade.right ? " is-fade-right" : "")} ref={stripRef} onScroll={syncStripFade} role="group" aria-label="输入缩略图，可横向滑动查看更多">
+  return wrapPanel(
+    <NodePanel
+      top={<NodePanelTop
+        pick={{ active: pick === node.id, onClick: () => { const on = pick !== node.id; if (expanded) closeExpanded(); store.setUI({ pick: on ? node.id : null }); if (on) store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }, tip: "从画布选择输入" }}
+        strip={<>
         {ins.map((x) => { const src = srcOf(x.node); const cnt = refCounts.get(x.node.id) || 0; const runTip = unm.has(x.edge.id) ? " · 这次不会发送" : ""; return (
           <button key={x.edge.id} className={"sq chip-in" + " tipT" + (src || (x.node.kind === "group" && displaySrc(doc.nodes, x.node)) ? "" : " txt") + (displayIgnored(x) || unm.has(x.edge.id) ? " ignored" : "") + (unm.has(x.edge.id) ? " unref" : "")} data-chip={x.edge.id}
             data-tip={cnt ? `已引用 ${cnt} 次 · 再点插入一个` : "点一下，在提示词里 @ 引用（可重复）" + runTip} aria-label={unm.has(x.edge.id) ? `「${title(x.node)}」没有在提示词里 @ 引用，这次不会发送` : title(x.node)} draggable={false}
@@ -1180,44 +1173,47 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
             <span className="ord">{x.order + 1}</span>
             <span className="x" data-rm={x.edge.id} onPointerDown={(e) => { e.stopPropagation(); store.removeEdge(x.edge.id); afterInputsChanged(store, node.id); store.toast(`已移除输入「${title(x.node)}」`); }}><Icon name="x" size="xs" /></span>
           </button>); })}
-      </div>
-      <button className="sq tipT" data-p="addin" data-tip="添加输入" onClick={(e) => openPop(e.currentTarget, (close) => <>
-        <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
-        <button className="mi" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:upload", { detail: { at: { x: node.x - 360, y: node.y + 120 }, linkTo: node.id } })); }}><Icon name="upload" size="s" />上传图片</button>
-        <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库选择</button>
-      </>)}><Icon name="plus" size="s" /></button>
-      <span className="grow" />
-      {expanded ? (
-        <div className="gp-exp-tools">
-          <button className="pv-open tipB" data-p="copy-prompt" data-tip="复制提示词" aria-label="复制提示词" onClick={() => void copyPrompt()}>{copiedPrompt ? <Icon name="check" size="s" /> : <Icon name="copy" size="s" />}</button>
-          <button ref={expandBtnRef} className="pv-open tipB" data-p="preview" data-tip="收起节点编辑器" title="收起节点编辑器" aria-label="收起节点编辑器" onClick={closeExpanded}><PromptCollapseIcon size={16} /></button>
-        </div>
-      ) : (
-        <button ref={expandBtnRef} className="pv-open tipT" data-p="preview" data-tip="展开节点编辑器" title="展开节点编辑器" aria-label="展开节点编辑器" onClick={() => setExpanded(true)}><PromptFullscreenIcon size={16} /></button>
-      )}
-      {peekView}
-    </div>
-    <div className="gp-mid">
-      <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
+        </>}
+        stripRef={stripRef}
+        stripClass={(stripFade.left ? " is-fade-left" : "") + (stripFade.right ? " is-fade-right" : "")}
+        onStripScroll={syncStripFade}
+        add={{ tip: "添加输入", onClick: (e) => openPop(e.currentTarget, (close) => <>
+          <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ pick: node.id }); store.toast("点画布上的节点，把它连成这个节点的输入；Esc 结束"); }}><Icon name="cursor" size="s" />从画布选择</button>
+          <button className="mi" onClick={() => { close(); window.dispatchEvent(new CustomEvent("cn:upload", { detail: { at: { x: node.x - 360, y: node.y + 120 }, linkTo: node.id } })); }}><Icon name="upload" size="s" />上传图片</button>
+          <button className="mi" onClick={() => { close(); if (expanded) closeExpanded(); store.setUI({ drawer: "assets" }); window.dispatchEvent(new CustomEvent("cn:lib-link", { detail: node.id })); }}><Icon name="folder" size="s" />从素材库选择</button>
+        </>) }}
+        expanded={expanded}
+        expandBtnRef={expandBtnRef}
+        onExpand={() => setExpanded(true)}
+        onCollapse={closeExpanded}
+        onCopy={() => void copyPrompt()}
+        copied={copiedPrompt}
+        peekView={peekView}
+      />}
+      mid={<>
+        <PromptEditor ref={edRef} node={node} placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={send} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onSlash={kind === "image" ? (el) => slashMenu(el) : undefined} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />
       {tables.length ? (tables.some((x) => isScriptNode(x.node)) ? <ScriptBatchPanel node={node} /> : <BatchPanel node={node} />) : null}
       {unm.size ? <UnrefWarn node={node} ids={[...unm]} onAdd={() => commitPrompt(draft)} /> : null}
       {cloudBlockReason ? <div className="gp-warn cloud-block" role="alert"><Icon name="alert" size="s" /><span>{cloudBlockReason}</span></div> : null}
       {warns.map((w) => <div key={w} className="gp-warn"><Icon name="alert" size="s" /><span>{w}</span></div>)}
-    </div>
-    <div className="gp-foot">
-      {kind === "image" || kind === "text" ? <div className="gp-line" data-gline>{gline}</div> : null}
-      {foot.length ? <div className={"gp-opts" + (fit ? " fit" : "")} ref={optsRef}>{foot}</div> : null}
-      {/* 动作区四个独立元素（不再用一个药丸包住耗时+发送）：同一中线、间距 8、发送不压药丸 */}
-      <div className="gp-act">
-        <button className="mic" data-p="presets" data-tip="预设提示词" title="预设提示词" aria-label="预设提示词" onClick={(e) => { commitPrompt(draft); togglePromptPresets(ctl, node.id, e.currentTarget); }}><AiContentGeneratorIcon size={expanded ? 16 : 14} /></button>
+      </>}
+      line={kind === "image" || kind === "text" ? gline : undefined}
+      opts={foot.length ? foot : undefined}
+      optsRef={optsRef}
+      optsFit={fit}
+      act={<>
+        <PresetAction expanded={expanded} onClick={(e) => { commitPrompt(draft); togglePromptPresets(ctl, node.id, e.currentTarget); }} />
         <OptimizeButton node={node} draft={draft} setDraft={setDraft} className="mic opt" />
         {run ? <button className={"send busy" + (stop.allowed ? "" : " locked")} data-p="stop" title={stop.allowed ? "停止生成" : stop.reason} data-stop-locked={stop.allowed ? undefined : "1"} aria-disabled={stop.allowed ? undefined : "true"} onClick={() => stopNode(store, node.id)}><i className="ring"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /></svg></i><span className="sqr" /></button>
-          : <button className="send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={send}><AnimatedSendIcon size={expanded ? 17 : 16} /></button>}
-      </div>
-    </div>
+          : <SendAction onClick={send} disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} expanded={expanded} />}
+      </>}
+      extra={<>
     {kind === "image" && camOpen ? <CamLayer node={node} anchor={camRef.current} onClose={() => setCamOpen(false)} /> : null}
     {kind === "image" && styleOpen ? <StyleLayer node={node} onClose={() => setStyleOpen(false)} /> : null}
-  </>, false);
+      </>}
+    />,
+    false,
+  );
 }
 
 /**
@@ -1532,81 +1528,22 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   const cur = () => { const n = store.node(node.id)!; return { g: genOf(n), m: store.modelOf(n) as ModelSpec | undefined }; };
   const set = (patch: Record<string, unknown>) => store.patchGen(node.id, (gg) => ({ params: { ...gg.params, ...patch } as typeof gg.params }));
   if (k === "model") {
-    const list = store.modelsOf(kind);
-    const vendorOf = (x: ModelSpec) => x.vendor.trim() || "未命名供应商";
-    const vendors = [...new Set(list.map(vendorOf))];
-    // 供应商 → 平台 id（fetch-models / 清单外模型都按平台 id 记）
-    const providerIdOf = (vendor: string) => { const hit = list.find((x) => vendorOf(x) === vendor); return hit ? String(hit.id).split("::")[0] : ""; };
-    // 「全部可用模型」：按平台现拉一份上游 /v1/models 目录；挑中的模型只记进本机的清单外清单，
-    // 设置里的模型清单一个字都不改（要改去设置 → 拉取模型），移除后自动回到设置里那一份
-    const showCatalog = (vendor: string) => {
-      const providerId = providerIdOf(vendor);
-      if (!providerId) return;
-      openModelCatalog({
-        anchor, providerId, providerName: vendor, kind, models: store.modelsOf(kind),
-        onBack: () => showModels(vendor),
-        onPick: (pick) => {
-          void (async () => {
-            await store.reloadModels();
-            if (pick.type === "remove") {
-              // 移除的正好是当前节点的模型：不能把节点留在一个已经不在清单里的 id 上
-              const live = store.node(node.id);
-              if (live && !store.modelOf(live)) {
-                const fallback = store.defaultModel(kind);
-                if (fallback) store.patchGen(node.id, (gg) => ({ params: clampParams(kind, gg.params, fallback) }));
-              }
-              return;
-            }
-            if (pick.kind !== kind) {
-              // 内置清单里两种节点都能加：加的是另一种节点才用得上的模型时，只入清单、不动当前节点
-              store.toast("已加入" + TYPE_LABEL[pick.kind] + "模型清单：" + pick.model + "，换到" + TYPE_LABEL[pick.kind] + "节点就能选");
-              return;
-            }
-            const spec = store.modelsOf(kind).find((x) => x.id === pick.provider + "::" + pick.model);
-            if (!spec) return;
-            store.rememberModel(kind, spec.id);
-            store.patchGen(node.id, (gg) => ({ params: clampParams(kind, gg.params, spec) }));
-            if (kind === "video") afterInputsChanged(store, node.id);
-          })();
-        },
-      });
-    };
-    const showModels = (vendor: string) => openPop(anchor, (close) => <ComboMenu
-      autoFocus
-      empty={<span>{list.filter((x) => vendorOf(x) === vendor).length ? "没有匹配的模型" : "这个供应商还没有模型"}</span>}
-      footer={kind === "image" || kind === "video" ? <button className="mi" data-model-all onClick={() => showCatalog(vendor)}><Icon name="download" size="s" /><span style={{ flex: 1 }}>全部可用模型<span className="d">从 {vendor} 拉一份上游目录，只加进这台设备的可选清单</span></span></button> : undefined}
-      header={<>
-        <button className="mi" data-model-back aria-label="返回供应商列表" onClick={showProviders}><Icon name="left" size="s" /><span style={{ flex: 1 }}>{vendor}<span className="d">返回供应商列表</span></span></button>
-        <div className="msep" />
-      </>}
-      itemAttrs={(x) => ({ "data-v": x.id })}
-      itemClassName={(x) => "mi combo-item" + (x.id === cur().m?.id ? " on" : "")}
-      items={list.filter((x) => vendorOf(x) === vendor)}
-      label={(x) => x.name}
-      onPick={(x) => { close(); store.rememberModel(kind, x.id); store.patchGen(node.id, (gg) => ({ params: clampParams(kind, gg.params, x) })); if (kind === "video") afterInputsChanged(store, node.id); }}
-      renderItem={(x) => <><VendorLogo name={x.vendor} model={x.name} size={14} /><span style={{ flex: 1 }}><span style={{ display: "flex", gap: 6, alignItems: "center" }}>{x.name}{x.tags.map((t) => <span key={t} className={"tag" + (t === "NEW" ? " new" : "")}>{t}</span>)}{x.specSource === "guess" ? <span className="tag" data-spec-source="guess" title="服务商没有提供该模型的参数规格，下面的比例 / 档位 / 选项是按模型名推断的，以实际生成为准">未验证</span> : null}{x.capsUnverified ? <span className="tag" data-spec-source="stale" title="能力表（/api/model-caps）这次超时没拿到：下面的参数是按模型名兜底的，后台拿到后会重载">能力未校验</span> : null}{x.refsInferred ? <span className="tag" data-refs-inferred title="服务商没有声明参考图上限：面板按保守值处理，实际能力以服务端为准">参考图未验证</span> : null}{x.extra ? <span className="tag" data-model-origin="extra" title="在这台设备的下拉里加的：设置里的模型清单没有它，删掉本地记录即还原">清单外</span> : x.unlisted ? <span className="tag" data-model-origin="builtin" title="后端有该模型的参数规格，但没登记进「设置 → API」的模型清单">内置</span> : null}</span>
-        {kind === "video" ? <span className="mtags">{x.res?.length && !x.tags.some((t) => t.toLowerCase() === x.res![x.res!.length - 1].toLowerCase()) ? <span className="tag">{x.res[x.res.length - 1]}</span> : null}{x.durs?.length ? <span className="tag tnum">{videoDurationTagLabel(x.durs)}</span> : null}{x.audio ? <span className="tag"><Icon name="audio" size="xs" /></span> : null}<span className="tag">{(x.modes || []).length} 种方式</span></span> : null}
-        <span className="d">{x.vendor}{kind === "image" ? ` · ${x.i2i ? "最多 " + x.maxRefs + " 张参考图" + (x.refsInferred ? "（上限未验证）" : "") : "仅文生图"}` : kind === "video" ? "" : kind === "text" ? (x.vision === false ? " · 不读图" : "") : ""}{x.specSource === "guess" ? " · 参数按名字推断" : ""}</span></span></>}
-      searchPlaceholder="搜索模型"
-      searchable
-    />, "up", "left", "model-pop combo-pop");
-    const currentModel = cur().m;
-    const currentVendor = currentModel ? vendorOf(currentModel) : "";
-    const showProviders = () => openPop(anchor, (close) => <ComboMenu
-      autoFocus
-      empty={<span>还没有配置{TYPE_LABEL[kind]}模型</span>}
-      footer={ctl.host.openModelSettings ? <button className="mi" onClick={() => { close(); ctl.host.openModelSettings!(); }}><Icon name="settings" size="s" />模型设置</button> : undefined}
-      header={<div className="mh">{TYPE_LABEL[kind]}模型 · 选择供应商</div>}
-      itemAttrs={(vendor) => ({ "data-vendor": vendor })}
-      itemClassName={(vendor) => "mi combo-item" + (vendor === currentVendor ? " on" : "")}
-      items={vendors}
-      label={(vendor) => vendor}
-      onPick={(vendor) => showModels(vendor)}
-      renderItem={(vendor) => <><VendorLogo name={vendor} size={16} /><span style={{ flex: 1 }}>{vendor}<span className="d">{list.filter((x) => vendorOf(x) === vendor).length} 个模型</span></span>{vendor === currentVendor ? null : <Icon name="right" size="s" />}</>}
-      searchPlaceholder="搜索供应商"
-      searchable
-    />, "up", "left", "model-pop combo-pop");
-    return showProviders();
+    openModelMenu({
+      ctl, kind, anchor,
+      getCurrentId: () => { const live = store.node(node.id); return live ? store.modelOf(live)?.id : undefined; },
+      onCurrentRemoved: () => {
+        const live = store.node(node.id);
+        if (live && !store.modelOf(live)) {
+          const fallback = store.defaultModel(kind);
+          if (fallback) store.patchGen(node.id, (gg) => ({ params: clampParams(kind, gg.params, fallback) }));
+        }
+      },
+      onPick: (spec) => {
+        store.patchGen(node.id, (gg) => ({ params: clampParams(kind, gg.params, spec) }));
+        if (kind === "video") afterInputsChanged(store, node.id);
+      },
+    });
+    return;
   }
   const { m } = cur();
   // 没配置模型：仍把同一套控件渲染出来（灰显），顶部保留引导 + 「打开模型设置」；有模型时行为不变。

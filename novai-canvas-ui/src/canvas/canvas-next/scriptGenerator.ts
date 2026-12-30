@@ -11,6 +11,8 @@ import { uid, type GenKind, type ModelSpec } from './model';
 export const SCRIPT_MARK = 'scriptGenerator';
 export const SCRIPT_VERSION = 1;
 export const SCRIPT_LIMITS = { shots: 500, assets: 200, text: 20000, prompt: 20000, name: 80 };
+/** 单次文本模型请求实际能带的参考图上限（与 callTableLlm 的上限一致；超限显式报错，不静默截断） */
+export const SCRIPT_REF_LIMIT = 8;
 export type ScriptEntry = 'script' | 'character' | 'manual';
 export type ScriptStage = 1 | 2 | 3;
 export type ScriptPromptSource = 'ai' | 'local' | 'manual';
@@ -44,13 +46,15 @@ export type ScriptAssetKind = 'character' | 'scene' | 'prop';
 export const SCRIPT_ASSET_KINDS: Array<[ScriptAssetKind, string]> = [['character', '角色'], ['scene', '场景'], ['prop', '道具']];
 export type ScriptAsset = { id: string; kind: ScriptAssetKind; name: string; description: string; image: string; sourceNodeId?: string; createdAt?: number; updatedAt?: number; };
 export type PromptSuggestion = { shotId: string; staticPrompt?: string; videoPrompt?: string; base: string; beforeStatic: string; beforeVideo: string; createdAt: number; };
-export type PendingReplace = { shots: ScriptShot[]; entry: ScriptEntry; createdAt: number; sourceText?: string; };
+export type PendingReplace = { shots: ScriptShot[]; entry: ScriptEntry; createdAt: number; sourceText?: string; character?: ScriptCharacter; };
 export type ScriptGenerationState = { status: 'idle' | 'running' | 'failed'; error?: string; entry?: ScriptEntry; startedAt?: number; };
 export type ScriptAiRun = { status: 'idle' | 'running' | 'failed' | 'done'; error?: string; shotIds: string[]; model?: string; at?: number; };
 export type ScriptCharacter = { name: string; description: string; image: string; sourceNodeId?: string; useDescriptionOnly?: boolean; assetId?: string; };
 export type ScriptGeneratorData = {
   kind: 'scriptGenerator'; version: 1; title: string;
   entry: ScriptEntry; sourceScript: string; requirement: string; character: ScriptCharacter;
+  /** 文字模式下用户明确选择「仅发送文字」：参考图不随请求发送 */
+  ignoreRefs?: boolean;
   refs: string[]; model: string; stage: ScriptStage; activeShotId: string;
   shots: ScriptShot[]; assets: ScriptAsset[]; suggestions: Record<string, PromptSuggestion>;
   split: ScriptGenerationState; pendingReplace: PendingReplace | null; aiRun: ScriptAiRun | null;
@@ -144,6 +148,10 @@ function normSuggestion(raw: unknown, shotId: string): PromptSuggestion | null {
   if (staticPrompt === undefined && videoPrompt === undefined) return null;
   return { shotId: shotId || str(r.shotId, 80), ...(staticPrompt !== undefined ? { staticPrompt } : {}), ...(videoPrompt !== undefined ? { videoPrompt } : {}), base: str(r.base, SCRIPT_LIMITS.text), beforeStatic: str(r.beforeStatic, SCRIPT_LIMITS.prompt), beforeVideo: str(r.beforeVideo, SCRIPT_LIMITS.prompt), createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : now() };
 }
+function normCharacter(raw: unknown): ScriptCharacter {
+  const charRaw = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+  return { name: str(charRaw.name, 80), description: str(charRaw.description, 4000), image: str(charRaw.image, 4000), ...(typeof charRaw.sourceNodeId === 'string' && charRaw.sourceNodeId ? { sourceNodeId: str(charRaw.sourceNodeId, 80) } : {}), ...(bool(charRaw.useDescriptionOnly) ? { useDescriptionOnly: true } : {}), ...(typeof charRaw.assetId === 'string' && charRaw.assetId ? { assetId: str(charRaw.assetId, 80) } : {}) };
+}
 /** 归一化并保留所有脚本字段：保存 / 重载往返不丢 data.scriptGenerator。 */
 export function normalizeScriptGenerator(raw: unknown): ScriptGeneratorData | null {
   if (!isScriptGeneratorData(raw)) return null;
@@ -156,8 +164,7 @@ export function normalizeScriptGenerator(raw: unknown): ScriptGeneratorData | nu
       const s = normSuggestion(v, k); if (s) suggestions[k] = s;
     }
   }
-  const charRaw = r.character && typeof r.character === 'object' ? r.character as Record<string, unknown> : {};
-  const character: ScriptCharacter = { name: str(charRaw.name, 80), description: str(charRaw.description, 4000), image: str(charRaw.image, 4000), ...(typeof charRaw.sourceNodeId === 'string' && charRaw.sourceNodeId ? { sourceNodeId: charRaw.sourceNodeId.slice(0, 80) } : {}), ...(bool(charRaw.useDescriptionOnly) ? { useDescriptionOnly: true } : {}), ...(typeof charRaw.assetId === 'string' && charRaw.assetId ? { assetId: charRaw.assetId.slice(0, 80) } : {}) };
+  const character: ScriptCharacter = normCharacter(r.character);
   const splitRaw = r.split && typeof r.split === 'object' ? r.split as Record<string, unknown> : {};
   const splitStatus = splitRaw.status === 'running' || splitRaw.status === 'failed' || splitRaw.status === 'idle' ? splitRaw.status : 'idle';
   const split: ScriptGenerationState = { status: splitStatus, ...(typeof splitRaw.error === 'string' && splitRaw.error ? { error: splitRaw.error.slice(0, 2000) } : {}), ...(splitRaw.entry ? { entry: entryOf(splitRaw.entry) } : {}), ...(Number.isFinite(Number(splitRaw.startedAt)) ? { startedAt: Number(splitRaw.startedAt) } : {}) };
@@ -165,7 +172,7 @@ export function normalizeScriptGenerator(raw: unknown): ScriptGeneratorData | nu
   if (r.pendingReplace && typeof r.pendingReplace === 'object') {
     const pr = r.pendingReplace as Record<string, unknown>;
     const ps = (Array.isArray(pr.shots) ? pr.shots : []).slice(0, SCRIPT_LIMITS.shots).map((x, i) => normShot(x, i)).filter((x): x is ScriptShot => !!x);
-    if (ps.length) pendingReplace = { shots: ps, entry: entryOf(pr.entry), createdAt: Number.isFinite(Number(pr.createdAt)) ? Number(pr.createdAt) : now(), ...(typeof pr.sourceText === 'string' ? { sourceText: pr.sourceText.slice(0, SCRIPT_LIMITS.text) } : {}) };
+    if (ps.length) pendingReplace = { shots: ps, entry: entryOf(pr.entry), createdAt: Number.isFinite(Number(pr.createdAt)) ? Number(pr.createdAt) : now(), ...(typeof pr.sourceText === 'string' ? { sourceText: pr.sourceText.slice(0, SCRIPT_LIMITS.text) } : {}), ...(pr.character && typeof pr.character === 'object' ? { character: normCharacter(pr.character) } : {}) };
   }
   const aiRaw = r.aiRun && typeof r.aiRun === 'object' ? r.aiRun as Record<string, unknown> : null;
   const aiRun: ScriptAiRun | null = aiRaw ? { status: aiRaw.status === 'running' || aiRaw.status === 'failed' || aiRaw.status === 'done' ? aiRaw.status : 'idle', ...(typeof aiRaw.error === 'string' && aiRaw.error ? { error: aiRaw.error.slice(0, 2000) } : {}), shotIds: arrStr(aiRaw.shotIds, 100), ...(typeof aiRaw.model === 'string' && aiRaw.model ? { model: aiRaw.model.slice(0, 200) } : {}), ...(Number.isFinite(Number(aiRaw.at)) ? { at: Number(aiRaw.at) } : {}) } : null;
@@ -174,6 +181,7 @@ export function normalizeScriptGenerator(raw: unknown): ScriptGeneratorData | nu
   return {
     kind: 'scriptGenerator', version: 1, title,
     entry: entryOf(r.entry), sourceScript: str(r.sourceScript, SCRIPT_LIMITS.text), requirement: str(r.requirement, SCRIPT_LIMITS.text), character,
+    ...(bool(r.ignoreRefs) ? { ignoreRefs: true } : {}),
     refs: arrStr(r.refs), model: str(r.model, 200), stage: stageOf(r.stage), activeShotId: shots.some((s) => s.id === activeShotId) ? activeShotId : (shots[0]?.id || ''),
     shots, assets, suggestions, split, pendingReplace, aiRun,
     createdAt: Number.isFinite(Number(r.createdAt)) ? Number(r.createdAt) : now(), updatedAt: Number.isFinite(Number(r.updatedAt)) ? Number(r.updatedAt) : now(),
@@ -476,22 +484,25 @@ export function dismissSuggestion(script: ScriptGeneratorData, shotId: string): 
   const suggestions = { ...script.suggestions }; delete suggestions[shotId];
   return { ...script, suggestions, updatedAt: now() };
 }
-export function replaceShots(script: ScriptGeneratorData, shots: ScriptShot[], entry: ScriptEntry, sourceText?: string): ScriptGeneratorData {
+export function replaceShots(script: ScriptGeneratorData, shots: ScriptShot[], entry: ScriptEntry, sourceText?: string, characterSnapshot?: ScriptCharacter): ScriptGeneratorData {
   const t = now(); let assets = script.assets.slice();
-  let character = script.character;
+  // 结果来源用提交时快照（建 / 更角色资产），当前草稿保持用户后来写的内容，不被旧请求回滚
+  const liveCharacter = script.character;
+  const sourceCharacter = entry === 'character' ? (characterSnapshot || liveCharacter) : liveCharacter;
+  let character = liveCharacter;
   const normalized = shots.map((s) => newShot({ ...s, id: s.id || uid('shot') }));
   if (entry === 'character') {
-    const hasInfo = !!character.description.trim() || !!character.image;
+    const hasInfo = !!sourceCharacter.description.trim() || !!sourceCharacter.image;
     if (hasInfo) {
-      let asset = character.assetId ? assets.find((a) => a.id === character.assetId) : undefined;
+      let asset = sourceCharacter.assetId ? assets.find((a) => a.id === sourceCharacter.assetId) : undefined;
       if (!asset) {
-        asset = newAsset('character', { id: character.assetId || uid('asset'), name: character.name.trim() || '角色', description: character.description.trim(), image: character.image });
+        asset = newAsset('character', { id: sourceCharacter.assetId || uid('asset'), name: sourceCharacter.name.trim() || '角色', description: sourceCharacter.description.trim(), image: sourceCharacter.image });
         assets = [...assets, asset];
       } else {
-        asset = { ...asset, name: character.name.trim() || asset.name, description: character.description.trim() || asset.description, image: character.image || asset.image, updatedAt: t };
+        asset = { ...asset, name: sourceCharacter.name.trim() || asset.name, description: sourceCharacter.description.trim() || asset.description, image: sourceCharacter.image || asset.image, updatedAt: t };
         assets = assets.map((a) => (a.id === asset!.id ? asset! : a));
       }
-      character = { ...character, assetId: asset.id };
+      character = { ...liveCharacter, assetId: asset.id };
       normalized.forEach((s) => { if (!s.assetIds.includes(asset!.id)) s.assetIds.push(asset!.id); });
     }
   }
@@ -503,20 +514,30 @@ export function buildReplacePreview(script: ScriptGeneratorData, shots: ScriptSh
   return { oldCount: script.shots.length, newCount: shots.length, changed: rows.filter((r) => r.state !== 'same').length, kept: rows.filter((r) => r.state === 'same').length, rows };
 }
 /* ---------- 提示词构造（供 scriptAi 调用） ---------- */
-export function splitPrompt(script: ScriptGeneratorData, entry: ScriptEntry): string {
-  const source = entry === 'character' ? script.sourceScript.trim() : (script.sourceScript.trim() || script.requirement.trim());
-  const reqRaw = script.requirement.trim();
-  const req = reqRaw && reqRaw !== source ? reqRaw : '';
-  const charText = [script.character.name.trim() ? `角色名：${script.character.name.trim()}` : '', script.character.description.trim() ? `角色设定：${script.character.description.trim()}` : ''].filter(Boolean).join('\n');
-  const refs = entry === 'character' ? (script.character.image ? '已附角色参考图。' : script.character.useDescriptionOnly ? '当前仅使用角色文字描述，不依赖参考图。' : '') : script.refs.length ? `已附 ${script.refs.length} 张参考图，可用于保持主体与氛围一致。` : '';
-  const task = entry === 'character' ? '根据角色设定与故事要求拆分分镜脚本' : '把剧本或故事要求拆分成可拍摄的分镜脚本';
+/** 当前入口可见的草稿：剧本只看 sourceScript，角色只看 requirement，绝不回落到另一模式的隐藏字段 */
+export function scriptVisibleDraft(script: ScriptGeneratorData, entry: ScriptEntry = script.entry): string {
+  return entry === 'character' ? script.requirement.trim() : script.sourceScript.trim();
+}
+export type ScriptPromptSnapshot = { draft?: string; character?: ScriptCharacter; imageCount?: number };
+export function splitPrompt(script: ScriptGeneratorData, entry: ScriptEntry, snapshot: ScriptPromptSnapshot = {}): string {
+  const mode: 'script' | 'character' = entry === 'character' ? 'character' : 'script';
+  const source = (snapshot.draft !== undefined ? snapshot.draft : scriptVisibleDraft(script, mode)).trim();
+  const character = snapshot.character || script.character;
+  const charText = [character.name.trim() ? `角色名：${character.name.trim()}` : '', character.description.trim() ? `角色设定：${character.description.trim()}` : ''].filter(Boolean).join('\n');
+  const imageCount = snapshot.imageCount !== undefined
+    ? Math.max(0, snapshot.imageCount)
+    : (mode === 'character' ? (character.image && !character.useDescriptionOnly ? 1 : 0) : (script.ignoreRefs ? 0 : script.refs.length));
+  const refs = mode === 'character'
+    ? (imageCount > 0 ? '已附角色参考图。' : '当前仅使用角色文字描述，不依赖参考图。')
+    : (imageCount > 0 ? `已附 ${imageCount} 张参考图，可用于保持主体与氛围一致。` : '');
+  const task = mode === 'character' ? '根据角色设定与故事要求拆分分镜脚本' : '把剧本或故事要求拆分成可拍摄的分镜脚本';
   return [
     `请${task}。只输出 JSON，不要解释，不要 Markdown。格式：{"shots":[{"duration":"5","description":"画面描述","shotSize":"中景","lighting":"光影氛围","dialogue":"对白或旁白","sound":"音效","camera":"运镜"}]}。`,
     '每个镜头必须有具体画面描述（主体、动作、环境、构图），时长写正数秒；景别可用远景/全景/中景/近景/特写，运镜可用推/拉/摇/跟拍/俯拍/仰拍或自由描述。',
     '对白或旁白、音效只写在对应字段，不要把整行文字堆进画面描述里。镜头数按内容合理拆分，不要漏掉关键动作。',
-    source ? `原始剧本 / 故事：\n${source}` : '原始剧本 / 故事：未提供，请根据下方故事要求创作。',
-    entry === 'character' ? `角色信息：\n${charText || '未提供角色文字设定'}` : '',
-    req ? `本次故事要求：\n${req}` : '', refs,
+    mode === 'character' ? (source ? `故事要求：\n${source}` : '故事要求：未提供。') : (source ? `原始剧本 / 故事：\n${source}` : '原始剧本 / 故事：未提供。'),
+    mode === 'character' ? `角色信息：\n${charText || '未提供角色文字设定'}` : '',
+    refs,
   ].filter(Boolean).join('\n\n');
 }
 export function optimizePrompt(script: ScriptGeneratorData, shots: ScriptShot[], withImages: boolean): string {
@@ -533,5 +554,5 @@ export function optimizePrompt(script: ScriptGeneratorData, shots: ScriptShot[],
 }
 
 export function quoteInputsForScript(script: ScriptGeneratorData): { prompt: string } {
-  return { prompt: script.sourceScript.trim() || script.requirement.trim() || '' };
+  return { prompt: scriptVisibleDraft(script) };
 }

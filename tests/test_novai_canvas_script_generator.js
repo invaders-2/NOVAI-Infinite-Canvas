@@ -238,4 +238,44 @@ console.log('[10] CSV 导出保留中文 / 多行 / 引号');
   ok(csv.startsWith('镜号,时长,画面描述'), '首行列名');
 }
 
+
+console.log('[11] 草稿隔离 / 提交快照 / 参考图上限');
+{
+  const s = { ...sg.emptyScriptGenerator(), entry: 'character', requirement: '火星故事', sourceScript: '雨中的小猫', character: { name: '阿青', description: '短发', image: '/assets/char.png' }, refs: ['/assets/a.png'] };
+  const scriptPrompt = sg.splitPrompt(s, 'script', { imageCount: 0 });
+  ok(scriptPrompt.includes('雨中的小猫'), '剧本提示词使用当前剧本草稿');
+  ok(!scriptPrompt.includes('火星故事') && !scriptPrompt.includes('短发'), '剧本提示词不含角色模式隐藏字段');
+  ok(!/已附 \d+ 张参考图/.test(scriptPrompt), '未传图片时不声称已附参考图');
+  ok(sg.splitPrompt(s, 'script').includes('已附 1 张参考图'), '默认按当前 refs 计数，仍只描述发送的图片');
+  const scriptPrompt5 = sg.splitPrompt(s, 'script', { imageCount: 5 });
+  ok(scriptPrompt5.includes('已附 5 张参考图'), '提示词只描述实际发送的图片数');
+  const charPrompt = sg.splitPrompt(s, 'character', { imageCount: 0 });
+  ok(charPrompt.includes('火星故事') && charPrompt.includes('短发'), '角色提示词含角色设定与故事要求');
+  ok(!charPrompt.includes('雨中的小猫'), '角色提示词不含剧本隐藏字段');
+  ok(charPrompt.includes('仅使用角色文字描述') && !charPrompt.includes('已附角色参考图'), '角色纯文字不声称附角色图');
+  ok(sg.splitPrompt(s, 'character', { imageCount: 1 }).includes('已附角色参考图'), '角色图随请求时说明已附角色参考图');
+  eq(sg.scriptVisibleDraft(s, 'script'), '雨中的小猫', '可见草稿按剧本模式取');
+  eq(sg.scriptVisibleDraft(s, 'character'), '火星故事', '可见草稿按角色模式取');
+  eq(sg.quoteInputsForScript({ ...s, entry: 'script' }).prompt, '雨中的小猫', '报价输入的提示词只用当前模式可见草稿');
+  eq(sg.quoteInputsForScript(s).prompt, '火星故事', '角色模式下报价输入只取角色要求');
+  const snapPrompt = sg.splitPrompt({ ...s, requirement: '后来改的要求', sourceScript: '后来改的剧本' }, 'script', { draft: '提交时剧本', imageCount: 0 });
+  ok(snapPrompt.includes('提交时剧本') && !snapPrompt.includes('后来改的剧本'), 'prompt 使用提交时快照而非后来改为的数据');
+  const norm = sg.normalizeScriptGenerator({ ...s, ignoreRefs: true });
+  eq(norm.ignoreRefs, true, 'ignoreRefs 归一化保留');
+  ok(!sg.splitPrompt({ ...s, ignoreRefs: true }, 'script').includes('已附'), '仅发送文字时不声称附图');
+  eq(sg.SCRIPT_REF_LIMIT, 8, '参考图上限与 callTableLlm 一致');
+  const pending = sg.normalizeScriptGenerator({ ...s, pendingReplace: { shots: [{ duration: '5', description: '新镜头' }], entry: 'character', createdAt: 123, sourceText: '火星故事', character: { name: '阿青', description: '短发', image: '', useDescriptionOnly: true } } });
+  ok(pending.pendingReplace && pending.pendingReplace.sourceText === '火星故事' && pending.pendingReplace.character && pending.pendingReplace.character.description === '短发' && pending.pendingReplace.character.useDescriptionOnly === true, 'pendingReplace 归一化保留来源快照');
+  eq(pending.pendingReplace.createdAt, 123, 'pendingReplace.createdAt 保留');
+  const confirmed = sg.replaceShots({ ...s, requirement: '后来改的要求', character: { ...s.character, description: '后来改的长发' } }, pending.pendingReplace.shots, pending.pendingReplace.entry, pending.pendingReplace.sourceText, pending.pendingReplace.character);
+  eq(confirmed.entry, 'character', '确认替换沿用提交时入口');
+  eq(confirmed.character.description, '后来改的长发', '确认替换不回滚后来编辑的角色草稿');
+  eq(confirmed.shots[0].description, '新镜头', '确认替换写入候选镜头');
+  ok(confirmed.assets.some((a) => a.kind === 'character' && a.description === '短发'), '角色资产来自提交时快照');
+  eq(confirmed.requirement, '后来改的要求', '确认替换不回滚用户后来编辑的草稿');
+  const scriptReplace = sg.replaceShots({ ...s, entry: 'script', character: { ...s.character, description: '后来改的长发' } }, pending.pendingReplace.shots, 'script', '雨中的小猫', pending.pendingReplace.character);
+  eq(scriptReplace.character.description, '后来改的长发', '剧本替换确认不回滚后来改的角色草稿');
+  eq(scriptReplace.entry, 'script', '剧本替换确认沿用剧本入口');
+}
+
 console.log('\n[PASS] 独立脚本生成器纯函数回归：全部通过');

@@ -11,12 +11,14 @@ import { useCtl } from "./ctx";
 import { AiEditingIcon } from "./HugeAnimatedIcons";
 import { keyHint } from "./shortcuts";
 
-export function OptimizeButton({ node, draft, setDraft, className }: { node: CanvasNode; draft: string; setDraft: (v: string) => void; className: string }) {
+type OptimizeOverride = { busy: boolean; disabled?: boolean; onClick: () => void; tip?: string; ariaLabel?: string };
+export function OptimizeButton({ node, draft, setDraft, className, override }: { node: CanvasNode; draft: string; setDraft: (v: string) => void; className: string; override?: OptimizeOverride }) {
   const { store } = useCtl();
   // busy 跟着注册表走：切回这个节点时任务还在，按钮就还是「停止优化」
-  const busy = useSyncExternalStore(subscribeOptimizeTasks, () => isOptimizing(node.id), () => false);
+  const taskBusy = useSyncExternalStore(subscribeOptimizeTasks, () => isOptimizing(node.id), () => false);
+  const busy = override ? override.busy : taskBusy;
   useEffect(() => {
-    if (!busy) return;
+    if (override || !taskBusy) return;
     const detach = attachOptimizeView(node.id, setDraft);
     // GenPanel 挂载时会用 store 里的提示词重置本地草稿（父组件的效果在子组件之后执行），
     // 微任务里再补一次，切回来看到的是正在生成的文本而不是旧提示词
@@ -25,14 +27,16 @@ export function OptimizeButton({ node, draft, setDraft, className }: { node: Can
       if (latest !== undefined && isOptimizing(node.id)) setDraft(latest);
     });
     return detach;
-  }, [busy, node.id, setDraft]);
+  }, [override, taskBusy, node.id, setDraft]);
 
   const run = () => {
+    if (override) { if (!override.disabled) override.onClick(); return; }
     if (isOptimizing(node.id)) { cancelOptimize(node.id); return; }
     startOptimize(store, node.id, { draft, view: setDraft, undoHint: keyHint("undo") });
   };
-
-  return <button className={className + " tipT" + (busy ? " busy" : "")} data-p="optimize" data-tip={busy ? "停止优化" : "优化提示词"} aria-label={busy ? "停止优化" : "优化提示词"} onClick={run}>
+  const tip = override ? (override.tip || (busy ? "正在优化当前草稿" : "优化当前草稿")) : (busy ? "停止优化" : "优化提示词");
+  const ariaLabel = override ? (override.ariaLabel || tip) : (busy ? "停止优化" : "优化提示词");
+  return <button className={className + " tipT" + (busy ? " busy" : "")} data-p="optimize" data-tip={tip} aria-label={ariaLabel} disabled={override?.disabled} onClick={run}>
     {busy ? <i className="opt-spin" /> : <AiEditingIcon size={14} />}
   </button>;
 }

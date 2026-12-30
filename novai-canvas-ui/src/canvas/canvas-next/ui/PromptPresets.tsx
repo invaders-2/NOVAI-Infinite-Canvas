@@ -35,15 +35,18 @@ function capAt(anchor: Element): { dir: "up" | "down"; cap: number } {
   return above >= below ? { dir: "up", cap: fit(Math.max(160, above)) } : { dir: "down", cap: fit(Math.max(160, below)) };
 }
 
+/** 非生成节点（脚本生成器的当前草稿）复用同一预设面板：由调用方给出当前文本与写回方式 */
+export type PresetTarget = { getText: () => string; setText: (next: string) => void };
+
 /** 节点编辑器里的那颗 icon：开着就关，关了就贴 icon 的上方打开列表面板 */
-export function togglePromptPresets(ctl: Ctl, nodeId: string, anchor: HTMLElement) {
+export function togglePromptPresets(ctl: Ctl, nodeId: string, anchor: HTMLElement, target?: PresetTarget) {
   const existing = document.querySelector("#pop.preset-pop");
   if (existing && !existing.classList.contains("closing")) { closePop(); return; }
   const { dir, cap } = capAt(anchor);
-  openPop(anchor, (close) => <PresetPanel ctl={ctl} nodeId={nodeId} anchor={anchor} onClose={close} />, dir, "center", "preset-pop", cap);
+  openPop(anchor, (close) => <PresetPanel ctl={ctl} nodeId={nodeId} anchor={anchor} onClose={close} target={target} />, dir, "center", "preset-pop", cap);
 }
 
-function PresetPanel({ ctl, nodeId, anchor, onClose }: { ctl: Ctl; nodeId: string; anchor: HTMLElement; onClose: () => void }) {
+function PresetPanel({ ctl, nodeId, anchor, onClose, target }: { ctl: Ctl; nodeId: string; anchor: HTMLElement; onClose: () => void; target?: PresetTarget }) {
   const store = ctl.store;
   const [items, setItems] = useState<PromptPreset[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
@@ -77,12 +80,14 @@ function PresetPanel({ ctl, nodeId, anchor, onClose }: { ctl: Ctl; nodeId: strin
     return () => { alive = false; };
   }, [reloadKey]);
 
-  /** 点行 = 套用：直接写进打开这个面板的节点（空提示词直接填、非空换行追加） */
+  /** 点行 = 套用：直接写进打开这个面板的节点（空提示词直接填、非空换行追加）；脚本节点用当前草稿适配器 */
   const apply = (preset: PromptPreset) => {
     const node = store.node(nodeId);
-    if (!node || !isGenKind(node.kind)) { store.toast("这个节点已经不在了，没法套用预设"); return; }
-    const current = genOf(node).prompt || "";
-    store.patchGen(node.id, { prompt: current.trim() ? current.trimEnd() + "\n" + preset.prompt : preset.prompt }, { history: true });
+    if (!node || (!target && !isGenKind(node.kind))) { store.toast("这个节点已经不在了，没法套用预设"); return; }
+    const current = target ? target.getText() : (genOf(node).prompt || "");
+    const next = current.trim() ? current.trimEnd() + "\n" + preset.prompt : preset.prompt;
+    if (target) target.setText(next);
+    else store.patchGen(node.id, { prompt: next }, { history: true });
     store.toast(`已套用预设「${preset.title}」`);
     ctl.focusPrompt();
   };

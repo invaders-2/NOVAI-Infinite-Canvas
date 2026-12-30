@@ -71,6 +71,22 @@ async function shotBoth(page, name, adjust) { for (const vp of [{ key: '1280', w
 async function editCell(page, shotId, field, value) { const c = page.locator(`[data-script-cell="${shotId}:${field}"]`).first(); await c.click(); await page.locator('[data-script-cell-editor]').waitFor({ state: 'visible', timeout: 5000 }); await page.waitForFunction(() => document.activeElement && document.activeElement.matches('[data-script-cell-input]')); await page.locator('[data-script-cell-input]').fill(value); await page.locator('[data-script-cell-save]').click(); await page.locator('[data-script-cell-editor]').waitFor({ state: 'detached', timeout: 5000 }); }
 async function pickPreset(page, shotId, field, value) { await page.locator(`[data-script-preset-cell="${shotId}:${field}"]`).click(); await page.locator(`#pop [data-script-presets="${field}"]`).waitFor({ state: 'visible', timeout: 5000 }); await page.locator(`#pop [data-script-preset="${value}"]`).click(); await page.waitForTimeout(150); }
 async function pickCanvasImage(page, anchorKey, nodeId) { await page.locator(anchorKey).click(); await page.locator('[data-script-image-source]').waitFor({ state: 'visible', timeout: 5000 }); await page.locator(`[data-script-image-source] [data-canvas-image="${nodeId}"]`).click(); await page.waitForTimeout(200); }
+async function pickScriptImage(page, nodeId) {
+  await page.locator('#gp [data-p="addin"]').click();
+  await page.locator('#pop [data-script-add-ref]').waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('#pop [data-script-add-ref]').click();
+  await page.locator('[data-script-image-source]').waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator(`[data-script-image-source] [data-canvas-image="${nodeId}"]`).click();
+  await page.waitForTimeout(220);
+}
+async function pickScriptModel(page, modelId) {
+  await page.locator('#gp [data-p="model"]').click();
+  await page.locator('#pop [data-vendor]').first().waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('#pop [data-vendor]').first().click();
+  await page.locator(`#pop [data-v="${modelId}"]`).waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator(`#pop [data-v="${modelId}"]`).click();
+  await page.waitForTimeout(250);
+}
 
 (async () => {
   const api = await request.newContext({ baseURL: H.BASE }); const canvasId = await H.createCanvas(api, 'E2E-SCRIPT-FLOW-' + Date.now()); const browser = await H.launchBrowser();
@@ -91,7 +107,7 @@ async function pickCanvasImage(page, anchorKey, nodeId) { await page.locator(anc
     const scriptId = await page.evaluate(() => window.__cn.state.doc.nodes.filter((n) => n.data && n.data.scriptGenerator).slice(-1)[0].id);
     await place(page, scriptId, 80, 110);
     // 面板：公用商品图参考
-    await pickCanvasImage(page, `[data-script-panel="${scriptId}"] [data-script-add-ref]`, 'seed-product');
+    await pickScriptImage(page, 'seed-product');
     const refs0 = await page.evaluate((id) => window.__cn.node(id).data.scriptGenerator.refs, scriptId);
     check('输入面板可引用已有画布图作为公用商品参考', refs0.includes('/assets/input/product.png'), refs0);
     // 手写三镜
@@ -220,7 +236,7 @@ async function pickCanvasImage(page, anchorKey, nodeId) { await page.locator(anc
     // 有稿后不再自动弹出重新生成面板：从工具栏「重新生成」进入来源编辑，再切换到剧本入口
     await page.locator('#ntb [data-tb="script-regen"]').click();
     await page.locator(`[data-script-panel="${scriptId}"]`).waitFor({ state: 'visible', timeout: 5000 });
-    await page.locator('[data-script-panel] [data-script-tab="script"]').click(); await page.waitForTimeout(200);
+    await page.locator('#gp [data-script-tab="script"]').click(); await page.waitForTimeout(200);
     await page.locator('[data-script-input]').fill('新剧本：红伞在雨夜被风吹走');
     const llmStart = calls.llm.length; const beforeReplaceIds = await page.evaluate((id) => window.__cn.node(id).data.scriptGenerator.shots.map((x) => x.id), scriptId);
     await page.locator('[data-script-submit]').click();
@@ -270,10 +286,13 @@ async function pickCanvasImage(page, anchorKey, nodeId) { await page.locator(anc
     await page.locator('#ntb [data-tb="script-regen"]').click();
     await page.locator(`[data-script-panel="${charScriptId}"]`).waitFor({ state: 'visible', timeout: 5000 });
     // 上传角色图 -> 选无视觉模型 -> 提示并改用描述
-    await page.locator('[data-script-add-char-image]').click(); await page.locator('[data-script-image-source]').waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('#gp [data-p="addin"]').click();
+    await page.locator('#pop [data-script-add-ref]').waitFor({ state: 'visible', timeout: 5000 });
+    await page.locator('#pop [data-script-add-ref]').click();
+    await page.locator('[data-script-image-source]').waitFor({ state: 'visible', timeout: 5000 });
     await page.locator('[data-script-image-source] [data-script-file-input]').setInputFiles(path.join(DATA_DIR, 'assets/input/char.png'));
     await page.waitForFunction((id) => !!window.__cn.node(id).data.scriptGenerator.character.image, charScriptId, { timeout: 8000 });
-    await page.locator('[data-script-model]').selectOption('mock::mock-text-only'); await page.waitForTimeout(300);
+    await pickScriptModel(page, 'mock::mock-text-only');
     const visionText = await page.locator('[data-vision-hint]').innerText().catch(() => '');
     check('角色图 + 无视觉模型时说明限制并允许改用描述或切模型', visionText.includes('不支持看图') && visionText.includes('改用描述'), visionText);
     await page.locator('[data-use-char-desc]').click(); await page.waitForTimeout(200);

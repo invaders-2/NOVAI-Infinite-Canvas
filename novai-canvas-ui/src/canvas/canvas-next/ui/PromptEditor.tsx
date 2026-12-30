@@ -13,7 +13,7 @@ import type { CanvasDoc, CanvasNode } from "../../react-canvas/reactCanvasStore"
 import { connect, title } from "../actions";
 import { hostRoot } from "../../../novaiBridgeRoot";
 import { listElements, type CanvasElement } from "../elements";
-import { mentionedIds, relinkMentions, kindIndex, KIND_SHORT, mentionable, mentionToken, selfRefOf, MENTION_RE } from "../mentions";
+import { mentionedIds, relinkMentions, kindIndex, KIND_SHORT, mentionable, mentionToken, selfRefOf, MENTION_RE, plainPrompt } from "../mentions";
 import { selfInputRole } from "../engine";
 import { expandGroupInputs, genOf, inputsOf, isGenKind, sectionsOf, srcOf, textOf, TYPE_LABEL, uid, type GenKind, type InputRef } from "../model";
 import { isStack, stackItems } from "../stack";
@@ -47,12 +47,20 @@ export type PromptEditorProps = {
   onSlash?: (el: HTMLElement) => void;
   /** 双击 @ 引用胶囊：调用方接管定位（展开态先收起弹层再定位）；不传时默认 ctl.focusNode(id) */
   onLocate?: (id: string) => void;
+  /** 脚本生成器等非对话框式输入：禁用 @ 引用胶囊与记号，粘贴里的记号按普通文字处理 */
+  allowMentions?: boolean;
+  /** 额外透传到编辑器 DOM 上的 data-* 属性（旧测试选择器 / 无障碍定位用） */
+  attrs?: Record<string, string>;
 };
 
 /** 缩略图 / 输入菜单直接操作编辑器里的引用胶囊（复用编辑器自己的 DOM 与光标逻辑） */
 export type PromptEditorHandle = {
   /** 在光标处插入新胶囊（编辑器没焦点时追加到末尾）；同一个节点可以重复插入 */
   insertMention: (id: string, section?: string) => void;
+  /** 当前光标 / 选区偏移（纯文本偏移，胶囊算 1 个字符）；不在编辑器内时为 null */
+  getCaret: () => number | null;
+  /** 恢复光标偏移；focus=true 时先聚焦编辑器 */
+  setCaret: (offset: number, focus?: boolean) => void;
 };
 
 const svg = (name: keyof typeof ICON_PATHS) => `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS[name]}</svg>`;
@@ -148,6 +156,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
   const paint = (v: string) => {
     const el = ref.current; if (!el) return;
     el.innerHTML = "";
+    if (propsRef.current.allowMentions === false && v.indexOf("@{") >= 0) v = plainPrompt(v, doc);
     const raw = v; v = relinkMentions(v, mentionIns.map((x) => x.node)); // 旧的「@标题·海报1」也显示成胶囊
     const re = new RegExp(MENTION_RE.source, "g"); let at = 0; let m: RegExpExecArray | null;
     const text = (s: string) => { const parts = s.split("\n"); parts.forEach((p, i) => { if (i) el.appendChild(document.createElement("br")); if (p) el.appendChild(document.createTextNode(p)); }); };
@@ -323,7 +332,15 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
     emit({ mention: true });
     settleChip(chip);
   };
-  useImperativeHandle(handleRef, () => ({ insertMention }));
+  useImperativeHandle(handleRef, () => ({
+    insertMention,
+    getCaret: () => (ref.current ? saveCaret(ref.current) : null),
+    setCaret: (offset: number, focus = false) => {
+      const el = ref.current; if (!el) return;
+      if (focus) el.focus({ preventScroll: true });
+      if (document.activeElement === el) restoreCaret(el, offset);
+    },
+  }));
 
   const insertText = (t: string) => {
     const el = ref.current!; const m = menu;
@@ -417,14 +434,15 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
     if ((e.nativeEvent as InputEvent).isComposing) return;
     // 浏览器可能留下空的 <br> / 包了 <div>：统一按纯文本重画
     emit();
-    const mk = atBeforeCaret(); if (mk) openMenu(mk); else if (menu) setMenu(null);
+    const mk = propsRef.current.allowMentions === false ? null : atBeforeCaret(); if (mk) openMenu(mk); else if (menu) setMenu(null);
     const q = getSelection(); const t = q && q.rangeCount ? q.getRangeAt(0).startContainer : null;
     if (t && t.nodeType === 3 && /(^|\s)\/$/.test((t.nodeValue || "").slice(0, q!.getRangeAt(0).startOffset)) && propsRef.current.onSlash) propsRef.current.onSlash(el);
     if (el.querySelector("div,p")) { const sel = saveCaret(el); paint(serialize(el)); if (sel) restoreCaret(el, sel); }
   };
   const onPaste = (e: React.ClipboardEvent) => {
     e.preventDefault(); e.stopPropagation();
-    const t = e.clipboardData.getData("text/plain"); if (!t) return;
+    let t = e.clipboardData.getData("text/plain"); if (!t) return;
+    if (propsRef.current.allowMentions === false && t.indexOf("@{") >= 0) t = plainPrompt(t, doc);
     const s = getSelection(); if (!s || !s.rangeCount) return; const r = s.getRangeAt(0); r.deleteContents();
     const v0 = serialize(ref.current!);
     // 粘贴里带记号（从别的节点复制过来）：整体重画成胶囊
@@ -488,7 +506,7 @@ export const PromptEditor = forwardRef<PromptEditorHandle, PromptEditorProps>(fu
 
   return <>
     <div id={props.id || "gpPrompt"} ref={ref} className={"pm-ed " + (className || "")} contentEditable suppressContentEditableWarning role="textbox" aria-multiline="true"
-      data-placeholder={placeholder} spellCheck={false}
+      data-placeholder={placeholder} spellCheck={false} {...(props.attrs || {})}
       onInput={onInput} onKeyDown={onKeyDown}
       onCompositionStart={() => { composing.current = { active: true, data: "" }; }}
       onCompositionUpdate={(e) => { composing.current = { active: true, data: e.data }; }}

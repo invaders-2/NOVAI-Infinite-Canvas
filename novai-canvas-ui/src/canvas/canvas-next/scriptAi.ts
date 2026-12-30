@@ -2,18 +2,18 @@
 import type { CanvasStore } from './store';
 import { callTableLlm, splitConfigId, type TableLlmConfig } from './tableLlm';
 import type { ModelSpec } from './model';
-import { isScriptNode, parsePromptOptimizeReply, parseScriptReply, replaceShots, scriptOf, splitPrompt, suggestPrompts, withScriptGenerator, optimizePrompt, composeStaticPrompt, composeVideoPrompt, type ScriptEntry, type ScriptGeneratorData } from './scriptGenerator';
+import { isScriptNode, parsePromptOptimizeReply, parseScriptReply, replaceShots, scriptOf, scriptVisibleDraft, splitPrompt, suggestPrompts, withScriptGenerator, optimizePrompt, composeStaticPrompt, composeVideoPrompt, SCRIPT_REF_LIMIT, type ScriptCharacter, type ScriptEntry, type ScriptGeneratorData } from './scriptGenerator';
 import { patchShot, promptSourceSignature, acceptSuggestion, dismissSuggestion, selectFirstFrame } from './scriptGenerator';
 
 export type ScriptModelReady = { ok: true; cfg: TableLlmConfig; spec: ModelSpec; configId: string } | { ok: false; reason: string };
 export function scriptModelConfig(script: ScriptGeneratorData, models: ModelSpec[]): ScriptModelReady {
   const wanted = String(script.model || '').trim();
   const configId = wanted || String(models[0]?.id || '').trim();
-  if (!configId) return { ok: false, reason: '还没有可用的文本模型，请先在设置里配置' };
+  if (!configId) return { ok: false, reason: '还没有可用的文本模型，请先选择或添加文本模型' };
   const spec = models.find((m) => m.id === configId);
-  if (!spec) return { ok: false, reason: '选中的文本模型当前不可用，请重新选择（不会自动改用其它模型）' };
+  if (!spec) return { ok: false, reason: '选中的文本模型当前不可用，请重新选择文本模型' };
   const { provider, model } = splitConfigId(configId);
-  if (!provider || !model) return { ok: false, reason: '模型配置不完整：需要 provider::model 形式' };
+  if (!provider || !model) return { ok: false, reason: '选中的文本模型配置不完整，请重新选择文本模型' };
   return { ok: true, spec, configId, cfg: { configId, provider, model, msModel: provider === 'modelscope' ? model : '', system: '你是 NOVAI 的分镜脚本与提示词助手。只输出合法 JSON，不要 Markdown。' } };
 }
 
@@ -38,46 +38,74 @@ function setScript(store: CanvasStore, id: string, fn: (s: ScriptGeneratorData) 
 }
 
 export type ScriptSplitResult = { ok: true; applied: boolean; pending: boolean; shots: number } | { ok: false; error: string };
-export async function requestScriptSplit(store: CanvasStore, nodeId: string): Promise<ScriptSplitResult> {
-  const cur = readNode(store, nodeId); if (!cur) return { ok: false, error: '脚本节点不存在' };
-  const script = cur.script;
-  if (script.split.status === 'running') return { ok: false, error: '正在生成分镜脚本，请稍候' };
-  const entry: ScriptEntry = script.entry === 'character' ? 'character' : 'script';
+/** 同一节点同一时刻只允许一个在途的分镜请求：重复按键 / 连点 / 按钮与快捷键混用都不会发出第二条。 */
+const inflight = new Set<string>();
+
+/** 提交时快照：校验、prompt、图片、角色信息与替换来源都取自这一刻，异步返回不改用后来写的新文。 */
+type ScriptSplitSnapshot = {
+  entry: 'script' | 'character'; sourceText: string; character: ScriptCharacter; images: string[]; prompt: string;
+};
+function buildSplitSnapshot(script: ScriptGeneratorData, models: ModelSpec[]): { ok: true; snapshot: ScriptSplitSnapshot; ready: ScriptModelReady & { ok: true } } | { ok: false; error: string } {
+  const entry: 'script' | 'character' = script.entry === 'character' ? 'character' : 'script';
+  const sourceText = scriptVisibleDraft(script, entry);
+  const character: ScriptCharacter = { ...script.character };
   if (entry === 'character') {
-    const hasInfo = !!script.character.description.trim() || !!script.character.image;
+    const hasInfo = !!character.description.trim() || !!character.image;
     if (!hasInfo) return { ok: false, error: '请先填写角色描述，或添加角色参考图' };
   }
-  const source = script.sourceScript.trim() || script.requirement.trim();
-  if (!source) return { ok: false, error: entry === 'character' ? '请填写故事要求，再生成分镜脚本' : '请先输入剧本或故事要求，再生成分镜脚本' };
-  const ready = scriptModelConfig(script, store.modelsOf('text'));
+  if (!sourceText) return { ok: false, error: entry === 'character' ? '请先填写故事要求，再生成分镜脚本' : '请先输入剧本或故事要求，再生成分镜脚本' };
+  const ready = scriptModelConfig({ ...script, sourceScript: entry === 'script' ? sourceText : script.sourceScript, requirement: entry === 'character' ? sourceText : script.requirement, character }, models);
   if (!ready.ok) return { ok: false, error: ready.reason };
-  const characterUsesImage = entry === 'character' && !!script.character.image && !script.character.useDescriptionOnly;
-  if (characterUsesImage && !ready.spec.vision) return { ok: false, error: '当前文本模型不支持看图：请改用角色描述，或切换到支持看图的模型' };
-  const images: string[] = [];
-  if (ready.spec.vision) {
-    if (characterUsesImage) images.push(script.character.image);
-    else if (entry === 'script') images.push(...script.refs.slice(0, 4));
+  let images: string[] = [];
+  if (entry === 'character') {
+    if (character.image && !character.useDescriptionOnly) {
+      if (!ready.spec.vision) return { ok: false, error: `「${ready.spec.name}」不支持看图：请切换支持看图的文本模型，或在角色输入里改用文字描述` };
+      images = [character.image];
+    }
+  } else if (!script.ignoreRefs) {
+    const refs = [...new Set(script.refs.map((u) => u.trim()).filter(Boolean))];
+    if (refs.length > 0) {
+      if (!ready.spec.vision) return { ok: false, error: `「${ready.spec.name}」不支持看图：请切换支持看图的文本模型，或选择仅发送文字（不发送参考图）` };
+      if (refs.length > SCRIPT_REF_LIMIT) return { ok: false, error: `参考图 ${refs.length} 张，超过单次请求上限 ${SCRIPT_REF_LIMIT} 张：请先移除 ${refs.length - SCRIPT_REF_LIMIT} 张后再生成（不会自动截断，当前草稿已保留）` };
+      images = refs;
+    }
   }
+  const prompt = splitPrompt(script, entry, { draft: sourceText, character, imageCount: images.length });
+  return { ok: true, snapshot: { entry, sourceText, character, images, prompt }, ready };
+}
+
+export async function requestScriptSplit(store: CanvasStore, nodeId: string): Promise<ScriptSplitResult> {
+  if (inflight.has(nodeId)) return { ok: false, error: '正在生成分镜，请稍候' };
+  const cur = readNode(store, nodeId); if (!cur) return { ok: false, error: '脚本节点不存在' };
+  const script = cur.script;
+  if (script.split.status === 'running') return { ok: false, error: '正在生成分镜，请稍候' };
+  if (script.pendingReplace) return { ok: false, error: '还有待确认的替换稿：请先确认替换或取消，原稿与候选已保留' };
+  const built = buildSplitSnapshot(script, store.modelsOf('text'));
+  if (!built.ok) return { ok: false, error: built.error };
+  const { snapshot, ready } = built;
   const started = Date.now();
-  setScript(store, nodeId, (s) => ({ ...s, entry, split: { status: 'running', entry, startedAt: started }, updatedAt: started }));
+  inflight.add(nodeId);
+  setScript(store, nodeId, (s) => ({ ...s, split: { status: 'running', entry: snapshot.entry, startedAt: started }, updatedAt: started }));
   try {
-    const text = await callTableLlm(ready.cfg, splitPrompt(script, entry), { maxTokens: 12000, images });
+    const text = await callTableLlm(ready.cfg, snapshot.prompt, { maxTokens: 12000, images: snapshot.images });
     const shots = parseScriptReply(text);
     const live = readNode(store, nodeId); if (!live) return { ok: false, error: '脚本节点已被删除' };
     let applied = false;
     setScript(store, nodeId, (s) => {
       if (s.shots.length > 0) {
-        return { ...s, pendingReplace: { shots, entry, createdAt: Date.now(), sourceText: s.sourceScript.trim() || s.requirement.trim() }, split: { status: 'idle', entry } };
+        return { ...s, pendingReplace: { shots, entry: snapshot.entry, createdAt: Date.now(), sourceText: snapshot.sourceText, character: snapshot.character }, split: { status: 'idle', entry: snapshot.entry } };
       }
       applied = true;
-      const next = replaceShots(s, shots, entry, s.sourceScript.trim() || s.requirement.trim());
-      return { ...next, entry, split: { status: 'idle', entry } };
+      const next = replaceShots(s, shots, snapshot.entry, snapshot.sourceText, snapshot.character);
+      return { ...next, entry: snapshot.entry, split: { status: 'idle', entry: snapshot.entry } };
     }, true);
     return { ok: true, applied, pending: !applied, shots: shots.length };
   } catch (error) {
     const message = readableScriptError(error, '生成分镜脚本失败');
-    setScript(store, nodeId, (s) => ({ ...s, split: { status: 'failed', entry, startedAt: started, error: message } }));
+    setScript(store, nodeId, (s) => ({ ...s, split: { status: 'failed', entry: snapshot.entry, startedAt: started, error: message } }));
     return { ok: false, error: message };
+  } finally {
+    inflight.delete(nodeId);
   }
 }
 
@@ -85,13 +113,36 @@ export function confirmScriptReplace(store: CanvasStore, nodeId: string): boolea
   const cur = readNode(store, nodeId); if (!cur || !cur.script.pendingReplace) return false;
   const pr = cur.script.pendingReplace;
   setScript(store, nodeId, (s) => {
-    const next = replaceShots(s, pr.shots, pr.entry, pr.sourceText);
+    const next = replaceShots(s, pr.shots, pr.entry, pr.sourceText, pr.character);
     return { ...next, entry: pr.entry, pendingReplace: null, split: { status: 'idle', entry: pr.entry } };
   }, true);
   return true;
 }
 export function cancelScriptReplace(store: CanvasStore, nodeId: string): void {
   setScript(store, nodeId, (s) => ({ ...s, pendingReplace: null }));
+}
+
+export type ScriptDraftOptimizeResult = { ok: true; text: string } | { ok: false; error: string };
+/** 只优化输入面板当前这一份草稿（sourceScript / requirement），不碰镜头与其它模式草稿。 */
+export async function requestScriptDraftOptimize(store: CanvasStore, nodeId: string, opts: { entry: 'script' | 'character'; draft: string }): Promise<ScriptDraftOptimizeResult> {
+  const cur = readNode(store, nodeId); if (!cur) return { ok: false, error: '脚本节点不存在' };
+  const entry: 'script' | 'character' = opts.entry === 'character' ? 'character' : 'script';
+  const draft = String(opts.draft || '');
+  if (!draft.trim()) return { ok: false, error: '先写一点内容，再优化当前草稿' };
+  const ready = scriptModelConfig(cur.script, store.modelsOf('text'));
+  if (!ready.ok) return { ok: false, error: ready.reason };
+  const label = entry === 'character' ? '故事要求' : '剧本';
+  const message = [
+    `请在不改变原意和关键信息的前提下润色下面这段${label}，让表达更清晰、更有画面感，适合生成分镜脚本。只输出优化后的文本，不要解释，不要 Markdown。`,
+    `当前${label}：\n${draft}`,
+  ].join('\n\n');
+  try {
+    const text = await callTableLlm(ready.cfg, message, { maxTokens: 4000 });
+    if (!text.trim()) return { ok: false, error: '模型返回了空回复，当前草稿已保留' };
+    return { ok: true, text: text.trim() };
+  } catch (error) {
+    return { ok: false, error: readableScriptError(error, '优化当前草稿失败') };
+  }
 }
 
 export type ScriptOptimizeResult = { ok: true; updated: number } | { ok: false; error: string };
@@ -112,7 +163,7 @@ export async function requestScriptOptimize(store: CanvasStore, nodeId: string, 
   const withImages = images.length > 0;
   setScript(store, nodeId, (s) => ({ ...s, aiRun: { status: 'running', shotIds: unique, model: ready.configId, at: Date.now() } }));
   try {
-    const text = await callTableLlm(ready.cfg, optimizePrompt(script, shots, withImages), { maxTokens: 12000, images: images.slice(0, 4) });
+    const text = await callTableLlm(ready.cfg, optimizePrompt(script, shots, withImages), { maxTokens: 12000, images: images.slice(0, SCRIPT_REF_LIMIT) });
     const updates = parsePromptOptimizeReply(text, shots);
     const live = readNode(store, nodeId); if (!live) return { ok: false, error: '脚本节点已被删除' };
     setScript(store, nodeId, (s) => suggestPrompts(s, updates, ready.configId));
