@@ -1,6 +1,7 @@
 /** 独立「脚本生成器」节点：空态入口、公共节点编辑器输入面板、收起态摘要、替换预览与下游配置弹窗。 */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
+import { callTableLlm, quickLlmConfig } from '../tableLlm';
 import { genOf, inputsOf, newNode, srcOf, uid } from '../model';
 import { timelineFromOrdered } from '../playlist';
 import { normalize as normalizeTlClips, type Clip as TlClip } from '../timelineModel';
@@ -461,19 +462,11 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
     const isZh = /[\u4e00-\u9fa5]/.test(raw);
     setTranslating(true);
     try {
-      const res = await fetch('/api/canvas-llm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: isZh
-            ? `请将以下剧本/分镜草稿翻译为自然、专业、适合 AI 分镜与视频生成的英文，保持原有段落结构，只输出译文：\n\n${raw}`
-            : `请将以下英文剧本/分镜草稿翻译为自然流畅的中文，保持原有段落结构，只输出译文：\n\n${raw}`,
-          system_prompt: '你是影视剧本与 AI 提示词双语翻译专家，只输出译文本身，不加解释。',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.detail || data?.error || `翻译失败（${res.status}）`);
-      const out = String(data?.text || data?.content || data?.output || data?.choices?.[0]?.message?.content || '').trim();
+      const cfg = quickLlmConfig(store.state.models || [], '你是影视剧本与 AI 提示词双语翻译专家，只输出译文本身，不加解释。', modelId);
+      const msg = isZh
+        ? `请将以下剧本/分镜草稿翻译为自然、专业、适合 AI 分镜与视频生成的英文，保持原有段落结构，只输出译文：\n\n${raw}`
+        : `请将以下英文剧本/分镜草稿翻译为自然流畅的中文，保持原有段落结构，只输出译文：\n\n${raw}`;
+      const out = (await callTableLlm(cfg, msg, { maxTokens: 4096, timeoutMs: 60000 })).trim();
       if (!out) throw new Error('翻译返回为空');
       store.snapshot();
       writeDraft(out);

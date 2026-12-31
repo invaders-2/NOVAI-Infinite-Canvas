@@ -68,8 +68,21 @@ async function readError(res: Response, fallback: string): Promise<string> {
 
 export type TableLlmOptions = { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number; /** 一起发给能看图的模型（智能列带首帧）；no_prompt_intelligence 仍然生效，不会改写提示词 */ images?: string[] };
 
-/**
- * 一次非流式对话，返回模型正文。表格的规划 / 生成 / 修复遍都是短请求，不需要流式。
+export function quickLlmConfig(models: ModelSpec[], system: string, preferredId?: string): TableLlmConfig {
+  const textModels = (models || []).filter((m) => m.kind === "text");
+  const wanted = String(preferredId || "").trim();
+  const configId = (wanted && textModels.some((m) => m.id === wanted) ? wanted : "") || String(textModels[0]?.id || "").trim();
+  const { provider, model } = splitConfigId(configId);
+  return {
+    configId,
+    provider: provider || "comfly",
+    model,
+    msModel: provider === "modelscope" ? model : "",
+    system: String(system || "").trim() || TABLE_AI_SYSTEM_DEFAULT,
+  };
+}
+
+/** 一次非流式对话，返回模型正文。表格的规划 / 生成 / 修复遍都是短请求，不需要流式。
  * 超时单独 abort：模型端挂住不返回时，fetch 会永远 pending，调用方的 finally 不会执行。
  */
 export async function callTableLlm(cfg: TableLlmConfig, message: string, options: TableLlmOptions = {}): Promise<string> {

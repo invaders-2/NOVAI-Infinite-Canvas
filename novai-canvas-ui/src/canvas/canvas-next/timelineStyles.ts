@@ -4,6 +4,8 @@
  *   · 9 套文字 / 影视花字预设（基础 / 影视字卡）
  */
 import type { Clip } from "./timelineModel";
+import type { ModelSpec } from "./model";
+import { callTableLlm, quickLlmConfig } from "./tableLlm";
 
 export type SubCategory = "all" | "basic" | "film" | "life";
 export type TextCategory = "all" | "basic" | "card";
@@ -276,21 +278,17 @@ export const textPresetOf = (id?: string): TextPreset =>
 export async function translateSubtitlesBatch(
   lines: string[],
   targetLang: string,
+  models?: ModelSpec[],
 ): Promise<string[]> {
   if (!lines.length) return [];
   const targetName = BILINGUAL_TARGETS.find((x) => x.id === targetLang)?.label || targetLang || "英文";
   const numbered = lines.map((t, i) => `${i + 1}. ${t.replace(/\s+/g, " ").trim()}`).join("\n");
-  const res = await fetch("/api/canvas-llm", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      prompt: `请将以下视频字幕逐条翻译为自然、简洁的${targetName}字幕，严格保持条数与顺序一致。只返回 JSON 数组（字符串列表），不要输出任何解释或代码块标记。\n\n${numbered}`,
-      system_prompt: "你是专业影视双语字幕翻译员。只输出合法 JSON 字符串数组。",
-    }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.detail || data?.error || `翻译请求失败（${res.status}）`);
-  const raw = String(data?.text || data?.content || data?.output || data?.choices?.[0]?.message?.content || "").trim();
+  const cfg = quickLlmConfig(models || [], "你是专业影视双语字幕翻译员。只输出合法 JSON 字符串数组。");
+  const raw = (await callTableLlm(
+    cfg,
+    `请将以下视频字幕逐条翻译为自然、简洁的${targetName}字幕，严格保持条数与顺序一致。只返回 JSON 数组（字符串列表），不要输出任何解释或代码块标记。\n\n${numbered}`,
+    { maxTokens: 4096, timeoutMs: 60000 },
+  )).trim();
   const jsonMatch = raw.match(/\[[\s\S]*\]/);
   if (jsonMatch) {
     try {

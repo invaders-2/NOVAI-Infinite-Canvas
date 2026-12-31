@@ -48,6 +48,7 @@ import { TimelinePresets } from "./TimelinePresets";
 import { TimelineColorPanel } from "./TimelineColorPanel";
 import { buildClipsForAgentActions, TimelineAgentPanel, type TimelineAgentAction } from "./TimelineAgentPanel";
 import type { ColorGrade } from "../timelineColor";
+import { callTableLlm, quickLlmConfig, splitConfigId } from "../tableLlm";
 import { SmartCut } from "./SmartCut";
 import { mappedTime, spliceTake, type Span } from "../timelineSmart";
 import { SegPicker, type SegRange } from "./SegRetake";
@@ -1109,7 +1110,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       if (subStyle.bilingual) {
         setBusy("正在翻译双语字幕…");
         try {
-          const translated = await translateSubtitlesBatch(subs.map((x) => x.text), subStyle.bilingualLang || "en");
+          const translated = await translateSubtitlesBatch(subs.map((x) => x.text), subStyle.bilingualLang || "en", store.state.models);
           subs.forEach((s, i) => { if (translated[i]) s.text2 = translated[i]; });
         } catch (err) {
           store.toast("双语翻译未完成，已保留原字幕：" + (err instanceof Error ? err.message : "未知错误"), 5000);
@@ -1125,7 +1126,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (locked.subtitle) { store.toast("请先解锁字幕轨"); return; }
     setBusy("正在生成双语译文…");
     try {
-      const translated = await translateSubtitlesBatch(list.map((p) => String(p.clip.text || "")), subStyle.bilingualLang || "en");
+      const translated = await translateSubtitlesBatch(list.map((p) => String(p.clip.text || "")), subStyle.bilingualLang || "en", store.state.models);
       const map = new Map<string, string>();
       list.forEach((p, i) => { if (translated[i]) map.set(p.clip.id, translated[i]); });
       commit(clips.map((c) => (map.has(c.id) ? { ...c, text2: map.get(c.id) } : c)), { relink: false });
@@ -1222,41 +1223,47 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       const subText = tracks.subtitle.map((p) => p.clip.text || "").filter(Boolean).slice(0, 10).join(" / ");
       let musicPrompt = [musicStyle, musicMood.trim()].filter(Boolean).join("，") || "电影感纯音乐配乐，情绪递进，节奏清晰";
       try {
-        const llmRes = await fetch("/api/canvas-llm", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            prompt: `请根据以下视频时间线内容，写一段 30-60 字的纯音乐配乐生成提示词（可直接用于 AI 音乐模型，包含风格、乐器、节奏与情绪，不要歌词）：\n风格偏好：${musicStyle}\n补充要求：${musicMood || "无"}\n视频时长：${targetDur}秒\n画面结构：${titles}\n字幕摘录：${subText || "无"}`,
-            system_prompt: "你是影视配乐总监，只输出简洁的纯音乐配乐提示词本身。",
-          }),
-        });
-        if (llmRes.ok) {
-          const llmData = await llmRes.json().catch(() => ({}));
-          const drafted = String(llmData?.text || llmData?.content || llmData?.output || "").trim();
-          if (drafted) musicPrompt = drafted;
-        }
+        const llmCfg = quickLlmConfig(store.state.models || [], "你是影视配乐总监，只输出简洁的纯音乐配乐提示词本身。");
+        const drafted = (await callTableLlm(
+          llmCfg,
+          `请根据以下视频时间线内容，写一段 30-60 字的纯音乐配乐生成提示词（可直接用于 AI 音乐模型，包含风格、乐器、节奏与情绪，不要歌词）：\n风格偏好：${musicStyle}\n补充要求：${musicMood || "无"}\n视频时长：${targetDur}秒\n画面结构：${titles}\n字幕摘录：${subText || "无"}`,
+          { maxTokens: 512, timeoutMs: 30000 },
+        )).trim();
+        if (drafted) musicPrompt = drafted;
       } catch { /* LLM 不可用时直接用风格描述 */ }
 
       setBusy("正在生成智能配乐…");
       const audioModels = (store.state.models || []).filter((m) => m.kind === "audio");
-      const pickedModel = audioModels.find((m) => /suno|flowmusic|ai-music|seed-audio/i.test(m.id))?.id || audioModels[0]?.id || "suno";
+      const pickedSpec = audioModels.find((m) => /suno|flowmusic|ai-music|seed-audio/i.test(m.id)) || audioModels[0];
+      const parsedAudio = splitConfigId(pickedSpec?.id || "suno");
+      const audioModelName = parsedAudio.model || "suno";
+      const audioProvider = parsedAudio.provider || "comfly";
+      const isFlowMusic = /flowmusic/i.test(audioModelName);
       const title = `${node.text || "视频"} · ${musicStyle}配乐`;
       const res = await fetch("/api/canvas-audio", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: pickedModel,
+          provider_id: audioProvider,
+          model: audioModelName,
           prompt: musicPrompt,
           style: musicStyle,
           title,
+          custom: true,
           instrumental: true,
-          duration: targetDur,
+          ...(isFlowMusic ? { length: targetDur } : { duration: targetDur }),
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.detail || data?.error || `配乐生成失败（${res.status}）`);
-      const urls: string[] = Array.isArray(data?.urls) ? data.urls : (data?.url ? [data.url] : (Array.isArray(data?.items) ? data.items.map((x: { url?: string }) => x?.url).filter(Boolean) : []));
-      const audioUrl = String(urls[0] || "").trim();
+      const urls: string[] = [
+        ...(Array.isArray(data?.audios) ? data.audios : []),
+        ...(Array.isArray(data?.urls) ? data.urls : []),
+        ...(data?.canvas_meta?.media_url ? [data.canvas_meta.media_url] : []),
+        ...(data?.url ? [data.url] : []),
+        ...(Array.isArray(data?.items) ? data.items.map((x: { url?: string }) => x?.url).filter(Boolean) : []),
+      ].map((u) => String(u || "").trim()).filter(Boolean);
+      const audioUrl = urls[0] || "";
       if (!audioUrl) throw new Error("配乐接口未返回可用音频地址");
       const item: MusicHistoryItem = { id: uid("mus"), title, style: musicStyle, prompt: musicPrompt, url: audioUrl, dur: Number(data?.duration) || targetDur, at: Date.now() };
       setMeta({ tlMusicHistory: [item, ...musicHistory].slice(0, 30) });
@@ -3171,6 +3178,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         ratio={ratio}
         fps={fps}
         selectedClip={selOne}
+        models={store.state.models}
         onClose={() => setAgentOpen(false)}
         onExecute={executeAgentActions}
         onOpenSmart={(m) => openSmart(m)}

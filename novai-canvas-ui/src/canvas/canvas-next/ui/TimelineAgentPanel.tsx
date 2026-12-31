@@ -9,7 +9,8 @@ import { useEffect, useRef, useState } from "react";
 import { COLOR_PRESETS, type ColorGrade } from "../timelineColor";
 import { lenOf, normalize, place, totalOf, trackOf, TRANS_LABEL, type Clip, type TransKind } from "../timelineModel";
 import { SUBTITLE_PRESETS, TEXT_PRESETS } from "../timelineStyles";
-import { uid } from "../model";
+import { uid, type ModelSpec } from "../model";
+import { callTableLlm, quickLlmConfig } from "../tableLlm";
 import { Icon, type IconName } from "./Icon";
 
 export type TimelineAgentAction =
@@ -41,6 +42,7 @@ type Props = {
   ratio: string;
   fps: number;
   selectedClip: Clip | null;
+  models?: ModelSpec[];
   onClose: () => void;
   onExecute: (actions: TimelineAgentAction[], mode: "auto" | "suggest", summary: string) => void;
   onOpenSmart: (mode: "rough" | "speech") => void;
@@ -168,7 +170,7 @@ export function buildClipsForAgentActions(
 }
 
 export function TimelineAgentPanel({
-  projectName, clips, ratio, fps, selectedClip,
+  projectName, clips, ratio, fps, selectedClip, models,
   onClose, onExecute, onOpenSmart, onOpenRetake, onOpenMusic, onRunSubs, onRunSmartSplit,
 }: Props) {
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -239,14 +241,8 @@ export function TimelineAgentPanel({
         `- {"type":"open_smart","mode":"rough"|"speech"} | {"type":"open_retake"} | {"type":"open_music"} | {"type":"run_subs"} | {"type":"run_smart_split"}`,
       ].join("\n");
 
-      const res = await fetch("/api/canvas-llm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt, system_prompt: "你是 Shotpad 时间剪辑器内置创作 Agent，给出简明剪辑建议并尽量附带可执行的 JSON 动作数组。" }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.detail || data?.error || `请求失败（${res.status}）`);
-      const raw = String(data?.text || data?.content || data?.output || data?.choices?.[0]?.message?.content || "").trim();
+      const cfg = quickLlmConfig(models || [], "你是 Shotpad 时间剪辑器内置创作助手，给出简明剪辑建议并在末尾附带可执行的 ```json 动作数组。");
+      const raw = (await callTableLlm(cfg, prompt, { maxTokens: 2048, timeoutMs: 60000 })).trim();
       let actions: TimelineAgentAction[] = [];
       const m = raw.match(/```json\s*([\s\S]*?)```/i) || raw.match(/(\[[\s\S]*\])/);
       if (m) {
