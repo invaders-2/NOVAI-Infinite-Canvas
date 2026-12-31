@@ -154,11 +154,23 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
     def test_dual_track_model_guidance_by_autonomy(self):
         collab_blk = playbooks.build_turn_block("地板也要干净点", autonomy="collab")
         managed_blk = playbooks.build_turn_block("地板也要干净点", autonomy="managed")
-        self.assertIn("留空", collab_blk)
+        self.assertIn("自动预选", collab_blk)
         self.assertNotIn("managed（托管）", collab_blk)
         self.assertIn("止损换模", managed_blk)
         self.assertIn("seedream-5-5", managed_blk)
         self.assertIn("gpt-image-2.6-sunburst", managed_blk)
+
+    def test_complex_workflow_playbook_detected_for_multistep_requests(self):
+        matched = playbooks.detect_playbooks(
+            "先把模特脚上白鞋换成黑鞋，再把水泥墙面和地板污渍清理干净，拆两步串联工作流"
+        )
+        self.assertIn(playbooks.PLAYBOOK_COMMERCIAL, matched)
+        self.assertIn(playbooks.PLAYBOOK_COMPLEX, matched)
+        blk = playbooks.build_turn_block(
+            "先把模特脚上白鞋换成黑鞋，再把水泥墙面和地板污渍清理干净，拆两步串联工作流"
+        )
+        self.assertIn("复杂多步工作流导演法则", blk)
+        self.assertIn("Step1", blk)
 
     def test_builtin_engine_only_and_core_intelligence_rules(self):
         import main
@@ -325,6 +337,88 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
             "还原鞋面细腻麂皮材质和焦糖生胶底纹理质感", action_op="", providers=providers
         )
         self.assertEqual((p3, m3), ("novai-cloud", "seedream-5-5"))
+        # 海报封面带字（即便含「生胶底」材质词）-> gemini-nano-banana-3（汉字排版优先）
+        p4, m4 = main._agent_pick_commercial_image_model(
+            "小红书封面海报，主标题写「AUTUMN DROP」，副标题写「经典生胶底」", action_op="", providers=providers
+        )
+        self.assertEqual((p4, m4), ("novai-cloud", "gemini-nano-banana-3"))
+        # Step2 墙面地板彻底去脏（即使末尾锁定句提到「保留刚换好的黑鞋和鞋带」）-> 依然稳选 gpt-image-2.6-sunburst
+        p5, m5 = main._agent_pick_commercial_image_model(
+            "将水泥墙面孔洞水渍和地板污渍彻底清理成干净浅灰微水泥。严格保留人物穿搭和刚换好的黑色鞋子及鞋带不变。",
+            action_op="",
+            providers=providers,
+            title="Step2 · 墙面地板彻底净面去脏（3:4 / 4K）",
+        )
+        self.assertEqual((p5, m5), ("novai-cloud", "gpt-image-2.6-sunburst"))
+
+    def test_user_explicit_ratio_and_4k_override_ref_image_ratio_in_validate(self):
+        import main
+        src_32 = {
+            "id": "n_shoe",
+            "kind": "image",
+            "data": {"gen": {"hist": [{"url": "", "w": 1200, "h": 800}], "hi": 0, "params": {}}},
+        }
+        r, s = main._agent_beat_infer_ratio_and_size(
+            source=src_32, url="", user_text="用这张黑鞋做小红书封面海报，3:4 4K"
+        )
+        self.assertEqual(r, "3:4", "用户唯一明确指定 3:4 时必须覆盖横图参考 3:2")
+        self.assertEqual(s, "4K")
+        # 多比例批量任务不强行覆盖单个节点比例
+        self.assertEqual(main._agent_extract_single_user_ratio("批量做 2 张 1:1 主图和 2 张 3:4 详情页"), "")
+
+    def test_generation_plan_topological_guard_and_per_node_model_split(self):
+        import main
+        providers = [
+            {
+                "id": "novai-cloud",
+                "enabled": True,
+                "image_models": [
+                    "flux-3-image",
+                    "gemini-nano-banana-3",
+                    "gpt-image-2.6-sunburst",
+                    "seedream-5-5",
+                ],
+            }
+        ]
+        # 1) 串联依赖 A -> B 且 A 未出图：B 必须暂缓，独立节点 C 保持并行
+        canvas_unready = {
+            "id": "c-dag-1",
+            "nodes": [
+                {"id": "step1", "kind": "image", "data": {"gen": {"title": "Step1_换黑鞋", "prompt": "把白鞋换成黑色德训鞋", "hist": []}}},
+                {"id": "step2", "kind": "image", "data": {"gen": {"title": "Step2_墙地彻底去脏", "prompt": "彻底清理水泥墙面孔洞污渍和地板脏污成干净微水泥", "hist": []}}},
+                {"id": "side_c", "kind": "image", "data": {"gen": {"title": "独立静物图", "prompt": "把鞋子换成白底实拍款", "hist": []}}},
+            ],
+            "connections": [{"from": "step1", "to": "step2"}],
+        }
+        pending = [
+            {"node_id": "step2", "title": "Step2_墙地彻底去脏", "kind": "image"},
+            {"node_id": "step1", "title": "Step1_换黑鞋", "kind": "image"},
+            {"node_id": "side_c", "title": "独立静物图", "kind": "image"},
+        ]
+        ready, deferred = main._agent_generation_plan_order_and_ready(canvas_unready, pending)
+        self.assertEqual([x["node_id"] for x in ready], ["step1", "side_c"])
+        self.assertEqual([x["node_id"] for x in deferred], ["step2"])
+
+        # 2) 当 step1 已有真实成片 URL 时，step2 立即可执行，且按自身节点语义预选 gpt-image-2.6-sunburst（不被整轮 intent 串染）
+        canvas_ready = {
+            "id": "c-dag-2",
+            "nodes": [
+                {"id": "step1", "kind": "image", "data": {"gen": {"title": "Step1_换黑鞋", "prompt": "把白鞋换成黑色德训鞋", "hist": [{"url": "/output/step1.png"}]}}},
+                {"id": "step2", "kind": "image", "data": {"gen": {"title": "Step2_墙地彻底去脏", "prompt": "彻底清理水泥墙面孔洞污渍和地板脏污成干净微水泥", "hist": []}}},
+            ],
+            "connections": [{"from": "step1", "to": "step2"}],
+        }
+        with mock.patch.object(main, "load_canvas", return_value=canvas_ready), \
+                mock.patch.object(main, "load_api_providers", return_value=providers):
+            plan = main._agent_generation_plan(
+                "c-dag-2",
+                [{"node_id": "step2", "title": "Step2_墙地彻底去脏", "kind": "image"}],
+                intent="先把模特白鞋换成黑鞋，再把水泥墙面和地板清理干净",
+            )
+        self.assertEqual(len(plan["steps"]), 1)
+        st = plan["steps"][0]["args"]["settings"]
+        self.assertEqual(st.get("provider"), "novai-cloud")
+        self.assertEqual(st.get("model"), "gpt-image-2.6-sunburst")
 
     def test_change_metrics_catches_red_border_only_zero_change(self):
         import main
@@ -361,7 +455,7 @@ class GoldenBenchmarkTests(unittest.TestCase):
         fixture = ROOT / "tests" / "fixtures" / "agent_golden_cases.json"
         payload = json.loads(fixture.read_text(encoding="utf-8"))
         cases = payload["cases"]
-        self.assertGreaterEqual(len(cases), 8)
+        self.assertGreaterEqual(len(cases), 16)
         for case in cases:
             matched = playbooks.detect_playbooks(case["instruction"], focus_brief=case.get("focus_brief", ""))
             for expected in case["expect_playbooks"]:

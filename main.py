@@ -47603,15 +47603,31 @@ def _agent_reference_seconds(urls):
     return 0.0
 
 
+def _agent_extract_single_user_ratio(user_text=""):
+    """从用户本轮原话里提取唯一显式画幅比例（如「3:4 4K」→「3:4」）。
+
+    若同一句话里出现多个不同比例（如「2 张 1:1 和 2 张 3:4」），返回空串，避免串染单个节点。
+    """
+    text = str(user_text or "").replace("：", ":")
+    found = []
+    for m in re.finditer(r"(?<![\d.])(\d{1,2}\s*:\s*\d{1,2})(?![\d.])", text):
+        r = re.sub(r"\s+", "", m.group(1))
+        if r in _AGENT_BEAT_RATIOS and r not in found:
+            found.append(r)
+    return found[0] if len(found) == 1 else ""
+
+
 def _agent_beat_infer_ratio_and_size(source=None, url="", req_ratio="", req_size="",
                                      req_resolution="", user_text=""):
     """推断 BEAT 图片节点最合理的画幅比例与分辨率档位（不让 3:4 / 4K 商业图掉回 1:1 / 2K）。
 
     优先级：
-    - ratio：显式参数 > 源节点声明比例 > 源图真实像素宽高比匹配最近标准比例 > 空串（由调用方决定兜底）；
-    - size：显式 resolution/size > 用户本轮原话里点名的 8K/4K/2K > 源图长边 >= 3000px 自动继承 4K > 2K。
+    - ratio：显式参数 > 用户本轮唯一显式比例（如「3:4 4K」）> 源节点声明比例 > 源图真实像素宽高比匹配最近标准比例 > 空串；
+    - size：显式 resolution/size > 用户本轮原话里点名的 8K/4K > 源图长边 >= 3000px 自动继承 4K > 2K。
     """
     ratio = _agent_beat_ratio(req_ratio, req_size)
+    if not ratio and user_text:
+        ratio = _agent_extract_single_user_ratio(user_text)
     if not ratio and isinstance(source, dict):
         gen = ((source.get("data") or {}).get("gen") or {}) if isinstance(source.get("data"), dict) else {}
         src_ratio = (gen.get("params") or {}).get("ratio") or source.get("ratio") or ""
@@ -47646,9 +47662,9 @@ def _agent_beat_infer_ratio_and_size(source=None, url="", req_ratio="", req_size
         size_tier = explicit_tier
     else:
         u_text = str(user_text or "").upper()
-        if re.search(r"\b8K\b|超清\s*8K", u_text):
+        if re.search(r"(?<![A-Z0-9])8K(?![A-Z0-9])|超清\s*8K", u_text):
             size_tier = "8K"
-        elif re.search(r"\b4K\b|高清\s*4K", u_text):
+        elif re.search(r"(?<![A-Z0-9])4K(?![A-Z0-9])|高清\s*4K", u_text):
             size_tier = "4K"
         elif max(w, h) >= 3000:
             size_tier = "4K"
@@ -47667,21 +47683,31 @@ def _agent_beat_generate(args, kind):
     except Exception:
         user_text_now = ""
     if kind == "image":
-        explicit_ratio = _agent_beat_ratio(args.get("ratio"), args.get("size"))
-        _, size_tier = _agent_beat_infer_ratio_and_size(
-            source=None, url="", req_ratio=args.get("ratio") or "",
-            req_size=args.get("size") or "", req_resolution=args.get("resolution") or "",
+        # 区分「模型真的显式传了比例/分辨率」与「validate 阶段自动兜底填出的默认 2K/原图比例」
+        # 避免 validate 填出的默认 1536x2048 屏蔽用户原话里的 3:4 / 4K 或上游 4K 源图继承。
+        caller_explicit_ratio = args.get("_user_explicit_ratio")
+        if caller_explicit_ratio is None:
+            caller_explicit_ratio = bool(_agent_beat_ratio(args.get("ratio"), args.get("size"))) or _agent_auto_ratio(str(args.get("ratio") or ""))
+        caller_explicit_size = args.get("_user_explicit_size")
+        if caller_explicit_size is None:
+            caller_explicit_size = bool(str(args.get("resolution") or "").strip() or str(args.get("size") or "").strip())
+        eff_req_ratio = (args.get("ratio") or "") if caller_explicit_ratio else ""
+        eff_req_size = (args.get("size") or "") if caller_explicit_size else ""
+        eff_req_res = (args.get("resolution") or "") if caller_explicit_size else ""
+        init_ratio, size_tier = _agent_beat_infer_ratio_and_size(
+            source=None, url="", req_ratio=eff_req_ratio,
+            req_size=eff_req_size, req_resolution=eff_req_res,
             user_text=user_text_now,
         )
         params = {"model": _agent_beat_model_id(args.get("provider"), args.get("model"), "image_models"),
-                  "ratio": explicit_ratio or "1:1",
+                  "ratio": init_ratio or "1:1",
                   "size": size_tier,
                   "count": max(1, min(count, 4))}
-        if _agent_auto_ratio(str(args.get("ratio") or "")) and args.get("reference_urls") and not _agent_beat_ratio("", args.get("size")):
+        if _agent_auto_ratio(str(args.get("ratio") or "")) and args.get("reference_urls") and not init_ratio:
             params["ratio"] = "自适应"
-        # 记录调用方有没有显式给比例/分辨率：没给时在 _mutate 里自动继承首个参考源图的真实比例与 4K 规格
-        params_explicit_ratio = bool(explicit_ratio) or _agent_auto_ratio(str(args.get("ratio") or ""))
-        params_explicit_size = bool(str(args.get("resolution") or "").strip() or str(args.get("size") or "").strip())
+        # 记录调用方（或用户原话）有没有显式给比例/分辨率：没给时在 _mutate 里自动继承首个参考源图的真实比例与 4K 规格
+        params_explicit_ratio = bool(init_ratio) or (_agent_auto_ratio(str(args.get("ratio") or "")) and not user_text_now)
+        params_explicit_size = bool(caller_explicit_size) or (size_tier in ("4K", "8K"))
     else:
         ratio = _agent_classic_ratio(args.get("ratio"))
         refs_n = len(args.get("reference_urls") or []) + len([i for i in (args.get("inputs") or [])])
@@ -50830,9 +50856,28 @@ def _agent_tool_generate_image_validate(args):
             norm_refs.append({"url": ref.strip()})
         elif isinstance(ref, dict) and str(ref.get("url") or "").strip():
             norm_refs.append({"url": str(ref["url"]).strip()})
-    size = str(args.get("size") or "").strip()
-    ratio = str(args.get("ratio") or "").strip().lower()
-    resolution_arg = str(args.get("resolution") or "").strip().lower()
+    raw_size_in = str(args.get("size") or "").strip()
+    raw_ratio_in = str(args.get("ratio") or "").strip().lower()
+    raw_resolution_in = str(args.get("resolution") or "").strip().lower()
+    size = raw_size_in
+    ratio = raw_ratio_in
+    resolution_arg = raw_resolution_in
+    # 若调用方未显式传 ratio/resolution，优先尊重用户本轮原话里唯一明确指定的比例（如 3:4）和 4K/8K
+    user_text_now = ""
+    try:
+        user_text_now = str(_AGENT_USER_TEXT.get() or "")
+    except Exception:
+        user_text_now = ""
+    if (not ratio or _agent_auto_ratio(ratio)) and user_text_now:
+        u_ratio = _agent_extract_single_user_ratio(user_text_now)
+        if u_ratio:
+            ratio = u_ratio.lower()
+    if not resolution_arg and not size and user_text_now:
+        u_up = user_text_now.upper()
+        if re.search(r"(?<![A-Z0-9])8K(?![A-Z0-9])|超清\s*8K", u_up):
+            resolution_arg = "8k"
+        elif re.search(r"(?<![A-Z0-9])4K(?![A-Z0-9])|高清\s*4K", u_up):
+            resolution_arg = "4k"
     if resolution_arg and resolution_arg not in _AGENT_IMAGE_RESOLUTION_OPTIONS:
         raise AgentToolError(f"图片分辨率 {args.get('resolution')} 不支持，可选：{_AGENT_IMAGE_RESOLUTION_TEXT}",
                              code="invalid_args")
@@ -50870,6 +50915,8 @@ def _agent_tool_generate_image_validate(args):
         "ratio": ratio,
         "title": str(args.get("title") or "")[:120],
         "count": _agent_clamp_count(args.get("count"), 8),
+        "_user_explicit_size": bool(raw_size_in or raw_resolution_in or resolution_arg),
+        "_user_explicit_ratio": bool((raw_ratio_in and not _agent_auto_ratio(raw_ratio_in)) or (ratio and not _agent_auto_ratio(ratio))),
     }
     if resolution_arg:
         norm["resolution"] = resolution_arg
@@ -65142,29 +65189,50 @@ def _agent_beat_gen_settings(node):
     return {}
 
 
-def _agent_pick_commercial_image_model(task_text="", action_op="", providers=None):
+def _agent_pick_commercial_image_model(task_text="", action_op="", providers=None, title=""):
     """按商业场景专长为待生成图片卡片预选真正修得动的对口模型（用户仍可在卡片里随时改选）。
 
     核心目的：避免后端把 model 留空后，前端按字母表兜底选成极其保守的 flux-3-image（list[0]），
     导致局部去瑕疵和墙地彻底去脏几乎不动像素。
+    同时剥离末尾「保留/保持/不变」锁定子句并优先看节点 title，防止 Step2「墙面地板彻底去脏」
+    因锁定句里提到「保留刚换好的黑鞋与鞋带」而被误判回换鞋模型。
     返回 (provider_id, model_name)；找不到合适候选时返回 ("", "")。
     """
-    text = str(task_text or "").lower()
+    raw_text = str(task_text or "").lower()
+    title_low = str(title or "").lower()
     op = str(action_op or "").strip().lower()
-    has_dirty_clean = bool(re.search(r"脏|去脏|污渍|脏污|油污|墙面|地板|地面|净面|杂物|清理|干净", text))
-    has_product_swap = bool(re.search(r"换鞋|换品|替换|白底|实拍|款式|logo|字样|文字|海报|红圈|红框|瑕疵|皮环|鞋带|鼓包", text))
-    has_texture = bool(re.search(r"麂皮|生胶底|鞋底|纹理|材质|质感|皮质|织物", text))
+    dirty_pat = r"脏|去脏|污渍|脏污|油污|墙面|地板|地面|净面|杂物|清理|干净|微水泥"
+    swap_pat = r"换鞋|换品|替换|白底|实拍|款式|logo|字样|红圈|红框|瑕疵|皮环|鞋带|鼓包"
+    poster_pat = r"文字|海报|banner|主标题|副标题|标题|卖点条|封面|横幅|文案排版|字体"
+    texture_pat = r"麂皮|生胶底|鞋底|纹理|材质|质感|皮质|织物"
 
-    if has_dirty_clean and not has_product_swap and op != "redraw":
+    # 先把末尾锁定句（保留xxx / 保持xxx不变 / 不要改xxx）从改动语义里剥离
+    action_text = re.sub(
+        r"(?:严格|务必|请|同时|其余|其他)?(?:完全)?(?:保留|保持|锁定|维持|不要[改变动删]|不可[改变动删]|不动)[^。；;\n]*",
+        " ",
+        raw_text,
+    )
+    title_is_pure_clean = bool(
+        title_low
+        and re.search(dirty_pat, title_low)
+        and not re.search(swap_pat, title_low)
+        and not re.search(poster_pat, title_low)
+    )
+    has_dirty_clean = bool(re.search(dirty_pat, action_text)) or title_is_pure_clean
+    has_product_swap = bool(re.search(swap_pat, action_text))
+    has_poster_text = bool(re.search(poster_pat, action_text))
+    has_texture = bool(re.search(texture_pat, action_text))
+
+    if (title_is_pure_clean or (has_dirty_clean and not has_product_swap and not has_poster_text)) and op != "redraw":
         # 纯场景/墙面/地板彻底去脏重构：GPT-2.6 净面最彻底，其次 Seedream / Nano Banana 3
         preferred = ("gpt-image-2.6-sunburst", "gpt-image-2.5-sunburst", "seedream-5-5",
                      "gemini-nano-banana-3", "gemini-3-pro-image-preview", "gpt-image-2")
-    elif has_texture and not has_dirty_clean and op != "redraw" and not re.search(r"红圈|红框|文字|海报|4k", text):
-        # 纯材质/生胶底/麂皮肌理还原：Seedream 5.5 最自然，其次 Nano Banana 3
+    elif has_texture and not has_dirty_clean and not has_product_swap and not has_poster_text and op != "redraw" and not re.search(r"4k", raw_text):
+        # 纯材质/生胶底/麂皮肌理还原（非换品/非海报文字）：Seedream 5.5 最自然，其次 Nano Banana 3
         preferred = ("seedream-5-5", "gemini-nano-banana-3", "seedream-5-0-pro",
                      "gemini-3-pro-image-preview", "gpt-image-2.6-sunburst")
     else:
-        # 局部精修去瑕疵 / 精确换品换鞋 / 真 4K 商业图 / 画面文字 / 通用默认：Nano Banana 3 最稳最听话
+        # 局部精修去瑕疵 / 精确换品换鞋 / 真 4K 商业图 / 海报画面文字 / 通用默认：Nano Banana 3 最稳最听话
         preferred = ("gemini-nano-banana-3", "gemini-3-pro-image-preview", "seedream-5-5",
                      "gpt-image-2.6-sunburst", "gemini-nano-banana-2.1", "seedream-5-0-pro",
                      "gpt-image-2.5-sunburst")
@@ -65209,6 +65277,64 @@ def _agent_pick_commercial_image_model(task_text="", action_op="", providers=Non
     return "", ""
 
 
+def _agent_generation_plan_order_and_ready(canvas, pending):
+    """对本轮待生成节点做拓扑排序并区分「当前可立即执行」与「依赖未出图上游的后续节点」。
+
+    - 若节点 A、B 都在 pending 里且画布连线是 A -> B，而 A 还没有真实成片，
+      则不能把 B 和 A 同时塞进这一次执行（否则 B 会拿到空参考图）；
+      只把前置就绪的 A 放入待生成卡片立即执行，B 保留在画布连线里，并如实提示用户等 A 出图后衔接。
+    - 彼此独立的节点（如 3 张静物图、4 个分镜）全部保持并行立即执行。
+    """
+    by_id = _agent_nodes_by_id(canvas)
+    pending_ids = [str(item.get("node_id") or "") for item in (pending or []) if isinstance(item, dict) and item.get("node_id")]
+    pending_set = set(pending_ids)
+    # 建 pending 内部的依赖图：upstream -> downstream
+    upstream_pending = {nid: set() for nid in pending_ids}
+    downstream_pending = {nid: set() for nid in pending_ids}
+    for edge in (canvas.get("connections") or []):
+        if not isinstance(edge, dict):
+            continue
+        src = str(edge.get("from") or edge.get("source") or "").strip()
+        dst = str(edge.get("to") or edge.get("target") or "").strip()
+        if src in pending_set and dst in pending_set and src != dst:
+            upstream_pending[dst].add(src)
+            downstream_pending[src].add(dst)
+
+    # Kahn 拓扑排序（保持原始顺序稳定）
+    indeg = {nid: len(upstream_pending[nid]) for nid in pending_ids}
+    ordered_ids = []
+    queue = [nid for nid in pending_ids if indeg[nid] == 0]
+    while queue:
+        cur = queue.pop(0)
+        ordered_ids.append(cur)
+        for nxt in pending_ids:
+            if nxt in downstream_pending[cur]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0:
+                    queue.append(nxt)
+    for nid in pending_ids:
+        if nid not in ordered_ids:
+            ordered_ids.append(nid)
+
+    by_pending = {str(item.get("node_id") or ""): item for item in (pending or []) if isinstance(item, dict)}
+    ready_items, deferred_chain_items = [], []
+    for nid in ordered_ids:
+        item = by_pending.get(nid)
+        if not item:
+            continue
+        # 检查是否有未出图的 pending 上游（仅对未出图节点做阻塞；已有真实图片/视频结果的上游不算阻塞）
+        unready_ups = []
+        for up_id in upstream_pending.get(nid, ()):
+            up_node = by_id.get(up_id)
+            if not up_node or not _agent_beat_url(up_node):
+                unready_ups.append(up_id)
+        if unready_ups:
+            deferred_chain_items.append(item)
+        else:
+            ready_items.append(item)
+    return ready_items or [by_pending[nid] for nid in ordered_ids if nid in by_pending], deferred_chain_items
+
+
 def _agent_generation_plan(canvas_id, pending, intent="", roadmap=None):
     """本轮建好、还没生成的节点 → 待生成卡片（一种 requires_confirmation 的方案）：用户选模型 / 参数后点执行，
     批准的步骤就是对这些节点 run_generation（带 settings）。"""
@@ -65217,8 +65343,9 @@ def _agent_generation_plan(canvas_id, pending, intent="", roadmap=None):
     except Exception:
         canvas = {"nodes": []}
     by_id = _agent_nodes_by_id(canvas)
+    ready_pending, chained_later = _agent_generation_plan_order_and_ready(canvas, pending)
     steps, nodes = [], []
-    for item in pending:
+    for item in ready_pending:
         node = by_id.get(item["node_id"])
         if node is None:
             continue
@@ -65232,8 +65359,11 @@ def _agent_generation_plan(canvas_id, pending, intent="", roadmap=None):
             act = data.get("agentAction") if isinstance(data.get("agentAction"), dict) else {}
             act_op = str(act.get("op") or "")
             act_note = str(((act.get("params") or {}).get("note") or "") if isinstance(act.get("params"), dict) else "")
-            pick_text = " ".join(x for x in (intent, title, prompt_text, act_note) if x)
-            rec_pid, rec_mdl = _agent_pick_commercial_image_model(pick_text, action_op=act_op)
+            # 关键：优先只用当前节点自己的标题/提示词/动作说明判专长模型，避免整轮 intent 串染多步工作流
+            # 同时单独传 title，确保「Step2 · 墙面地板彻底净面去脏」即使锁定句里提到保留黑鞋/鞋带也能稳选 GPT-2.6
+            node_own_text = " ".join(x for x in (title, prompt_text, act_note) if x).strip()
+            pick_text = node_own_text or str(intent or "")
+            rec_pid, rec_mdl = _agent_pick_commercial_image_model(pick_text, action_op=act_op, title=title)
             if rec_pid and rec_mdl:
                 settings = dict(settings or {})
                 settings["provider"] = rec_pid
@@ -65251,8 +65381,15 @@ def _agent_generation_plan(canvas_id, pending, intent="", roadmap=None):
                                        "blocked_tools": ["run_generation"]},
                                 roadmap=roadmap)
     names = "、".join(f"「{n['title']}」" for n in nodes[:6]) + ("等" if len(nodes) > 6 else "")
+    later_note = ""
+    if chained_later:
+        later_names = "、".join(
+            f"「{_agent_beat_title(by_id.get(x['node_id']) or {}) or x.get('title') or x['node_id']}」"
+            for x in chained_later[:4]
+        )
+        later_note = f" 下游串联节点 {later_names} 也已在画布上连好线，先点「执行生成」跑完前置节点后，回复「继续」即可自动衔接执行。"
     payload["summary"] = (f"节点、连线和提示词已经放到画布上了：{names}。还没有开始生成——"
-                          f"在下面的待生成卡片里选好模型、尺寸 / 分辨率，点「执行生成」再生成。")
+                          f"在下面的待生成卡片里确认已预选的模型与比例/分辨率，点「执行生成」再生成。{later_note}")
     return payload
 
 
@@ -73275,6 +73412,13 @@ async def _agent_run_producer(req, queue, bus=None):
                         message = (f"已生成 {count} 个结果"
                                    + (f"；{reason}，这次不再自动审查。" if reason
                                       else "；这次没有自动审查。"))
+                    # 复杂多阶段任务衔接提醒：路线图里还有后续阶段时，明确告知下一步，防中途忘掉后续环节
+                    if isinstance(roadmap, list) and len(roadmap) >= 2:
+                        stage_titles = [str(x.get("stage") or x.get("title") or "").strip()
+                                        for x in roadmap if isinstance(x, dict)]
+                        stage_titles = [t for t in stage_titles if t]
+                        if len(stage_titles) >= 2:
+                            message += f"\n整体方案共 {len(stage_titles)} 个阶段（后续如「{stage_titles[-1]}」）：确认当前成片满意后回复「继续」即可自动推进下一步，有细节要微调直接说即可。"
                 else:
                     message = _agent_review_question_text(review_ask.get("review"),
                                                           review_ask.get("outcomes") or [])

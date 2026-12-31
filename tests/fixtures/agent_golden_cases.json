@@ -1,6 +1,6 @@
 {
-  "version": "2026-12-31-1",
-  "description": "Shotpad 画布助手黄金基准评测题库（覆盖商业精修/Lookbook、视频分镜、多维表格批量、海报文字与闲聊防误触）",
+  "version": "2026-12-31-2",
+  "description": "Shotpad 内置画布助手 16 题黄金基准评测集（覆盖商业精修、两步复杂串联工作流、海报排版、多维表格批量、视频分镜全流程、闲聊零膨胀与场景对口选模）",
   "cases": [
     {
       "id": "golden_01_sole_defect_short",
@@ -10,47 +10,51 @@
       "signals": {"vision": true, "image_count": 2},
       "expect_playbooks": ["commercial_retouch"],
       "expect_strong_route": true,
-      "acceptance_notes": "短句带截图精修必须路由到强模型，加载商业精修手册并触发 ROI crop 局部放大核验与止损换模策略"
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "短句带截图精修必须路由到强模型，加载商业精修手册并预选 Nano Banana 3"
     },
     {
       "id": "golden_02_floor_cleanup",
       "category": "commercial_retouch",
-      "instruction": "地板也要干净点",
+      "instruction": "地板也要干净点，把水泥墙面和地面脏污全部清理干净",
       "focus_brief": "选中节点：调色（3504x4672）",
       "signals": {"vision": true, "image_count": 1},
       "expect_playbooks": ["commercial_retouch"],
       "expect_strong_route": true,
-      "acceptance_notes": "必须锁定调色、人物五官与鞋款不变，1 代从调色原图直出净面，保留原节点并连线落新节点"
+      "expect_image_model": "gpt-image-2.6-sunburst",
+      "acceptance_notes": "纯墙面/地板彻底去脏必须预选 GPT-2.6 净面模型，1 代从调色原图直出"
     },
     {
       "id": "golden_03_remove_extra_lace_loop",
       "category": "commercial_retouch",
-      "instruction": "我红色标的位置，需要处理一下，没有那个",
+      "instruction": "我红色标的位置，需要处理一下，没有那个多余皮环，保留中段原来的扣",
       "focus_brief": "已附 2 张对比图（成品3 红框截图 + 1606 白底图）",
       "signals": {"vision": true, "image_count": 2},
       "expect_playbooks": ["commercial_retouch"],
       "expect_strong_route": true,
-      "acceptance_notes": "双图对比自动升强模型、加载商业精修手册，仅删红框处多余鞋带扣、保留原有上中段穿带环"
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "双图对比自动升强模型，仅删红框处多余鞋带皮环、保留中段原有穿带环"
     },
     {
-      "id": "golden_04_suede_and_lookbook",
+      "id": "golden_04_suede_texture_restore",
       "category": "commercial_retouch",
-      "instruction": "用这组黑德训鞋和穿搭、场景图做两张 3:4 Lookbook 大片，还原细腻麂皮材质不要毛躁",
-      "focus_brief": "分组：黑色；节点：穿搭、场景图、姿势1、姿势2",
-      "signals": {"vision": true, "image_count": 4},
+      "instruction": "还原鞋面细腻麂皮材质和焦糖生胶底纹理质感，不要毛躁",
+      "focus_brief": "节点：静物图、白底实拍",
+      "signals": {"vision": true, "image_count": 2},
       "expect_playbooks": ["commercial_retouch"],
       "expect_strong_route": true,
-      "acceptance_notes": "整组引用分组 ID、不喂 400% 微距图或粗颗粒词、原生 @{id} 提示词与完整连线"
+      "expect_image_model": "seedream-5-5",
+      "acceptance_notes": "纯麂皮/生胶底材质还原预选 Seedream 5.5，不喂 400% 微距图或粗颗粒词"
     },
     {
       "id": "golden_05_video_storyboard",
       "category": "video_storyboard",
-      "instruction": "把这双德训鞋拆成 4 个分镜做一条 15 秒商业广告短片，再接进时间线",
+      "instruction": "把这双德训鞋拆成 4 个分镜做一条 15 秒商业广告短片，再配音接进时间线出成片",
       "focus_brief": "分组：白色",
       "signals": {"vision": true, "image_count": 1},
-      "expect_playbooks": ["video_storyboard"],
+      "expect_playbooks": ["video_storyboard", "complex_workflow"],
       "expect_strong_route": true,
-      "acceptance_notes": "加载视频分镜手册，先定分镜与首尾帧参考再转视频并抽帧验收"
+      "acceptance_notes": "加载视频分镜与复杂流程手册，按 4 阶段路线图逐段推进不漏步"
     },
     {
       "id": "golden_06_batch_table_split",
@@ -60,7 +64,8 @@
       "signals": {"vision": true, "image_count": 1},
       "expect_playbooks": ["commercial_retouch", "batch_table"],
       "expect_strong_route": true,
-      "acceptance_notes": "加载批量表格手册：不同比例拆成两张表，每行独立完整提示词与 @{素材ID}"
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "不同比例拆成两张表，显式设 input_modes，每行独立完整提示词"
     },
     {
       "id": "golden_07_poster_typography",
@@ -70,7 +75,8 @@
       "signals": {"vision": true, "image_count": 1},
       "expect_playbooks": ["poster_typography"],
       "expect_strong_route": true,
-      "acceptance_notes": "加载海报文字手册：引号标明原文层级与留白，出图后必须 crop 放大逐字核对"
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "引号显性化文字层级与留白，预选 Nano Banana 3，出图后放大逐字核对"
     },
     {
       "id": "golden_08_casual_greeting_no_bloat",
@@ -81,6 +87,90 @@
       "expect_playbooks": [],
       "expect_strong_route": false,
       "acceptance_notes": "普通闲聊不注入任何场景手册（零上下文膨胀），也不误升强模型"
+    },
+    {
+      "id": "golden_09_complex_two_step_swap_then_clean",
+      "category": "complex_workflow",
+      "instruction": "先把模特脚上的白鞋换成黑德训鞋，再把水泥墙面和地板彻底清理干净，给我搭完整两步连线工作流，3:4 4K",
+      "focus_brief": "节点：模特站姿Lookbook原图、黑色德训鞋白底实拍",
+      "signals": {"vision": true, "image_count": 2},
+      "expect_playbooks": ["commercial_retouch", "complex_workflow"],
+      "expect_strong_route": true,
+      "acceptance_notes": "命中商业精修+复杂工作流手册，拆 Step1（换黑鞋→Nano Banana 3）→ Step2（墙地净面→GPT-2.6）"
+    },
+    {
+      "id": "golden_10_complex_three_still_life_parallel",
+      "category": "complex_workflow",
+      "instruction": "3张静物图先处理，分别一张换成白色的鞋，一张换成黑色的鞋，另一张一黑一白，去掉杂字保持背景不变，3:4 4K 完整连线工作流",
+      "focus_brief": "节点：静物1、静物2、静物3、白鞋实拍、黑鞋实拍",
+      "signals": {"vision": true, "image_count": 5},
+      "expect_playbooks": ["commercial_retouch", "complex_workflow"],
+      "expect_strong_route": true,
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "3 张互不依赖的静物图同轮并行建齐 3 个下游节点，全部自动锁定 3:4 4K"
+    },
+    {
+      "id": "golden_11_complex_lookbook_to_poster_chain",
+      "category": "complex_workflow",
+      "instruction": "先用白底鞋和场景图出 1 张 3:4 Lookbook 主图，再延展成 9:16 竖版活动海报加主标题「AUTUMN DROP」",
+      "focus_brief": "节点：白底鞋、场景参考、模特图",
+      "signals": {"vision": true, "image_count": 3},
+      "expect_playbooks": ["commercial_retouch", "poster_typography", "complex_workflow"],
+      "expect_strong_route": true,
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "同时命中商业精修+海报排版+复杂工作流，按两阶段串联执行"
+    },
+    {
+      "id": "golden_12_video_clip_reference_edit",
+      "category": "video_storyboard",
+      "instruction": "把这段30秒原片里第5到12秒的人物手里的包替换成我们白底新品包，保持运镜和光线",
+      "focus_brief": "节点：原片视频、白底新品包",
+      "signals": {"vision": true, "image_count": 2},
+      "expect_playbooks": ["video_storyboard"],
+      "expect_strong_route": true,
+      "acceptance_notes": "先截出 2–15 秒片段再走 video_replace，不把整条长视频硬塞给生视频接口"
+    },
+    {
+      "id": "golden_13_batch_table_with_all_product_refs",
+      "category": "batch_table",
+      "instruction": "建多维表格按 8 套不同街头场景批量出图，每张都要带上这组白底三视图参考",
+      "focus_brief": "分组：白底三视图",
+      "signals": {"vision": true, "image_count": 3},
+      "expect_playbooks": ["batch_table"],
+      "expect_strong_route": true,
+      "acceptance_notes": "建表时商品三视图通道必须显式设 input_modes=all，场景列设 sequence"
+    },
+    {
+      "id": "golden_14_short_color_cast_fix",
+      "category": "commercial_retouch",
+      "instruction": "鞋颜色不对有点发黄发绿",
+      "focus_brief": "节点：模特成片、白底实拍",
+      "signals": {"vision": true, "image_count": 2},
+      "expect_playbooks": ["commercial_retouch"],
+      "expect_strong_route": true,
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "短句色偏纠错自动升强模型，局部放大比对色温并从高清底图修正"
+    },
+    {
+      "id": "golden_15_poster_promotion_banner",
+      "category": "poster_typography",
+      "instruction": "做一张 16:9 电商首页横幅 banner，左侧放产品，右侧写主标题「限时特惠」和卖点条「真皮透气·防滑生胶底」",
+      "focus_brief": "节点：产品白底图",
+      "signals": {"vision": true, "image_count": 1},
+      "expect_playbooks": ["poster_typography"],
+      "expect_strong_route": true,
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "显性引号文案 + 明确左右构图留白 + 禁止乱码"
+    },
+    {
+      "id": "golden_16_simple_howto_question",
+      "category": "general",
+      "instruction": "请问怎么导出画布里的图片？",
+      "focus_brief": "",
+      "signals": {},
+      "expect_playbooks": [],
+      "expect_strong_route": false,
+      "acceptance_notes": "普通产品问答零手册注入、走轻模型快速直答"
     }
   ]
 }
