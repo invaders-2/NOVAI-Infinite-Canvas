@@ -47214,15 +47214,19 @@ def _agent_beat_batch_default_model(media):
     return _agent_beat_default_media_model("video_models" if media == "video" else "image_models")
 
 
-def _agent_beat_batch_run_flag(media, params):
+def _agent_beat_batch_run_flag(media, params, task_text="", title=""):
     """批量节点的 agentRun 标记：参数里没写死模型时，把助手侧的默认模型随标记带给画布。
 
-    画布侧优先用用户在这张画布上显式选过的默认模型，其次用这里给的（平台主用 / 有 key 的第一个），
-    最后才回落到模型列表第一个 —— 不再让「列表第一个 = 免费社区模型」当默认值。
+    保留设置默认与 primary/keyed 平台优先级；仅当回落结果是 novai-cloud 字母表首位保守模型时，
+    按商业场景专长升级为对口强模型（如 Nano Banana 3 / GPT-2.6 / Seedream 5.5）。
     """
     flag = {"at": now_ms()}
     if not str((params or {}).get("model") or "").strip():
         model_id, source = _agent_beat_batch_default_model(media)
+        if media == "image" and (not model_id or model_id.lower().startswith("novai-cloud::flux-")):
+            pid, mdl = _agent_pick_commercial_image_model(task_text, title=title)
+            if pid and mdl:
+                model_id, source = f"{pid}::{mdl}", "commercial"
         if model_id:
             flag["model"] = model_id
             flag["modelSource"] = source
@@ -48382,9 +48386,27 @@ def _agent_beat_batch_params(media, settings):
                 "dur": int(settings.get("duration") or 5),
                 "sound": bool(settings.get("audio")),
                 "times": 1}
+    user_text_now = ""
+    try:
+        user_text_now = str(_AGENT_USER_TEXT.get() or "")
+    except Exception:
+        user_text_now = ""
+    ratio = _agent_beat_ratio(settings.get("ratio"))
+    if not ratio and user_text_now:
+        ratio = _agent_extract_single_user_ratio(user_text_now)
+    if settings.get("resolution"):
+        size_tier = str(settings.get("resolution")).upper()
+    else:
+        u_up = user_text_now.upper()
+        if re.search(r"(?<![A-Z0-9])8K(?![A-Z0-9])|超清\s*8K", u_up):
+            size_tier = "8K"
+        elif re.search(r"(?<![A-Z0-9])4K(?![A-Z0-9])|高清\s*4K", u_up):
+            size_tier = "4K"
+        else:
+            size_tier = "2K"
     params = {"model": model_id,
-              "ratio": _agent_beat_ratio(settings.get("ratio")) or "1:1",
-              "size": str(settings.get("resolution")).upper() if settings.get("resolution") else "1K",
+              "ratio": ratio or "1:1",
+              "size": size_tier,
               "count": 1, "search": False, "style": "无", "camera": dict(_AGENT_BEAT_CAMERA)}
     if settings.get("quality"):
         params["quality"] = settings["quality"]
@@ -48604,6 +48626,8 @@ def _agent_beat_batch_generate_run(args):
         _agent_beat_attach_inputs(canvas, table, args.get("inputs") or [])
         _agent_beat_apply_input_modes(table, args.get("input_modes") or {})
         params = _agent_beat_batch_params(args["media"], args.get("settings") or {})
+        if deferred:
+            params["model"] = ""  # 待生成卡片统一由 _agent_generation_plan 按商业场景专长预选对口模型
         w, h = _AGENT_BEAT_SIZE.get("video" if args["media"] == "video" else "image", (240, 240))
         bx, by = _agent_beat_place(canvas, [table["id"]], w, h)
         batch = _agent_beat_new_batch_node(args["media"], args.get("title"), args.get("common_prompt"),
@@ -48620,7 +48644,9 @@ def _agent_beat_batch_generate_run(args):
             # 只建不跑也是待生成：打标记，收尾才会出「待生成」卡片（和 create_node 同口径）
             batch["data"]["agentPending"] = True
         elif requested_run:
-            batch["data"]["agentRun"] = _agent_beat_batch_run_flag(args["media"], params)
+            row_sample = " ".join(str(v) for r in (args.get("rows") or [])[:3] for v in (r.values() if isinstance(r, dict) else ()))
+            task_hint = " ".join(x for x in (args.get("title"), args.get("common_prompt"), row_sample) if x)
+            batch["data"]["agentRun"] = _agent_beat_batch_run_flag(args["media"], params, task_text=task_hint, title=str(args.get("title") or ""))
         flag = batch["data"].get("agentRun") if isinstance(batch["data"].get("agentRun"), dict) else {}
         state.update({"table": table, "batch": batch,
                       "run": requested_run and not deferred and not blocked,

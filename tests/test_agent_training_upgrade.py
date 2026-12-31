@@ -544,6 +544,30 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
         self.assertEqual(n1["prompt"], "黑鞋棚拍主图")
         self.assertEqual(n2["prompt"], "极简建筑微水泥棚拍黑鞋")
 
+    def test_multitable_batch_params_honor_user_4k_and_commercial_model(self):
+        import main
+        providers = [
+            {
+                "id": "novai-cloud",
+                "enabled": True,
+                "image_models": ["flux-3-image", "gemini-nano-banana-3", "gpt-image-2.6-sunburst", "seedream-5-5"],
+            }
+        ]
+        tok = main._AGENT_USER_TEXT.set("用多维表格带白底黑鞋批量出 3 张 3:4 4K 电商场景图")
+        try:
+            p = main._agent_beat_batch_params("image", {})
+        finally:
+            main._AGENT_USER_TEXT.reset(tok)
+        self.assertEqual(p["ratio"], "3:4", "多维表格批量应继承用户唯一明确指定的 3:4")
+        self.assertEqual(p["size"], "4K", "多维表格批量应继承用户 4K 而不是硬落 1K")
+        # 未提 4K 时默认 2K（不降档成模糊 1K）
+        p_def = main._agent_beat_batch_params("image", {})
+        self.assertEqual(p_def["size"], "2K")
+        # 直接开跑标记优先选对口商业强模型而非字母表第 1 位 flux-3-image
+        with mock.patch.object(main, "load_api_providers", return_value=providers):
+            flag = main._agent_beat_batch_run_flag("image", {"model": ""}, task_text="替换白底黑鞋电商主图", title="黑鞋批量主图")
+        self.assertEqual(flag.get("model"), "novai-cloud::gemini-nano-banana-3")
+
 
 class GoldenBenchmarkTests(unittest.TestCase):
 
