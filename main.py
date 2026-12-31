@@ -54769,24 +54769,69 @@ def _agent_review_crop_region(region, pad=0.06):
             "w": round(max(0.05, x1 - x0), 4), "h": round(max(0.05, y1 - y0), 4)}
 
 
+def _agent_image_change_metrics(src_url, res_url, region=None):
+    """客观改动量体检：返回 {full_diff, core_diff}（RGB 0~255 平均绝对差）。
+
+    core_diff 取局部重绘区域内缩 20% 的核心 60% 矩形：若用户画了红框，红线在边缘，
+    模型只擦红线不动里面的瑕疵时，core_diff 会 < 3.5，可直接抓出「零改动废片」。
+    """
+    src_path = _agent_local_image_path(src_url)
+    res_path = _agent_local_image_path(res_url)
+    if not src_path or not res_path or not os.path.isfile(src_path) or not os.path.isfile(res_path):
+        return {"full_diff": None, "core_diff": None}
+    try:
+        from PIL import ImageChops as _PILChops, ImageOps as _PILImageOps, ImageStat as _PILStat
+        with Image.open(src_path) as s_raw, Image.open(res_path) as r_raw:
+            s_img = _PILImageOps.exif_transpose(s_raw).convert("RGB")
+            r_img = _PILImageOps.exif_transpose(r_raw).convert("RGB")
+            if max(s_img.size) > 768:
+                s_img.thumbnail((768, 768), Image.LANCZOS)
+            r_img = r_img.resize(s_img.size, Image.LANCZOS)
+            full_diff_img = _PILChops.difference(s_img, r_img)
+            full_diff = round(sum(_PILStat.Stat(full_diff_img).mean) / 3.0, 2)
+            core_diff = None
+            if isinstance(region, dict):
+                rx = float(region.get("x", 0.0))
+                ry = float(region.get("y", 0.0))
+                rw = float(region.get("w", 0.0))
+                rh = float(region.get("h", 0.0))
+                if rw > 0.01 and rh > 0.01:
+                    w, h = s_img.size
+                    ix0 = max(0, int((rx + rw * 0.2) * w))
+                    iy0 = max(0, int((ry + rh * 0.2) * h))
+                    ix1 = min(w, max(ix0 + 4, int((rx + rw * 0.8) * w)))
+                    iy1 = min(h, max(iy0 + 4, int((ry + rh * 0.8) * h)))
+                    if ix1 > ix0 and iy1 > iy0:
+                        c_diff = _PILChops.difference(
+                            s_img.crop((ix0, iy0, ix1, iy1)),
+                            r_img.crop((ix0, iy0, ix1, iy1)),
+                        )
+                        core_diff = round(sum(_PILStat.Stat(c_diff).mean) / 3.0, 2)
+            return {"full_diff": full_diff, "core_diff": core_diff}
+    except Exception:
+        return {"full_diff": None, "core_diff": None}
+
+
 def _agent_review_node_compare_context(canvas_id, node_id):
-    """为视觉审查查找该生成节点的源图 URL 与局部重绘区域（读不到静默返回空）。"""
+    """为视觉审查查找该生成节点的源图 URL、原始局部重绘区域与外扩预览区域。"""
     if not canvas_id or not node_id:
-        return "", None
+        return "", None, None
     try:
         canvas = load_canvas(canvas_id)
     except Exception:
-        return "", None
+        return "", None, None
     node = _agent_find_node(canvas, node_id)
     if not isinstance(node, dict):
-        return "", None
+        return "", None, None
     data = node.get("data") if isinstance(node.get("data"), dict) else {}
     action = data.get("agentAction") if isinstance(data.get("agentAction"), dict) else {}
     src_url = str(action.get("source_url") or "").strip()
+    raw_region = None
     region = None
     if str(action.get("op") or "").strip().lower() == "redraw":
         params = action.get("params") if isinstance(action.get("params"), dict) else {}
-        region = _agent_review_crop_region(params.get("region"))
+        raw_region = params.get("region") if isinstance(params.get("region"), dict) else None
+        region = _agent_review_crop_region(raw_region)
     if not src_url:
         by_id = _agent_nodes_by_id(canvas)
         for uid in _agent_upstream_ids(canvas, node_id):
@@ -54795,7 +54840,7 @@ def _agent_review_node_compare_context(canvas_id, node_id):
                 src_url = _agent_beat_url(up)
                 if src_url:
                     break
-    return src_url, region
+    return src_url, raw_region, region
 
 
 def _agent_video_frame_urls(url, count=3, max_side=768):
@@ -54852,11 +54897,14 @@ async def _agent_beat_review(chat, instruction, roadmap, outcomes, canvas_id="")
             continue
         label = str(o.get("name") or o["node_id"])[:30]
         quality_note = ""
-        src_url, crop_region = "", None
+        src_url, raw_region, crop_region = "", None, None
+        change_info = {"full_diff": None, "core_diff": None}
         if not is_video:
-            src_url, crop_region = _agent_review_node_compare_context(canvas_id, str(o.get("node_id") or ""))
+            src_url, raw_region, crop_region = _agent_review_node_compare_context(canvas_id, str(o.get("node_id") or ""))
             rw, rh, rsharp = _agent_image_quality_metrics(o["url"])
             sw, sh, ssharp = _agent_image_quality_metrics(src_url) if src_url else (0, 0, None)
+            if src_url:
+                change_info = _agent_image_change_metrics(src_url, o["url"], region=raw_region)
             if rw and rh:
                 q_bits = [f"成片 {rw}×{rh}" + (f"（锐度 {rsharp}）" if rsharp is not None else "")]
                 if sw and sh:
@@ -54865,6 +54913,14 @@ async def _agent_beat_review(chat, instruction, roadmap, outcomes, canvas_id="")
                         q_bits.append("⚠️ 成片分辨率明显低于原图（降档风险）")
                     if rsharp is not None and ssharp and rsharp < ssharp * 0.6:
                         q_bits.append("⚠️ 成片锐度明显低于原图（疑似叠损发糊）")
+                if change_info.get("core_diff") is not None:
+                    q_bits.append(f"改动区核心像素差 {change_info['core_diff']}")
+                    if change_info["core_diff"] < 3.5:
+                        q_bits.append("⚠️ 改动区核心几乎零变化（疑似只擦了红框未修掉内部瑕疵）")
+                elif change_info.get("full_diff") is not None:
+                    q_bits.append(f"整图平均像素差 {change_info['full_diff']}")
+                    if change_info["full_diff"] < 2.2:
+                        q_bits.append("⚠️ 整图几乎零变化（修改指令疑似未生效）")
                 quality_note = "\n【客观像素体检】" + "；".join(q_bits)
         parts.append({"type": "text", "text": f"【{label}】（{'视频，3 帧' if is_video else '图片'}）提示词：{o.get('prompt') or '（无）'}{quality_note}"})
         for pic in pics:
@@ -54882,7 +54938,7 @@ async def _agent_beat_review(chat, instruction, roadmap, outcomes, canvas_id="")
                 if src_full:
                     parts.append({"type": "text", "text": f"【{label} · 对应的源图/参考底图（对照检查主体、穿搭、背景与构图锁定）】"})
                     parts.append({"type": "image_url", "image_url": {"url": src_full}})
-        sent.append(dict(o, label=label))
+        sent.append(dict(o, label=label, _change_info=change_info, _has_region=bool(raw_region)))
     if not sent:
         return None
     data, tried = None, []
@@ -54916,6 +54972,20 @@ async def _agent_beat_review(chat, instruction, roadmap, outcomes, canvas_id="")
         v = raw.get(it["label"]) or (data["items"][idx] if idx < len(data["items"]) and isinstance(data["items"][idx], dict) else {})
         issues = [str(x).strip()[:120] for x in (v.get("issues") or []) if str(x).strip()][:4]
         ok = bool(v.get("ok", not issues)) and not issues
+        # 客观零改动硬拦截：改动区核心像素几乎没变时绝不放行（防止只擦了红框或保守模型照抄原图）
+        cinfo = it.get("_change_info") or {}
+        if it.get("_has_region") and cinfo.get("core_diff") is not None and cinfo["core_diff"] < 3.5:
+            ok = False
+            zero_msg = (f"改动区核心几乎没有变化（像素差仅 {cinfo['core_diff']:.1f}），"
+                        "疑似只擦掉了标记线或当前模型过保守未修掉内部瑕疵，建议改用 Nano Banana 3 并把具体替换结构写在提示词最前面重跑")
+            if not any("几乎没有变化" in x or "像素差" in x for x in issues):
+                issues = ([zero_msg] + issues)[:4]
+        elif (not it.get("_has_region")) and cinfo.get("full_diff") is not None and cinfo["full_diff"] < 2.2:
+            ok = False
+            zero_msg = (f"成片与原图几乎没有变化（像素差仅 {cinfo['full_diff']:.1f}），"
+                        "修改指令未真正生效，建议换用 Nano Banana 3 / GPT-2.6 并把核心改动动作放到提示词开头重跑")
+            if not any("几乎没有变化" in x or "像素差" in x for x in issues):
+                issues = ([zero_msg] + issues)[:4]
         verdicts.append({"label": it["label"], "node_id": it["node_id"], "url": it["url"], "kind": it["kind"],
                          "ok": ok, "issues": issues,
                          "revised_prompt": "" if ok else str(v.get("revised_prompt") or "").strip()[:1500]})
@@ -65072,6 +65142,73 @@ def _agent_beat_gen_settings(node):
     return {}
 
 
+def _agent_pick_commercial_image_model(task_text="", action_op="", providers=None):
+    """按商业场景专长为待生成图片卡片预选真正修得动的对口模型（用户仍可在卡片里随时改选）。
+
+    核心目的：避免后端把 model 留空后，前端按字母表兜底选成极其保守的 flux-3-image（list[0]），
+    导致局部去瑕疵和墙地彻底去脏几乎不动像素。
+    返回 (provider_id, model_name)；找不到合适候选时返回 ("", "")。
+    """
+    text = str(task_text or "").lower()
+    op = str(action_op or "").strip().lower()
+    has_dirty_clean = bool(re.search(r"脏|去脏|污渍|脏污|油污|墙面|地板|地面|净面|杂物|清理|干净", text))
+    has_product_swap = bool(re.search(r"换鞋|换品|替换|白底|实拍|款式|logo|字样|文字|海报|红圈|红框|瑕疵|皮环|鞋带|鼓包", text))
+    has_texture = bool(re.search(r"麂皮|生胶底|鞋底|纹理|材质|质感|皮质|织物", text))
+
+    if has_dirty_clean and not has_product_swap and op != "redraw":
+        # 纯场景/墙面/地板彻底去脏重构：GPT-2.6 净面最彻底，其次 Seedream / Nano Banana 3
+        preferred = ("gpt-image-2.6-sunburst", "gpt-image-2.5-sunburst", "seedream-5-5",
+                     "gemini-nano-banana-3", "gemini-3-pro-image-preview", "gpt-image-2")
+    elif has_texture and not has_dirty_clean and op != "redraw" and not re.search(r"红圈|红框|文字|海报|4k", text):
+        # 纯材质/生胶底/麂皮肌理还原：Seedream 5.5 最自然，其次 Nano Banana 3
+        preferred = ("seedream-5-5", "gemini-nano-banana-3", "seedream-5-0-pro",
+                     "gemini-3-pro-image-preview", "gpt-image-2.6-sunburst")
+    else:
+        # 局部精修去瑕疵 / 精确换品换鞋 / 真 4K 商业图 / 画面文字 / 通用默认：Nano Banana 3 最稳最听话
+        preferred = ("gemini-nano-banana-3", "gemini-3-pro-image-preview", "seedream-5-5",
+                     "gpt-image-2.6-sunburst", "gemini-nano-banana-2.1", "seedream-5-0-pro",
+                     "gpt-image-2.5-sunburst")
+
+    if providers is None:
+        try:
+            providers = load_api_providers()
+        except Exception:
+            providers = []
+    usable = []
+    for p in (providers or []):
+        if not isinstance(p, dict) or p.get("enabled") is False:
+            continue
+        pid = str(p.get("id") or "").strip()
+        models = [str(m or "").strip() for m in (p.get("image_models") or []) if str(m or "").strip()]
+        if not pid or not models:
+            continue
+        # 云端积分模式下优先 novai-cloud；非积分模式优先有可用 Key 的平台
+        try:
+            is_cloud_mode = bool(cloud_account.is_credits_mode())
+        except Exception:
+            is_cloud_mode = False
+        if pid.lower() == "novai-cloud":
+            rank = 0 if is_cloud_mode else 2
+        else:
+            has_key = False
+            try:
+                has_key = bool(provider_env_key_value(pid))
+            except Exception:
+                has_key = bool(p.get("has_key") or p.get("api_key"))
+            if not has_key and is_cloud_mode:
+                continue
+            rank = 1 if has_key else 3
+        usable.append((rank, pid, models))
+    usable.sort(key=lambda item: item[0])
+    for want in preferred:
+        want_low = want.lower()
+        for _rank, pid, models in usable:
+            for mdl in models:
+                if mdl.lower() == want_low or mdl.lower().endswith("/" + want_low):
+                    return pid, mdl
+    return "", ""
+
+
 def _agent_generation_plan(canvas_id, pending, intent="", roadmap=None):
     """本轮建好、还没生成的节点 → 待生成卡片（一种 requires_confirmation 的方案）：用户选模型 / 参数后点执行，
     批准的步骤就是对这些节点 run_generation（带 settings）。"""
@@ -65089,11 +65226,23 @@ def _agent_generation_plan(canvas_id, pending, intent="", roadmap=None):
         title = _agent_beat_title(node) or item.get("title") or item["node_id"]
         args = {"canvas_id": canvas_id, "node_id": item["node_id"], "type": kind}
         settings = _agent_beat_gen_settings(node)
+        prompt_text = _agent_beat_prompt(node, by_id)[:4000]
+        if kind == "image" and not (settings.get("model") or ""):
+            data = node.get("data") if isinstance(node.get("data"), dict) else {}
+            act = data.get("agentAction") if isinstance(data.get("agentAction"), dict) else {}
+            act_op = str(act.get("op") or "")
+            act_note = str(((act.get("params") or {}).get("note") or "") if isinstance(act.get("params"), dict) else "")
+            pick_text = " ".join(x for x in (intent, title, prompt_text, act_note) if x)
+            rec_pid, rec_mdl = _agent_pick_commercial_image_model(pick_text, action_op=act_op)
+            if rec_pid and rec_mdl:
+                settings = dict(settings or {})
+                settings["provider"] = rec_pid
+                settings["model"] = rec_mdl
         if settings:
             args["settings"] = settings
         steps.append({"tool": "run_generation", "args": args, "description": f"生成「{title}」"})
         nodes.append({"node_id": item["node_id"], "title": title, "kind": kind,
-                      "prompt": _agent_beat_prompt(node, by_id)[:4000]})
+                      "prompt": prompt_text})
     if not steps:
         return None
     payload = _agent_plan_event(intent or "生成画布上准备好的节点", steps,
@@ -69761,11 +69910,12 @@ _AGENT_BEAT_SYSTEM_PROMPT = (
     '   - 用户说不满意但没说哪里时，先用 questions 问清楚，再动手改。\n'
     '   - 用户发口语纠偏或带截图指毛病（如「细节没处理好」「这里脏」「地板再干净点」「不要那个皮环」）时，**听懂人话、少反问**：先用 view_image(..., crop={{x,y,w,h}}) 局部放大看清瑕疵与参考图差异，推理根因并按行业最优默认直接动手；只在方向完全未定或即将触发大额批量扣费时才停下来问 1 个最关键问题。\n'
     '   - 其它信息不全的小事（比例、张数等）自己按最合理的默认定，写进 assumptions，不要为小事提问。\n'
-    '6. **双轨模型选型**：协作档（collab）不要替用户选生图 / 生视频 / 配音模型——generate_image / generate_video 的 provider 和 model 留空（在回复里附一句对口模型推荐即可，用户可在卡片里改）；托管 / 自动推进档（managed / auto）可按场景手册里的模型专长主动预选最对口的模型，同一模型修不动时及时止损换模或并列双模型【推荐】/【备选】对比择优。比例、分辨率（原图 4K 商业图默认保 4K 不降档）、张数、时长按用户要求或合理默认写上。\n'
-    '7. **视觉验收闭环 + 并行放大提速 + 防越改越糊 + 非破坏性节点工作流**：\n'
+    '6. **场景对口选模与止损换模**：系统会按任务专长在待生成卡片里自动预选最对口的商业模型（用户仍可在卡片里自由改选），不再把局部去瑕疵或墙地去脏落回保守模型；同一模型修 1 次仍改不动时及时止损换模。你在回复里说明选模理由即可；比例、分辨率（原图 4K 商业图默认保 4K 不降档）、张数、时长按用户要求或源图真实画幅写清。\n'
+    '7. **视觉验收闭环 + 防锁死提示词 + 防红圈只擦线 + 非破坏性节点工作流**：\n'
     '   - **并行看图提速**：需要对比待修图与参考图细节时，在同一轮**并行调用多个 view_image(crop={{x,y,w,h}})** 同时 100% 放大关键区，1～2 轮看清立刻动手，不要串行拖 4～6 轮。\n'
-    '   - **防审核误杀 + 三段式提示词**：提示词采用三段式结构（① 精准改动目标 ② 严格锁定不变项 ③ 明确禁止项），在对应句子里用 @{{节点id}} 引用上游；描述商品外观时用纯视觉材质/款式词替代易触发上游审核复核的简称/军事/敏感词（如「德训鞋」改写为「复古T头麂皮拼接低帮休闲板鞋」+ @{{参考节点}}）；若上游返回 prompt_needs_review，立刻脱敏改写，绝不在失败时说已改好。\n'
-    '   - **连续返工最多 2 代 + 完整连线**：优先从高清 1 代底图或用户原图分叉重出，避免第 3/4 代叠加模糊；每轮迭代新建下游节点（如 Step1 → Step2 → 【推荐】/【备选】）并连好上游线，绝不静默覆盖旧节点（仅当用户明说「只改这个节点的提示词/参数」时才改原节点）。\n'
+    '   - **改动动作放最前、严禁把模型锁死成原图复印机**：提示词采用「先强改、后精锁、再禁止」三段式，**第 1 句必须直奔具体视觉结构重构**（例如彻底删除多余竖向皮环并重绘交叉棉质鞋带；或将墙面全部孔洞、黑黄水渍、墙角枯叶及地砖深色油污彻底清理重绘为均匀干净的浅灰微水泥与浅灰石板地）；锁定不变项精简压缩在后半段（不超过总字数 30%），严禁开头连写长段「完全不变」把生图模型锁死。商品描述用纯视觉材质/款式词替代易触发审核的简称（如把「德训鞋」写成「复古T头麂皮拼接低帮休闲板鞋」+ @{{参考节点}}）。\n'
+    '   - **局部去瑕疵避坑（不乱给小遮罩 `redraw` 塞整品 `ref_node_id`）**：`canvas_action(redraw)` 一旦传 `ref_node_id` 会触发整品替换模板，只适合「遮罩内整件换品」；若要**去掉红圈里的某个多余小部件/瑕疵（如多余鞋带皮环、鼓包）**并对照实拍图修正，**直接用 `generate_image`（把待修图与实拍图都连进 `inputs`/`reference_urls`）**，并在提示词开头明确写清「同时抹除红框标线与红框内部的多余部件，在原位重绘正确的目标结构，不能只擦红线不动内部瑕疵」。\n'
+    '   - **连续返工最多 2 代 + 完整连线**：优先从高清 1 代底图或用户原图分叉重出，避免第 3/4 代叠加模糊；每轮迭代新建下游节点（如 Step1 → Step2 → 【推荐】/【备选】）并连好上游线，绝不静默覆盖旧节点。\n'
     '8. 如实汇报：done 的 message 只写真实成功的事；失败就说失败了什么、为什么、下一步怎么办。\n'
     '\n'
     '# 理解用户在说哪个节点（指代）\n'

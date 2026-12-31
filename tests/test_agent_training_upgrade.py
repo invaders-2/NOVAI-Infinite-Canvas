@@ -296,6 +296,64 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
         self.assertGreater(s1, 20.0)
         self.assertLess(s2, 1.0)
 
+    def test_commercial_image_model_preselection_avoids_flux_fallback(self):
+        import main
+        providers = [
+            {
+                "id": "novai-cloud",
+                "enabled": True,
+                "image_models": [
+                    "flux-3-image",
+                    "gemini-nano-banana-3",
+                    "gpt-image-2.6-sunburst",
+                    "seedream-5-5",
+                ],
+            }
+        ]
+        # 红圈局部去瑕疵 / 换品 -> gemini-nano-banana-3（不再掉成字母表第 1 位 flux-3-image）
+        p1, m1 = main._agent_pick_commercial_image_model(
+            "红圈标的位置多余皮环修掉，对照白底实拍", action_op="redraw", providers=providers
+        )
+        self.assertEqual((p1, m1), ("novai-cloud", "gemini-nano-banana-3"))
+        # 纯墙面/地板彻底去脏 -> gpt-image-2.6-sunburst
+        p2, m2 = main._agent_pick_commercial_image_model(
+            "水泥墙面和地板太脏，清理成干净浅灰微水泥质感", action_op="", providers=providers
+        )
+        self.assertEqual((p2, m2), ("novai-cloud", "gpt-image-2.6-sunburst"))
+        # 麂皮与生胶底材质还原 -> seedream-5-5
+        p3, m3 = main._agent_pick_commercial_image_model(
+            "还原鞋面细腻麂皮材质和焦糖生胶底纹理质感", action_op="", providers=providers
+        )
+        self.assertEqual((p3, m3), ("novai-cloud", "seedream-5-5"))
+
+    def test_change_metrics_catches_red_border_only_zero_change(self):
+        import main
+        tmp = Path(tempfile.mkdtemp(prefix="shotpad-diff-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        src_p = tmp / "src.png"
+        same_inner_p = tmp / "same_inner.png"
+        fixed_p = tmp / "fixed.png"
+        # 源图：200x200 米色底，中心 (60..140) 画一个白色方块（模拟瑕疵）+ 外圈红框
+        base = Image.new("RGB", (200, 200), (220, 210, 198))
+        d0 = ImageDraw.Draw(base)
+        d0.rectangle([80, 80, 120, 120], fill=(245, 240, 230))
+        src_img = base.copy()
+        ImageDraw.Draw(src_img).rectangle([60, 60, 140, 140], outline=(230, 30, 30), width=4)
+        src_img.save(src_p)
+        # 废片：只擦掉了红框，里面的方块纹丝不动
+        base.save(same_inner_p)
+        # 真修好：红框和里面的白色方块都换成深棕色结构
+        fixed_img = base.copy()
+        ImageDraw.Draw(fixed_img).rectangle([75, 75, 125, 125], fill=(60, 45, 35))
+        fixed_img.save(fixed_p)
+
+        region = {"x": 0.30, "y": 0.30, "w": 0.40, "h": 0.40}
+        with mock.patch.object(main, "_agent_local_image_path", side_effect=lambda u: u):
+            dud = main._agent_image_change_metrics(str(src_p), str(same_inner_p), region=region)
+            good = main._agent_image_change_metrics(str(src_p), str(fixed_p), region=region)
+        self.assertLess(dud["core_diff"], 1.0, "只擦红框不动内部瑕疵必须测出极低 core_diff")
+        self.assertGreater(good["core_diff"], 20.0, "真正修改内部结构后 core_diff 应显著升高")
+
 
 class GoldenBenchmarkTests(unittest.TestCase):
 
