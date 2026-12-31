@@ -18,7 +18,7 @@ async function load() {
         path.value = info.value.assets_dir || info.value.data_root || '默认位置';
         hint.value = info.value.restart_required
             ? '新位置已保存：' + (info.value.configured_data_root || '默认位置') + '（重启后生效）'
-            : info.value.data_root_source === 'env' ? '由环境变量 NOVAI_DATA_DIR 指定' : '';
+            : info.value.data_root_source === 'env' ? '由环境变量指定' : '';
     } catch (e) { path.value = '无法加载'; hint.value = ''; }
 }
 async function choose() {
@@ -29,7 +29,7 @@ async function choose() {
     } else {
         // 浏览器（File System Access）只给得到文件夹名、给不到绝对路径，后端按绝对路径迁移，
         // 所以这里一律让用户手填绝对路径，绝不拿 name 去猜（会解析到进程工作目录，真往错的地方搬）。
-        const p = await ask({ title: '存储位置', desc: '请输入新的存储位置（绝对路径，会连同数据库、画布、素材库一起迁移）：', input: true, placeholder: '例如 D:\\NOVAI 或 /Volumes/Data/NOVAI', ok: '检查' });
+        const p = await ask({ title: '存储位置', desc: '请输入新的存储位置（绝对路径，会连同数据库、画布、素材库一起迁移）：', input: true, placeholder: '例如 D:\\Shotpad 或 /Volumes/Data/Shotpad', ok: '检查' });
         picked = p && p.trim();
     }
     if (picked) save(picked);

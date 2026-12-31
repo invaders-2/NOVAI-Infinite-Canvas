@@ -1,5 +1,5 @@
 {
-  "name": "novai-desktop",
+  "name": "shotpad-desktop",
   "version": "2.0.42",
   "description": "Shotpad 无限画布 AI 创作平台 — 桌面客户端 (Electron)",
   "main": "main.js",
@@ -155,7 +155,7 @@
     "linux": {
       "icon": "icons/icon.png",
       "category": "Graphics",
-      "description": "Shotpad 无限画布 AI 创作平台（可写安装目录默认在安装目录存数据；AppImage / deb / snap 等只读安装回落到 ~/NOVAI）",
+      "description": "Shotpad 无限画布 AI 创作平台（可写安装目录默认在安装目录存数据；AppImage / deb / snap 等只读安装使用用户数据目录）",
       "target": [
         "AppImage",
         "deb"

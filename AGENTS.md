@@ -1,18 +1,18 @@
-# AGENTS.md — NOVAI / Infinite Canvas
+# AGENTS.md — Shotpad
 
 AI 创作工具：无限画布 + 多模型调用（OpenAI API、ComfyUI、火山引擎、即梦 CLI、ModelScope），提供图片/视频生成、GPT 对话、资产管理。
 
 ## 客户端长期规矩（2026-12-15 用户定，每次开工先读；与其它旧规则冲突时以本节为准）
 
-1. 客户端只有一条开发分支 `develop`，固定工作目录 `/Users/wepingli/Desktop/NOVAI-Pro/_wt-client`。所有改动、起后端看效果、打包，都只在这里做；不在 `novai-client` 主目录、NOVAI-Pro 根目录旧仓库或其他分支开工，也不另开分支。
-2. 当前 `release/2.0.34` 合并完成后，改名为 `develop`，并把目录 `_wt-release2034` 移到 `_wt-client`（用 `git worktree move`）。
+1. 客户端固定在 /Users/wepingli/Desktop/shotpad/client 的 develop 分支开发。
+2. 只在此目录构建和测试客户端，使用独立端口和临时数据目录。
 3. 发版时在 `develop` 上打 tag（`v2.0.34`、`v2.0.35`……），然后从这个 tag 打包；发完继续在 `develop` 上做下一版。
 4. 每次改完都提交到 `develop`，不留未提交的改动；不合 main、不推送、不打包，等我说。
 5. 回报时写明目录、分支和 commit。
 
 ## 运行与验证
 
-- 启动：Windows 双击 `启动.bat`（桌面窗口模式走 `novai-desktop.py`，浏览器模式走 `main.py`）；macOS 用 `启动.command`。
+- 启动：Windows 双击 `启动.bat`（桌面窗口模式走 `shotpad-desktop.py`，浏览器模式走 `main.py`）；macOS 用 `启动.command`。
 - 端口：环境变量 **`NOVAI_PORT`**，默认 3000。（旧启动脚本里的 `DEPLOY_RUN_PORT` 只是别名，Python 侧读的是 `NOVAI_PORT`。）
 - **3000 端口是「正式安装版」的后端，任何改动版 / 预览版永远不许碰它**（用户明确、长期规则，优先于下面「不要起新后端」那条）：不 kill、不重启、不停、不发写请求、不改它的数据。改动版一律用独立端口 + 独立数据目录跑自己的后端（例：`NOVAI_PORT=3931 NOVAI_DATA_DIR=/tmp/novai-preview python main.py`），所有检查只打自己起的那个端口，用完自己收尾。
 - 依赖：`pip install -r requirements.txt`。
@@ -76,7 +76,7 @@ AI 创作工具：无限画布 + 多模型调用（OpenAI API、ComfyUI、火山
 
 ## 文档（按需读，不要预先全读）
 
-- `docs/v2/`：NOVAI V2 设计、变更地图、风险与验收清单
+- `docs/v2/`：Shotpad V2 设计、变更地图、风险与验收清单
 - `docs/NOVAI_ARCHITECTURE_AUDIT.md` 位于 `docs/v2/`；`docs/IMAGE_COLOR_ADJUST_DESIGN.md` 是图像调色设计
 - `docs/superpowers/specs/`：桌面打包设计等 spec
 - `README.md` / `新手运行与使用教程.md`：安装、运行、打包

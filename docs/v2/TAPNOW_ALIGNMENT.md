@@ -147,14 +147,14 @@ python3 -m unittest tests.test_agent_run_stream tests.test_agent_run_steer tests
 
 # 3) 回归（画布助手核心 + 命令表）
 python3 -m unittest tests.test_agent_canvas_p0 tests.test_agent_run_plan_mode tests.test_agent_run_history \
-    tests.test_agent_canvas_cli tests.test_agent_plan_guard tests.test_novai_cli
+    tests.test_agent_canvas_cli tests.test_agent_plan_guard tests.test_shotpad_cli
 
 # 4) node 测试（前端 part / 会话状态机）
 node tests/run-all.js
 
 # 5) 只读 CLI（命令表消费方）
-python3 novai_cli.py status
-python3 novai_cli.py commands
+python3 shotpad_cli.py status
+python3 shotpad_cli.py commands
 ```
 
 真实 run 的端到端（先起服务：`NOVAI_DATA_DIR=/tmp/novai-align python3 main.py`，默认端口 3000）：

@@ -10,7 +10,7 @@
  *   NOVAI_PORT=3935 NOVAI_DATA_DIR=/tmp/novai-expand-1215 node tests/canvas_prompt_expand_shots.cjs
  *
  * 输出：截图 + run.log + run-summary.json 写到
- *   NOVAI_SHOT_DIR（默认 /Users/wepingli/Desktop/NOVAI-Pro/_verification-prompt-expand-1215）
+ *   NOVAI_SHOT_DIR（默认 /tmp/shotpad-prompt-expand）
  * 退出码：0 全绿 / 1 有断言失败 / 2 启动前置失败。
  *
  * 夹具说明：
@@ -36,7 +36,7 @@ const { chromium } = require('playwright');
 const ROOT = path.join(__dirname, '..');
 const PORT = Number(process.env.NOVAI_PORT || 3935);
 const DATA_DIR = process.env.NOVAI_DATA_DIR || '/tmp/novai-expand-1215';
-const SHOT_DIR = process.env.NOVAI_SHOT_DIR || '/Users/wepingli/Desktop/NOVAI-Pro/_verification-prompt-expand-1215';
+const SHOT_DIR = process.env.NOVAI_SHOT_DIR || '/tmp/shotpad-prompt-expand';
 const BASE = 'http://127.0.0.1:' + PORT;
 const VIEW = { width: 1440, height: 900 };
 

@@ -309,7 +309,7 @@ sync_modelscope() {
 
       # 一键更新允许的源码（清单与 main.py 的 update_allowed_file 一致），推到仓库根目录
       local s src
-      for s in main.py VERSION update-manifest.json prompt_intelligence.py 安装即梦CLI.bat 安装即梦CLI.command 登录即梦CLI.bat 登录即梦CLI.command launcher.py novai-desktop.py app.py build.py build-all.py build-desktop.py build-mac.py installer.py; do
+      for s in main.py VERSION update-manifest.json prompt_intelligence.py 安装即梦CLI.bat 安装即梦CLI.command 登录即梦CLI.bat 登录即梦CLI.command launcher.py shotpad-desktop.py app.py build.py build-all.py build-desktop.py build-mac.py installer.py; do
         src="${WORKSPACE}/$s"
         if [ -f "$src" ]; then
           cp -f "$src" "./$s" || { echo "::error::复制源码文件 $s 失败"; exit 1; }

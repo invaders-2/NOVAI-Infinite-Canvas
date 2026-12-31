@@ -15,7 +15,7 @@
 # 注意：所有变量引用都写成 ${var}。macOS 自带的 bash 3.2 会把紧跟在 `$var` 后面的中文标点（UTF-8
 # 首字节）当成变量名的一部分，报 "unbound variable" 并直接退出（本机实测踩到）。
 #
-# 用法：bash .github/scripts/smoke-backend.sh /abs/path/to/backend/NOVAI
+# 用法：bash .github/scripts/smoke-backend.sh /abs/path/to/backend/Shotpad
 #   NOVAI_SMOKE_PORT           探测端口（默认 3099）
 #   NOVAI_SMOKE_DATA_DIR       可选父目录：必须存在且为空，数据落在其下新建的子目录（默认不用）
 #   NOVAI_SMOKE_READY_TIMEOUT  等接口 200 的秒数（默认 180）

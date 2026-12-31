@@ -2,22 +2,22 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="static/images/logo_light_512.png">
-  <img src="static/images/logo_512.png" width="92" alt="NOVAI" />
+  <img src="static/images/logo_512.png" width="92" alt="Shotpad" />
 </picture>
 
-<h1>NOVAI · Infinite Canvas AI Creation Platform</h1>
+<h1>Shotpad · Infinite Canvas AI Creation Platform</h1>
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent do the work.</p>
 
 <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.42" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
-<p><a href="https://novai.site">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://novai.site/docs">Docs</a> · <a href="#recent-updates">Changelog</a></p>
+<p><a href="https://shotpad.cn">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://shotpad.cn/docs">Docs</a> · <a href="#recent-updates">Changelog</a></p>
 
 <p><a href="README.md">简体中文</a> · <strong>English</strong></p>
 
 </div>
 
-**NOVAI 2.0** folds generation, editing, batch production and asset management into a single infinite canvas: nodes are the workflow, the agent is the operator, and models swap on demand.
+**Shotpad 2.0** folds generation, editing, batch production and asset management into a single infinite canvas: nodes are the workflow, the agent is the operator, and models swap on demand.
 
 ---
 
@@ -62,7 +62,7 @@
 
 ## Introduction
 
-NOVAI is a workbench that puts AI generation onto one infinite canvas. Images, videos, audio, text and groups are all nodes: drag them, resize them, connect them. Generations land on the canvas as nodes, and upstream results flow straight downstream. Posters, batch image runs, storyboards and clip edits all happen on the same canvas.
+Shotpad is a workbench that puts AI generation onto one infinite canvas. Images, videos, audio, text and groups are all nodes: drag them, resize them, connect them. Generations land on the canvas as nodes, and upstream results flow straight downstream. Posters, batch image runs, storyboards and clip edits all happen on the same canvas.
 
 In 2.0 the canvas assistant is a real acting agent. State a goal and it plans across multiple turns, hands you a plan card, waits for confirmation, then creates nodes, wires them, runs generations and checks tasks on its own — every step visible on the canvas, the whole run rollbackable. Image and web-search results open in an image-studio layout for per-image review, problem locating and regeneration.
 
@@ -124,25 +124,25 @@ No Python, no environment setup — grab the installer for your platform from [R
 
 | Platform | Installer | Notes |
 |----------|-----------|-------|
-| Windows | `NOVAI-Setup-<version>.exe` | Classic installer, small download |
-| Windows | `NOVAI-Electron-Setup-<version>.exe` | Electron build with Chromium and auto-update; lets you choose the install folder |
-| macOS | `NOVAI-Setup-<version>.dmg` | Classic installer, drag into Applications |
-| macOS | `NOVAI-<version>-arm64.dmg` | Electron build with Chromium and auto-update |
+| Windows | `Shotpad-Setup-<version>.exe` | Classic installer, small download |
+| Windows | `Shotpad-Electron-Setup-<version>.exe` | Electron build with Chromium and auto-update; lets you choose the install folder |
+| macOS | `Shotpad-Setup-<version>.dmg` | Classic installer, drag into Applications |
+| macOS | `Shotpad-<version>-arm64.dmg` | Electron build with Chromium and auto-update |
 
-**Windows** — run the installer and follow the wizard, launch "NOVAI" from the desktop, and the browser opens `http://127.0.0.1:3000/`.
+**Windows** — run the installer and follow the wizard, launch "Shotpad" from the desktop, and the browser opens `http://127.0.0.1:3000/`.
 
 > **The Windows Electron installer is per-current-user only, and lets you pick the install folder** (defaults to your user folder; any writable folder such as `D:\NOVAI` works). It never requests elevation, so installing for all users / into Program Files via UAC is not supported — silent updates would not be able to write there. Later updates still install silently into that same folder — no wizard, and `%APPDATA%\NOVAI` is untouched.
 
-**macOS** — open the DMG, drag `NOVAI.app` into Applications, double-click it, and the browser opens `http://127.0.0.1:3000/`.
+**macOS** — open the DMG, drag `Shotpad.app` into Applications, double-click it, and the browser opens `http://127.0.0.1:3000/`.
 
 Both builds share the same data directory, so you can switch between them at any time — see [Desktop Client (Electron)](#desktop-client-electron).
 
-> **On first launch macOS may say "unidentified developer" or even "NOVAI is damaged" — this is expected.** The installer is not signed with an Apple Developer certificate, so Gatekeeper blocks it; the file is fine. Any of these works:
-> - Right-click `NOVAI.app` → "Open" → "Open" again;
+> **On first launch macOS may say "unidentified developer" or even "Shotpad is damaged" — this is expected.** The installer is not signed with an Apple Developer certificate, so Gatekeeper blocks it; the file is fine. Any of these works:
+> - Right-click `Shotpad.app` → "Open" → "Open" again;
 > - System Settings → Privacy & Security → "Open Anyway";
-> - In Terminal: `sudo xattr -rd com.apple.quarantine /Applications/NOVAI.app`.
+> - In Terminal: `sudo xattr -rd com.apple.quarantine /Applications/Shotpad.app`.
 >
-> To check the download first, run `shasum -a 256 NOVAI-<version>-arm64.dmg` (compare with the sha256 on the Release page) or `hdiutil verify <dmg>`. If it still reports damage after clearing quarantine, add `sudo codesign --force --deep --sign - /Applications/NOVAI.app`.
+> To check the download first, run `shasum -a 256 Shotpad-<version>-arm64.dmg` (compare with the sha256 on the Release page) or `hdiutil verify <dmg>`. If it still reports damage after clearing quarantine, add `sudo codesign --force --deep --sign - /Applications/Shotpad.app`.
 
 ### Run from Source
 
@@ -206,8 +206,8 @@ Installers and update sources:
 On startup the app checks all three sources for the latest version, notifies you and upgrades in one click. The ModelScope repository keeps installers under `electron-release/`, which is also where the desktop client pulls mirror updates.
 
 > **Gitee split archives** — Gitee's free tier caps attachments at 100 MB, so installers are uploaded in parts (`.part00` / `.part01`). Merge them before installing:
-> - Windows (CMD): `copy /b NOVAI-Setup-*.exe.part00 + NOVAI-Setup-*.exe.part01 NOVAI-Setup-*.exe`
-> - macOS (Terminal): `cat NOVAI-Setup-*.dmg.part00 NOVAI-Setup-*.dmg.part01 > NOVAI-Setup-*.dmg`
+> - Windows (CMD): `copy /b Shotpad-Setup-*.exe.part00 + Shotpad-Setup-*.exe.part01 Shotpad-Setup-*.exe`
+> - macOS (Terminal): `cat Shotpad-Setup-*.dmg.part00 Shotpad-Setup-*.dmg.part01 > Shotpad-Setup-*.dmg`
 > - Or download the ready-to-run installer from [GitHub Releases](https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases)
 
 The Electron client updates in this order: GitHub Releases (primary) → ModelScope mirror (automatic fallback when the check fails on Chinese networks) → Gitee Release (manual download backup). Downloads show a percentage, failures roll back to the previous version, and macOS can self-replace its bundle since 2.0.03.
@@ -231,9 +231,9 @@ The Electron client updates in this order: GitHub Releases (primary) → ModelSc
 | Windows | App will not open after install | Check whether the firewall blocks it, then try running as administrator |
 | Windows | Port 3000 is taken | Close the program using it, or set `NOVAI_PORT=3001` before launching (the legacy `DEPLOY_RUN_PORT` is an alias) |
 | Windows | Dependency install fails | Install Python 3.10+ with "Add Python to PATH" checked |
-| Windows | Antivirus false positive | Add the NOVAI install directory to the antivirus whitelist |
+| Windows | Antivirus false positive | Add the Shotpad install directory to the antivirus whitelist |
 | macOS | "Cannot be opened because it is from an unidentified developer" | Normal for an unsigned build: right-click the app → "Open" → "Open" again, or System Settings → Privacy & Security → "Open Anyway" |
-| macOS | "App is damaged and can't be opened" | Verify the download with `shasum -a 256` / `hdiutil verify`, then `sudo xattr -rd com.apple.quarantine /Applications/NOVAI.app`; if it persists, add `sudo codesign --force --deep --sign - /Applications/NOVAI.app` |
+| macOS | "App is damaged and can't be opened" | Verify the download with `shasum -a 256` / `hdiutil verify`, then `sudo xattr -rd com.apple.quarantine /Applications/Shotpad.app`; if it persists, add `sudo codesign --force --deep --sign - /Applications/Shotpad.app` |
 | macOS | Port 3000 is taken | Find the process with `lsof -i :3000` and `kill <PID>`, or set `NOVAI_PORT=3001` |
 | macOS | Dependency issues when running from source | Confirm 3.10+ with `python3 --version`, then `pip3 install -r requirements.txt` |
 
@@ -261,7 +261,7 @@ The Electron client updates in this order: GitHub Releases (primary) → ModelSc
 ### v2.0.39 · December 24, 2026
 
 - **Waffo checkout & terms** — top-up copy switched to Waffo supporting WeChat Pay, Alipay, Visa, Mastercard, Apple Pay, and Google Pay; updated Terms & Acceptable Use policies.
-- **Native desktop polish** — macOS auto-updater seamlessly renames legacy `NOVAI.app` to `Shotpad.app` with rollback safety; menubar tray icon tuned to 14pt optical scale; unified wordmark optical sizing across titlebar, splash screen, and dialogs; animated V6 morph logo on the login gate.
+- **Native desktop polish** — macOS auto-updater seamlessly renames legacy `Shotpad.app` to `Shotpad.app` with rollback safety; menubar tray icon tuned to 14pt optical scale; unified wordmark optical sizing across titlebar, splash screen, and dialogs; animated V6 morph logo on the login gate.
 - **Dual-theme materials & micro-interactions** — higher dark-mode muted text contrast, GPU-composited modal scrims across 13 dialogs, softer light-mode canvas shadows, instant tooltip dismissal on press/open, and theme-matched initial backgrounds to prevent tab-switch flicker.
 
 ### v2.0.38 · December 23, 2026

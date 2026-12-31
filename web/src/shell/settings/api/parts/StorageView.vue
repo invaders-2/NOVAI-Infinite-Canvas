@@ -54,10 +54,10 @@ onMounted(load);
             </template>
         </ApiHead>
         <section class="blk">
-            <div class="bh"><b>生成文件存放路径</b><span>修改后需重启应用生效。留空恢复默认路径（%APPDATA%\NOVAI\output）</span></div>
+            <div class="bh"><b>生成文件存放路径</b><span>修改后需重启应用生效。留空恢复默认路径</span></div>
             <label class="lb" for="api-output-dir">自定义目录</label>
             <div class="row">
-                <input id="api-output-dir" ref="inputEl" v-model="dir" class="inp" type="text" placeholder="例如 D:\NOVAI\图片输出" spellcheck="false" @keydown.enter="save">
+                <input id="api-output-dir" ref="inputEl" v-model="dir" class="inp" type="text" placeholder="例如 D:\Shotpad\图片输出" spellcheck="false" @keydown.enter="save">
                 <button type="button" class="nv-btn sm lk" @click="browse"><AIcon name="search" />浏览</button>
                 <button type="button" class="nv-btn sm lk" @click="reset"><AIcon name="refresh" />默认</button>
             </div>

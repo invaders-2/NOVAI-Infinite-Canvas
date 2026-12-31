@@ -67,7 +67,7 @@ class ConnectInfoTests(unittest.TestCase):
             with patch.dict(os.environ, {"NOVAI_PORT": str(port)}):
                 body = get_info()
             self.assertEqual(body["base_url"], "http://127.0.0.1:%d" % port)
-            self.assertEqual(body["server_entry"]["env"]["NOVAI_BASE_URL"], body["base_url"])
+            self.assertEqual(body["server_entry"]["env"]["SHOTPAD_BASE_URL"], body["base_url"])
             self.assertIn(body["base_url"], body["codex_command"])
         with patch.dict(os.environ, {}, clear=False) as env:
             env.pop("NOVAI_PORT", None)
@@ -76,7 +76,7 @@ class ConnectInfoTests(unittest.TestCase):
 
     def _expected_codex_command(self, base_url, command, args):
         parts = ["codex", "mcp", "add", "shotpad-canvas",
-                 "--env", "NOVAI_BASE_URL=%s" % base_url, "--", command] + list(args)
+                 "--env", "SHOTPAD_BASE_URL=%s" % base_url, "--", command] + list(args)
         return " ".join(shlex.quote(part) for part in parts)
 
     def test_source_entry_runs_repo_main_with_mcp(self):
@@ -85,7 +85,7 @@ class ConnectInfoTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(main_py))
         self.assertEqual(body["server_entry"]["command"], sys.executable)
         self.assertEqual(body["server_entry"]["args"], [main_py, "--mcp"])
-        self.assertEqual(body["server_py"], str(ROOT / "novai_mcp_server.py"))
+        self.assertEqual(body["server_py"], str(ROOT / "shotpad_mcp_server.py"))
         self.assertEqual(
             body["codex_command"],
             self._expected_codex_command(body["base_url"], sys.executable, [main_py, "--mcp"]))
@@ -95,7 +95,7 @@ class ConnectInfoTests(unittest.TestCase):
             body = get_info()
         self.assertEqual(body["server_entry"]["command"], sys.executable)
         self.assertEqual(body["server_entry"]["args"], ["--mcp"])
-        self.assertEqual(body["server_entry"]["env"]["NOVAI_BASE_URL"], body["base_url"])
+        self.assertEqual(body["server_entry"]["env"]["SHOTPAD_BASE_URL"], body["base_url"])
         self.assertEqual(
             body["codex_command"],
             self._expected_codex_command(body["base_url"], sys.executable, ["--mcp"]))

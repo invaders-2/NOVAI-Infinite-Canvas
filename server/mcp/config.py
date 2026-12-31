@@ -4,10 +4,10 @@
 
 - 用户配置：data/mcp_servers.json（随数据目录走）
 - 空模板：config/mcp_servers.json（仓库自带，方便用户抄格式）
-- 路径覆盖：环境变量 NOVAI_MCP_CONFIG（绝对路径或相对当前工作目录）
+- 路径覆盖：环境变量 SHOTPAD_MCP_CONFIG（绝对路径或相对当前工作目录）
 - 顶层键必须是 mcpServers（兼容从别的 MCP 客户端直接粘贴）
 - 总开关：data/mcp_settings.json（界面里开关后落盘，重启保持）；环境变量
-  NOVAI_MCP_ENABLED 显式给了 on/off 时以环境变量为准
+  SHOTPAD_MCP_ENABLED 显式给了 on/off 时以环境变量为准
 
 校验口径（P0）：
     name     只允许 [a-z0-9_-]
@@ -28,8 +28,8 @@ import re
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
-ENV_ENABLED = "NOVAI_MCP_ENABLED"
-ENV_CONFIG_PATH = "NOVAI_MCP_CONFIG"
+ENV_ENABLED = "SHOTPAD_MCP_ENABLED"
+ENV_CONFIG_PATH = "SHOTPAD_MCP_CONFIG"
 CONFIG_FILENAME = "mcp_servers.json"
 SETTINGS_FILENAME = "mcp_settings.json"
 ENV_ON_VALUES = ("1", "true", "yes", "on")
@@ -49,7 +49,7 @@ def repo_root() -> str:
 
 def data_root() -> str:
     """与 main.py 一致：NOVAI_DATA_DIR 是数据根，下面再挂 data/。"""
-    override = os.environ.get("NOVAI_DATA_DIR", "").strip()
+    override = os.environ.get("SHOTPAD_DATA_DIR", os.environ.get("NOVAI_DATA_DIR", "")).strip()
     return override or os.path.expanduser("~/.NOVAI")
 
 
@@ -58,10 +58,10 @@ def data_dir() -> str:
 
 
 def config_path(path: Optional[str] = None) -> str:
-    """配置路径优先级：显式入参 → NOVAI_MCP_CONFIG → <数据目录>/mcp_servers.json。"""
+    """配置路径优先级：显式入参 → SHOTPAD_MCP_CONFIG → <数据目录>/mcp_servers.json。"""
     if path:
         return os.path.abspath(os.path.expanduser(str(path)))
-    override = os.environ.get(ENV_CONFIG_PATH, "").strip()
+    override = os.environ.get(ENV_CONFIG_PATH, os.environ.get("NOVAI_MCP_CONFIG", "")).strip()
     if override:
         return os.path.abspath(os.path.expanduser(override))
     return os.path.join(data_dir(), CONFIG_FILENAME)
@@ -88,7 +88,7 @@ def read_settings() -> Dict[str, Any]:
 
 def env_override() -> str:
     """环境变量的显式覆盖："on" / "off"，没设或取值不认识时返回空串。"""
-    raw = os.environ.get(ENV_ENABLED, "").strip().lower()
+    raw = os.environ.get(ENV_ENABLED, os.environ.get("NOVAI_MCP_ENABLED", "")).strip().lower()
     if raw in ENV_ON_VALUES:
         return "on"
     if raw in ENV_OFF_VALUES:
@@ -113,8 +113,8 @@ def set_enabled(flag: bool) -> Dict[str, Any]:
 
 
 def env_enabled() -> bool:
-    """兼容旧调用：只有 NOVAI_MCP_ENABLED=1 才为真（不看界面设置）。"""
-    return os.environ.get(ENV_ENABLED, "").strip() == "1"
+    """兼容旧调用：只有 SHOTPAD_MCP_ENABLED=1 才为真（不看界面设置）。"""
+    return os.environ.get(ENV_ENABLED, os.environ.get("NOVAI_MCP_ENABLED", "")).strip() == "1"
 
 
 def _str_list(raw: Any) -> Optional[List[str]]:

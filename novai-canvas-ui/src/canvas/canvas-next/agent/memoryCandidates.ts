@@ -129,7 +129,7 @@ export async function fetchMemoryCandidates(request: MemoryCandidatesRequest): P
     const threadId = String(request.threadId || "").trim();
     if (!canvasId) return { items: [], confirmed_ids: [], pending: false };
     const debug = debugMode();
-    if (debug === "off") throw new MemoryCandidatesError("记忆候选未开启（NOVAI_AGENT_V2_MEMORY 关闭）", 400);
+    if (debug === "off") throw new MemoryCandidatesError("记忆候选未开启", 400);
     if (debug === "fail") throw new MemoryCandidatesError("记忆候选接口暂时不可用（调试注入）", 500);
     if (debug === "none") return { items: [], confirmed_ids: [], pending: false };
     if (debug === "1") {

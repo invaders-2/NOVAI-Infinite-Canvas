@@ -4,7 +4,7 @@
 
 命令由现有工具集派生：画布工具来自 main.py 的 AGENT_TOOLS，文件工具来自
 server/agents/tools.py 的 AGENT_FILE_TOOLS。这里刻意不 import main——main 是单体，
-import 一次要拉起整套依赖；工具名与标记的一致性由 tests/test_novai_cli.py 解析源码核对。
+import 一次要拉起整套依赖；工具名与标记的一致性由 tests/test_shotpad_cli.py 解析源码核对。
 
 每条命令的字段：
     tool            对应工具名

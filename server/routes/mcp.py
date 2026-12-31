@@ -20,7 +20,7 @@ enable / disable 的差异：
 两者都写回配置文件，重启/重新加载后保持；disable 后 reload 仍是「未启用」，不会自己恢复。
 
 开关口径：总开关默认关闭，可在设置里打开（落盘 <数据目录>/mcp_settings.json，重启保持）；
-环境变量 NOVAI_MCP_ENABLED=on/off 显式给出时以环境变量为准，此时界面开关返回 409 被忽略。
+环境变量 SHOTPAD_MCP_ENABLED=on/off 显式给出时以环境变量为准，此时界面开关返回 409 被忽略。
 总开关关着时所有服务显示「未启用」，接口不连任何进程。
 环境变量永远只返回键名（env_keys），不返回值。
 
@@ -48,7 +48,7 @@ from server.mcp import config, registry
 router = APIRouter(prefix="/api/mcp", tags=["mcp"])
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_SERVER_PY_NAME = "novai_mcp_server.py"
+_SERVER_PY_NAME = "shotpad_mcp_server.py"
 _DOCS_PATH = "docs/v2/MCP_SERVER.md"
 _DEFAULT_PORT = 3000
 
@@ -91,7 +91,7 @@ def mcp_switch(payload: McpSwitchRequest) -> Dict[str, Any]:
     if override:
         raise HTTPException(
             status_code=409,
-            detail=("MCP 总开关由环境变量 NOVAI_MCP_ENABLED=%s 控制，界面开关已忽略；"
+            detail=("MCP 总开关由环境变量 SHOTPAD_MCP_ENABLED=%s 控制，界面开关已忽略；"
                     "要改请先去掉该环境变量" % override))
     config.set_enabled(bool(payload.enabled))
     registry.reset_cache()
@@ -232,7 +232,7 @@ def mcp_connect_info() -> Dict[str, Any]:
 def _mcp_entry_args() -> List[str]:
     """MCP 客户端要 spawn 的参数：源码跑 main.py --mcp；打包后主程序自己认 --mcp。
 
-    安装版没打包 novai_mcp_server.py，sys.executable 就是应用主程序，args 必须带 --mcp，
+    安装版没打包 shotpad_mcp_server.py，sys.executable 就是应用主程序，args 必须带 --mcp，
     否则客户端一调用就再起一个 Shotpad 后端（端口冲突，且根本不是 MCP 协议）。
     """
     if getattr(sys, "frozen", False):
@@ -254,7 +254,7 @@ def _connect_info() -> Dict[str, Any]:
     server_entry = {
         "command": sys.executable or "python3",
         "args": _mcp_entry_args(),
-        "env": {"NOVAI_BASE_URL": base_url},
+        "env": {"SHOTPAD_BASE_URL": base_url},
     }
     http_url = ""
     try:
@@ -266,7 +266,7 @@ def _connect_info() -> Dict[str, Any]:
     except Exception:
         http_url = ""
     codex_command = _shell_join(["codex", "mcp", "add", MCP_SERVER_NAME,
-                                 "--env", "NOVAI_BASE_URL=%s" % base_url, "--",
+                                 "--env", "SHOTPAD_BASE_URL=%s" % base_url, "--",
                                  server_entry["command"]] + list(server_entry["args"]))
     return {
         "enabled": registry.enabled(),
@@ -373,7 +373,7 @@ def _entry_base_url(entry: Any) -> str:
     env = entry.get("env")
     if not isinstance(env, dict):
         return ""
-    return str(env.get("NOVAI_BASE_URL") or "").strip()
+    return str(env.get("SHOTPAD_BASE_URL", env.get("NOVAI_BASE_URL")) or "").strip()
 
 
 def _json_configured(path: str, label: str) -> Dict[str, Any]:
@@ -412,7 +412,7 @@ _CODEX_CONNECTION_RE = _codex_connection_re(MCP_SERVER_NAME)
 _CODEX_LEGACY_CONNECTION_RE = _codex_connection_re(LEGACY_MCP_SERVER_NAME)
 
 
-_BASE_URL_RE = re.compile(r'NOVAI_BASE_URL\s*=\s*["\']([^"\']*)["\']')
+_BASE_URL_RE = re.compile(r'(?:SHOTPAD|NOVAI)_BASE_URL\s*=\s*["\']([^"\']*)["\']')
 
 
 def _codex_configured() -> Dict[str, Any]:
@@ -438,7 +438,7 @@ _CLI_DETECT_TTL = 30.0
 _CLI_DETECT_TIMEOUT = 3.0
 _CLI_DETECT_BUDGET = 4.5
 _CLI_DETECT_CACHE: Dict[str, Any] = {}
-_BASE_URL_TEXT_RE = re.compile(r'NOVAI_BASE_URL\s*[=:]\s*["\']?([^"\'\s,}]+)')
+_BASE_URL_TEXT_RE = re.compile(r'(?:SHOTPAD|NOVAI)_BASE_URL\s*[=:]\s*["\']?([^"\'\s,}]+)')
 
 
 def _reset_cli_detect_cache() -> None:
@@ -612,7 +612,7 @@ def _atomic_write_text(path: str, text: str) -> None:
     """临时文件 + os.replace：写失败不会破坏原文件。"""
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".novai-mcp-", suffix=".tmp", dir=directory)
+    fd, tmp = tempfile.mkstemp(prefix=".shotpad-mcp-", suffix=".tmp", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -750,7 +750,7 @@ def _install_codex() -> Dict[str, Any]:
         raise HTTPException(status_code=400,
                             detail="仓库里找不到 main.py，无法生成 MCP 启动参数，未写入 GPT CLI 配置")
     argv = [codex, "mcp", "add", MCP_SERVER_NAME,
-            "--env", "NOVAI_BASE_URL=%s" % info["base_url"],
+            "--env", "SHOTPAD_BASE_URL=%s" % info["base_url"],
             "--", command] + args
     result = _run_agent_cli("GPT CLI", argv)
     _remove_legacy_cli_server(codex, ["mcp", "remove", LEGACY_MCP_SERVER_NAME])
@@ -768,7 +768,7 @@ def _install_claude_cli() -> Dict[str, Any]:
         raise HTTPException(status_code=400,
                             detail="仓库里找不到 main.py，无法生成 MCP 启动参数，未写入 Claude CLI 配置")
     argv = [claude, "mcp", "add", "-s", "user", MCP_SERVER_NAME,
-            "-e", "NOVAI_BASE_URL=%s" % info["base_url"],
+            "-e", "SHOTPAD_BASE_URL=%s" % info["base_url"],
             "--", command] + args
     result = _run_agent_cli("Claude CLI", argv)
     _remove_legacy_cli_server(claude, ["mcp", "remove", "-s", "user", LEGACY_MCP_SERVER_NAME])
@@ -787,7 +787,7 @@ def _install_hermes() -> Dict[str, Any]:
         raise HTTPException(status_code=400,
                             detail="仓库里找不到 main.py，无法生成 MCP 启动参数，未写入 Hermes 配置")
     argv = [hermes, "mcp", "add", MCP_SERVER_NAME, "--command", command,
-            "--env", "NOVAI_BASE_URL=%s" % info["base_url"], "--args"] + args
+            "--env", "SHOTPAD_BASE_URL=%s" % info["base_url"], "--args"] + args
     # hermes mcp add 是交互式的：连上之后会问「Enable all N tools?」，自动化要直接把 Y 喂进去
     result = _run_agent_cli("Hermes", argv, stdin_text="y\n")
     _remove_legacy_cli_server(hermes, ["mcp", "remove", LEGACY_MCP_SERVER_NAME])

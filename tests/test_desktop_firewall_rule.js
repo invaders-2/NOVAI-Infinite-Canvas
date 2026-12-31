@@ -39,8 +39,8 @@ ok(/!insertmacro NOVAI_KEEP_RESTORE/.test(installBody), 'customInstall 仍先放
 ok(/\$\{IfNot\} \$\{Silent\}/.test(macro), '静默安装 / 在线更新不弹 UAC');
 ok(/netsh advfirewall firewall show rule name="\$\{NOVAI_FW_RULE\}"/.test(macro), '先检查规则是否已存在');
 ok(/ExecShellWait "runas"/.test(macro), '缺规则时提权一次');
-ok(/delete rule name=all program="\$INSTDIR\\resources\\backend\\NOVAI\.exe"/.test(macro), '先删后端程序名下旧规则（含阻止规则）');
-ok(/add rule name="\$\{NOVAI_FW_RULE\}" dir=in action=allow program="\$INSTDIR\\resources\\backend\\NOVAI\.exe"[^&]*profile=any/.test(macro),
+ok(/delete rule name=all program="\$INSTDIR\\resources\\backend\\Shotpad\.exe"/.test(macro), '先删后端程序名下旧规则（含阻止规则）');
+ok(/add rule name="\$\{NOVAI_FW_RULE\}" dir=in action=allow program="\$INSTDIR\\resources\\backend\\Shotpad\.exe"[^&]*profile=any/.test(macro),
     '按后端程序放行入站，所有网络类型');
 ok(/protocol=UDP localport=47823 profile=any/.test(macro), '放行 UDP 47823 广播发现');
 

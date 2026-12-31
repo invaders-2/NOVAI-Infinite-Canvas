@@ -3,7 +3,7 @@
 import os, sys
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-DESKTOP_SCRIPT = os.path.join(ROOT, 'novai-desktop.py')
+DESKTOP_SCRIPT = os.path.join(ROOT, 'shotpad-desktop.py')
 
 # 确保依赖安装了
 import subprocess
@@ -48,4 +48,4 @@ if os.path.exists(src):
     for d in ['data', 'output', 'assets/output']:
         os.makedirs(os.path.join(DIST, d), exist_ok=True)
 else:
-    print('❌ 打包失败，检查 dist/NOVAI-Desktop.exe')
+    print('❌ 打包失败，检查 dist/Shotpad-Desktop.exe')

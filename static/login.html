@@ -458,7 +458,7 @@
                     if (data.auth_enabled === false) {
                         authAvailable = false;
                         forgotRow.hidden = true;
-                        showAlert('当前服务未开启登录体系（NOVAI_AUTH_ENABLED=0），可以直接访问首页。', 'info');
+                        showAlert('当前服务未开启登录体系，可以直接访问首页。', 'info');
                         return;
                     }
                     if (data.username) location.replace(nextTarget || '/');

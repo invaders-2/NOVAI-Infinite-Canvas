@@ -4,12 +4,12 @@
 
 外部 Agent（Claude Desktop / Codex / Claude CLI / Kimi / Hermes / DSH 等）spawn 这条命令，
 一行一条 JSON-RPC 走 stdin/stdout。stdout 只写协议 JSON，所有日志走 stderr。
-默认连本机已运行的 Shotpad：NOVAI_BASE_URL，端口取 NOVAI_PORT（主程序启动时会回写实际端口），
+默认连本机已运行的 Shotpad：SHOTPAD_BASE_URL，端口取 SHOTPAD_PORT（主程序启动时会回写实际端口），
 都没给就按 3000 —— 这条默认值只给人手动调试用。引擎子进程（有 MCP_ENV_FILE 或 argv 带
 --engine）缺配置时直接以 78 退出：3000 是正式安装版，而后端对 127.0.0.1 是本机信任，
 env 一丢就会把工具调用写进用户正在用的画布（交付四-2 事故就是这条路径）。
 
-为什么放在主程序里：安装版没打包 novai_mcp_server.py，_connect_info() 只能用 sys.executable，
+为什么放在主程序里：安装版没打包 shotpad_mcp_server.py，_connect_info() 只能用 sys.executable，
 打包后那就是应用主程序本身；不带 --mcp 会再起一个后端（端口冲突），协议也完全不对。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
@@ -33,7 +33,7 @@ ENGINE_FLAG = "--engine"
 
 def _default_base_url() -> str:
     try:
-        port = int(str(os.environ.get("NOVAI_PORT") or "").strip())
+        port = int(str(os.environ.get("SHOTPAD_PORT", os.environ.get("NOVAI_PORT")) or "").strip())
     except (TypeError, ValueError):
         port = DEFAULT_PORT
     if not 0 < port < 65536:
@@ -52,10 +52,10 @@ def _to_timeout(raw: Any, fallback: float = DEFAULT_TIMEOUT) -> float:
 def resolve_config(base_url: Optional[str] = None, token: Optional[str] = None,
                    timeout: Optional[float] = None) -> Tuple[str, str, float]:
     """显式入参 > 环境变量 > 默认值。环境变量每次调用时现读，方便测试与客户端覆盖。"""
-    resolved_base = str(base_url or "").strip() or str(os.environ.get("NOVAI_BASE_URL") or "").strip()
-    resolved_token = str(token or "").strip() or str(os.environ.get("NOVAI_API_TOKEN") or "").strip()
+    resolved_base = str(base_url or "").strip() or str(os.environ.get("SHOTPAD_BASE_URL", os.environ.get("NOVAI_BASE_URL")) or "").strip()
+    resolved_token = str(token or "").strip() or str(os.environ.get("SHOTPAD_API_TOKEN", os.environ.get("NOVAI_API_TOKEN")) or "").strip()
     if timeout is None:
-        resolved_timeout = _to_timeout(os.environ.get("NOVAI_MCP_TIMEOUT"))
+        resolved_timeout = _to_timeout(os.environ.get("SHOTPAD_MCP_TIMEOUT", os.environ.get("NOVAI_MCP_TIMEOUT")))
     else:
         resolved_timeout = _to_timeout(timeout)
     return (resolved_base or _default_base_url()), resolved_token, resolved_timeout
@@ -90,21 +90,21 @@ def _valid_port(value: Any) -> bool:
 def validate_engine_env(env: Optional[Dict[str, str]] = None) -> str:
     """引擎模式的启动前硬校验：返回错误文案，空串=通过（手动调试模式永远通过）。
 
-    必须在任何 HTTP 请求之前调用：缺 NOVAI_BASE_URL 时 resolve_config 会退回
+    必须在任何 HTTP 请求之前调用：缺 SHOTPAD_BASE_URL 时 resolve_config 会退回
     _default_base_url()（默认 3000），那正是要杜绝的「打到正式安装版」。
     """
     source = os.environ if env is None else env
     if not is_engine_mode(source):
         return ""
-    base = str(source.get("NOVAI_BASE_URL") or "").strip()
+    base = str(source.get("SHOTPAD_BASE_URL", source.get("NOVAI_BASE_URL")) or "").strip()
     if base and not _valid_http_base(base):
-        return "引擎模式 NOVAI_BASE_URL 不是合法的 http/https 地址（%s），拒绝启动" % base
-    if not base and not _valid_port(source.get("NOVAI_PORT")):
-        return "引擎模式缺少 NOVAI_BASE_URL/NOVAI_PORT，拒绝启动（不会默认连 3000）"
-    if not str(source.get("NOVAI_CODEX_TOKEN") or "").strip():
-        return "引擎模式缺少 NOVAI_CODEX_TOKEN，拒绝启动（没有令牌连不上本次运行的实例）"
-    if not str(source.get("NOVAI_AGENT_RUN_ID") or "").strip():
-        return "引擎模式缺少 NOVAI_AGENT_RUN_ID，拒绝启动（无法确认属于哪次运行）"
+        return "引擎模式 SHOTPAD_BASE_URL 不是合法的 http/https 地址（%s），拒绝启动" % base
+    if not base and not _valid_port(source.get("SHOTPAD_PORT", source.get("NOVAI_PORT"))):
+        return "引擎模式缺少 SHOTPAD_BASE_URL/SHOTPAD_PORT，拒绝启动（不会默认连 3000）"
+    if not str(source.get("SHOTPAD_CODEX_TOKEN", source.get("NOVAI_CODEX_TOKEN")) or "").strip():
+        return "引擎模式缺少 SHOTPAD_CODEX_TOKEN，拒绝启动（没有令牌连不上本次运行的实例）"
+    if not str(source.get("SHOTPAD_AGENT_RUN_ID", source.get("NOVAI_AGENT_RUN_ID")) or "").strip():
+        return "引擎模式缺少 SHOTPAD_AGENT_RUN_ID，拒绝启动（无法确认属于哪次运行）"
     return ""
 
 
@@ -138,7 +138,7 @@ def apply_env_file(path: str = "") -> int:
     为什么主程序里也要做一遍：打包后 agent_engine 的 MCP 命令是
     <打包后的主程序> mcp_launcher.py main.py --mcp，而 PyInstaller 的 onefile 二进制会忽略
     参数里的脚本路径、直接跑内置的 main.py —— mcp_launcher.py 根本没被执行，它那步
-    NOVAI_* 注入就不会发生。少了 NOVAI_BASE_URL，stdio_entry 会退回 NOVAI_PORT、再退回
+    SHOTPAD_* 注入就不会发生。少了 SHOTPAD_BASE_URL，stdio_entry 会退回 SHOTPAD_PORT、再退回
     3000，于是"跑在 3947 的实例"会把画布工具调用打到 3000 上的另一个实例去。
 
     显式传入 > 环境变量 MCP_ENV_FILE；文件缺失 / 坏掉时静默跳过（行为同 launcher）。

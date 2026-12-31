@@ -2,8 +2,8 @@
 """MCP 侧授权文件夹校验：export_nodes / import_files 只允许动用户授权过的目录。
 
 授权目录由引擎（Codex 会话）通过环境变量交给 MCP 子进程：
-    NOVAI_AUTHORIZED_FOLDERS  多个目录，用 os.pathsep 分隔（macOS/Linux 是冒号）
-    NOVAI_AUTHORIZED_FOLDER   单个目录（兼容只授权一个的写法）
+    SHOTPAD_AUTHORIZED_FOLDERS  多个目录，用 os.pathsep 分隔（macOS/Linux 是冒号）
+    SHOTPAD_AUTHORIZED_FOLDER   单个目录（兼容只授权一个的写法）
 没给授权目录时一律拒绝，不做「默认当前目录」这种兜底——路径越权比报错更糟。
 
 Python 3.9 约束：注解用 Optional/Dict/List，禁止 X | Y 联合写法。
@@ -14,8 +14,8 @@ import os
 import shlex
 from typing import List, Optional, Tuple
 
-ENV_FOLDERS = "NOVAI_AUTHORIZED_FOLDERS"
-ENV_FOLDER = "NOVAI_AUTHORIZED_FOLDER"
+ENV_FOLDERS = "SHOTPAD_AUTHORIZED_FOLDERS"
+ENV_FOLDER = "SHOTPAD_AUTHORIZED_FOLDER"
 
 
 def _real(path: str) -> str:
@@ -39,9 +39,9 @@ def _split(raw: str) -> List[str]:
 
 def authorized_roots() -> List[str]:
     """当前进程被授权的目录（已 realpath、去重、只留存在的目录）。"""
-    raw = str(os.environ.get(ENV_FOLDERS) or "").strip()
+    raw = str(os.environ.get(ENV_FOLDERS, os.environ.get("NOVAI_AUTHORIZED_FOLDERS")) or "").strip()
     candidates = _split(raw) if raw else []
-    single = str(os.environ.get(ENV_FOLDER) or "").strip()
+    single = str(os.environ.get(ENV_FOLDER, os.environ.get("NOVAI_AUTHORIZED_FOLDER")) or "").strip()
     if single:
         candidates.extend(_split(single))
     roots = []  # type: List[str]

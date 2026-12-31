@@ -1,4 +1,10 @@
 import sys
+import os
+
+# 新启动参数优先，旧版安装和子进程仍可沿用原配置。
+for _key in ("DATA_DIR", "PORT", "LAN_TOKEN", "USE_PROXY", "SKIP_SSL_VERIFY"):
+    if "SHOTPAD_" + _key in os.environ:
+        os.environ["NOVAI_" + _key] = os.environ["SHOTPAD_" + _key]
 
 # 安装版里 OpenSSL 的编译默认证书路径在用户机器上不存在：把标准库的默认 HTTPS 信任库
 # （urllib / websockets / ssl.create_default_context）统一指向随包 certifi CA。
@@ -10,7 +16,7 @@ try:
 except Exception:
     pass
 
-# --mcp：主程序自己充当 MCP stdio 服务（安装版没打包 novai_mcp_server.py，客户端只能 spawn 本程序）。
+# --mcp：主程序自己充当 MCP stdio 服务（安装版没打包 shotpad_mcp_server.py，客户端只能 spawn 本程序）。
 # 必须待在所有重 import 与任何启动日志之前：stdout 是协议通道，混进一行 print 客户端就解析失败。
 if "--mcp" in sys.argv:
     from server.mcp.stdio_entry import apply_env_file, run_stdio
@@ -32,7 +38,6 @@ import queue
 import urllib.request
 import urllib.parse
 import urllib.error
-import os
 import re
 import random
 import secrets
@@ -222,7 +227,7 @@ def _bundled_ffmpeg_dirs() -> List[str]:
     except Exception:
         exe_dir = ""
     if exe_dir:
-        # PyInstaller 后端在 resources/backend/NOVAI.exe → ../bin/<tag> 就是 resources/bin/<tag>
+        # PyInstaller 后端在 resources/backend/Shotpad.exe → ../bin/<tag> 就是 resources/bin/<tag>
         for tag in tags:
             add(os.path.join(exe_dir, "..", "bin", tag))
             add(os.path.join(exe_dir, "bin", tag))
@@ -4615,7 +4620,7 @@ def update_allowed_file(path: str) -> bool:
     if not path or any(part in {"", ".", ".."} for part in path.split("/")):
         return False
     return (
-        path in {"main.py", "VERSION", "update-manifest.json", "prompt_intelligence.py", "安装即梦CLI.bat", "安装即梦CLI.command", "登录即梦CLI.bat", "登录即梦CLI.command", "launcher.py", "novai-desktop.py", "app.py", "build.py", "build-all.py", "build-desktop.py", "build-mac.py", "installer.py"}
+        path in {"main.py", "VERSION", "update-manifest.json", "prompt_intelligence.py", "安装即梦CLI.bat", "安装即梦CLI.command", "登录即梦CLI.bat", "登录即梦CLI.command", "launcher.py", "shotpad-desktop.py", "app.py", "build.py", "build-all.py", "build-desktop.py", "build-mac.py", "installer.py"}
         or path.startswith("static/")
         or path.startswith("server/")   # 协议表 / 模块化后端（server/protocols、server/routes 等）也要能随一键更新下发
         or path.startswith("tools/")
@@ -4907,7 +4912,7 @@ def schedule_self_restart(delay_seconds: int = 3) -> bool:
             if has_desktop_exe:
                 launch_line = (
                     f"echo [%date% %time%] starting Shotpad.exe >> \"%LOG_FILE%\"\r\n"
-                    f"start \"\" /D \"%APP_DIR%\" \"%APP_DIR%\\NOVAI.exe\"\r\n"
+                    f"start \"\" /D \"%APP_DIR%\" \"%APP_DIR%\\Shotpad.exe\"\r\n"
                 )
             else:
                 launch_line = (
@@ -43659,7 +43664,7 @@ def _storage_target_plan(target: str, allow_install_root: bool = False) -> Dict[
     if not os.path.isabs(expanded):
         raise HTTPException(
             status_code=400,
-            detail="请填写完整的绝对路径（例如 D:\\NOVAI 或 /Volumes/Data/NOVAI），不要只写文件夹名",
+            detail="请填写完整的绝对路径（例如 D:\\Shotpad 或 /Volumes/Data/Shotpad），不要只写文件夹名",
         )
     target_abs = absolute_path(raw)
     if not target_abs:
@@ -57881,7 +57886,7 @@ AGENT_TOOLS = {
 # 它只是「一条命令」的窄入口，真正的步骤在 _agent_run_normalize_steps 里就展开成真实工具了。
 AGENT_TOOLS[_agent_canvas_cli.TOOL_NAME] = _agent_canvas_cli.build_tool_entry(AGENT_TOOLS)
 # review_table 同样挂在字面量之后：它是 BEAT 专用只读工具，不进通用画布 CLI 命令表，
-# 也不能被 test_novai_cli 的「源码注册表 vs CLI 表逐条比对」当成普通画布工具。
+# 也不能被 test_shotpad_cli 的「源码注册表 vs CLI 表逐条比对」当成普通画布工具。
 AGENT_TOOLS["review_table"] = {
     "description": "只读自检多维表格 / 批量节点（不调模型、不改画布）：检查输入通道数与每通道素材张数、通道模式（逐行/全部/沿用）、"
                    "行数与逐行通道张数是否对得上、行文本里「输入 N」是否越界或指向空通道、空行 / 没有提示词的行、"
@@ -61242,7 +61247,7 @@ def _agent_skill_gate_round_stop(canvas_id, round_results):
 # 阶段一（NOVAI_AGENT_V2_READ_TOOLS）：六个按需读取工具
 #   read_node / search_canvas / read_table / canvas_diff / view_image / recall_step
 #   纯只读、不花钱、不进确认闸门。和 review_table 一样挂在 AGENT_TOOLS 字面量之后：
-#   tests/test_novai_cli.py 会解析字面量逐条比对命令表，挂在这里才不会被当成通用画布工具。
+#   tests/test_shotpad_cli.py 会解析字面量逐条比对命令表，挂在这里才不会被当成通用画布工具。
 # ---------------------------------------------------------------------------
 
 # 当前运行（run）的转录：recall_step 用它按步骤编号取回被折叠的结果原文。

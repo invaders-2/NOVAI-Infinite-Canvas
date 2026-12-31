@@ -286,7 +286,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey, true));
                     <NvSwitch :model-value="switchOn" :disabled="switchLocked" label="MCP 总开关" @update:model-value="onSwitchValue" />
                 </div>
             </div>
-            <p v-if="envLocked" class="mcp-note"><NvIcon name="lock" />由环境变量 NOVAI_MCP_ENABLED 控制</p>
+            <p v-if="envLocked" class="mcp-note"><NvIcon name="lock" />由环境变量 SHOTPAD_MCP_ENABLED 控制</p>
         </div>
 
         <div v-if="loading" class="mcp-loading">

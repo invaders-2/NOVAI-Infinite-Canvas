@@ -279,14 +279,14 @@ class ImportTests(BaseNewTools):
         path = self.write_local("shot.png", SMALL_PNG)
         outcome = server_tools.import_files(self.base_url, "", canvas_id=CANVAS_ID, files=[path])
         self.assertFalse(outcome["ok"])
-        self.assertIn("NOVAI_CODEX_TOKEN", outcome["text"])
+        self.assertIn("SHOTPAD_CODEX_TOKEN", outcome["text"])
 
     def test_requires_run_id(self):
         os.environ.pop(server_tools.ENV_RUN_ID, None)
         path = self.write_local("shot.png", SMALL_PNG)
         outcome = server_tools.import_files(self.base_url, "", canvas_id=CANVAS_ID, files=[path])
         self.assertFalse(outcome["ok"])
-        self.assertIn("NOVAI_AGENT_RUN_ID", outcome["text"])
+        self.assertIn("SHOTPAD_AGENT_RUN_ID", outcome["text"])
         self.assertEqual(outcome["data"]["code"], "run_id_required")
         self.assertFalse([item for item in self.httpd.requests if item["path"] == "/api/agent/import-files"])
 

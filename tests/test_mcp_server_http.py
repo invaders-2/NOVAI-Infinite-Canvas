@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-SERVER_ENTRY = str(ROOT / "novai_mcp_server.py")
+SERVER_ENTRY = str(ROOT / "shotpad_mcp_server.py")
 EXPECTED_TOOLS = ["shotpad_canvas_list", "shotpad_canvas_get", "shotpad_node_create",
                   "shotpad_node_update", "shotpad_image_generate", "shotpad_canvas_create",
                   "shotpad_node_delete",

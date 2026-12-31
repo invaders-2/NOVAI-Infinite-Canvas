@@ -130,14 +130,14 @@ class EngineModeRefuseTests(_Base):
                     "NOVAI_PORT": str(self.port)})
         proc = self._run_main([_canvas_list()], env)
         # env 文件整份丢了：端口还在、令牌和 run id 都没注进来，先卡在令牌
-        self._assert_refused(proc, "NOVAI_CODEX_TOKEN")
+        self._assert_refused(proc, "SHOTPAD_CODEX_TOKEN")
 
     def test_no_base_url_and_no_port_exits_78(self):
         path = self._env_file({"NOVAI_CODEX_TOKEN": "tok", "NOVAI_AGENT_RUN_ID": "run-1"})
         env = self._clean_env()
         env["MCP_ENV_FILE"] = path
         proc = self._run_main([_canvas_list()], env)
-        self._assert_refused(proc, "NOVAI_BASE_URL")
+        self._assert_refused(proc, "SHOTPAD_BASE_URL")
 
     def test_missing_token_exits_78(self):
         path = self._env_file({"NOVAI_BASE_URL": self.base_url,
@@ -145,7 +145,7 @@ class EngineModeRefuseTests(_Base):
         env = self._clean_env()
         env["MCP_ENV_FILE"] = path
         proc = self._run_main([_canvas_list()], env)
-        self._assert_refused(proc, "NOVAI_CODEX_TOKEN")
+        self._assert_refused(proc, "SHOTPAD_CODEX_TOKEN")
 
     def test_missing_run_id_exits_78(self):
         path = self._env_file({"NOVAI_BASE_URL": self.base_url,
@@ -153,7 +153,7 @@ class EngineModeRefuseTests(_Base):
         env = self._clean_env()
         env["MCP_ENV_FILE"] = path
         proc = self._run_main([_canvas_list()], env)
-        self._assert_refused(proc, "NOVAI_AGENT_RUN_ID")
+        self._assert_refused(proc, "SHOTPAD_AGENT_RUN_ID")
 
     def test_bad_scheme_base_url_exits_78(self):
         path = self._env_file({"NOVAI_BASE_URL": "127.0.0.1:%d" % self.port,
@@ -272,7 +272,7 @@ class ValidateEngineEnvUnitTests(unittest.TestCase):
     def test_engine_flag_alone_requires_config(self):
         with patch.object(sys, "argv", ["main.py", "--mcp", "--engine"]):
             error = stdio_entry.validate_engine_env({})
-            self.assertIn("NOVAI_BASE_URL", error)
+            self.assertIn("SHOTPAD_BASE_URL", error)
 
     def test_port_only_is_accepted(self):
         env = {"MCP_ENV_FILE": "/tmp/run.json", "NOVAI_PORT": "3952",
@@ -282,13 +282,13 @@ class ValidateEngineEnvUnitTests(unittest.TestCase):
     def test_blank_base_url_without_port_is_rejected(self):
         env = {"MCP_ENV_FILE": "/tmp/run.json", "NOVAI_BASE_URL": "   ",
                "NOVAI_CODEX_TOKEN": "tok", "NOVAI_AGENT_RUN_ID": "run-1"}
-        self.assertIn("NOVAI_BASE_URL", stdio_entry.validate_engine_env(env))
+        self.assertIn("SHOTPAD_BASE_URL", stdio_entry.validate_engine_env(env))
 
     def test_token_and_run_id_are_required(self):
         base = {"MCP_ENV_FILE": "/tmp/run.json", "NOVAI_BASE_URL": "http://127.0.0.1:3952"}
-        self.assertIn("NOVAI_CODEX_TOKEN",
+        self.assertIn("SHOTPAD_CODEX_TOKEN",
                       stdio_entry.validate_engine_env(dict(base, NOVAI_AGENT_RUN_ID="r")))
-        self.assertIn("NOVAI_AGENT_RUN_ID",
+        self.assertIn("SHOTPAD_AGENT_RUN_ID",
                       stdio_entry.validate_engine_env(dict(base, NOVAI_CODEX_TOKEN="t")))
         env = dict(base, NOVAI_CODEX_TOKEN="t", NOVAI_AGENT_RUN_ID="r")
         self.assertEqual(stdio_entry.validate_engine_env(env), "")

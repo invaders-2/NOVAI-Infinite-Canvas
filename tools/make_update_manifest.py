@@ -14,7 +14,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT_FILES = {"main.py", "VERSION", "prompt_intelligence.py", "安装即梦CLI.bat", "安装即梦CLI.command", "登录即梦CLI.bat",
-              "登录即梦CLI.command", "launcher.py", "novai-desktop.py", "app.py", "build.py", "build-all.py",
+              "登录即梦CLI.command", "launcher.py", "shotpad-desktop.py", "app.py", "build.py", "build-all.py",
               "build-desktop.py", "build-mac.py", "installer.py"}
 PREFIXES = ("static/", "server/", "tools/", "assets/models/")
 

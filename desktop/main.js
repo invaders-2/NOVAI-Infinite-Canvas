@@ -75,7 +75,7 @@ if (process.env.NOVAI_MAIN_LIB_ONLY === '1') {
     });
     if (plan.action === 'inherit-legacy') {
       app.setPath('userData', plan.dir);
-      console.log('[boot] 沿用老 NOVAI 用户数据目录: ' + plan.dir);
+      console.log('[boot] 沿用旧版用户数据目录: ' + plan.dir);
     }
   } catch (err) {
     console.log('[boot] userData 兼容检查失败（继续启动）: ' + ((err && err.message) || err));
@@ -4408,8 +4408,8 @@ function maybeSimulateUpdateEvent() {
     return;
   }
   if (sim === 'error') {
-    sendUpdateStage({ stage: 'error', phase: 'download', message: '模拟下载失败（NOVAI_UPDATE_SIM=error）' });
-    clog('updater', '[SIM] error 已模拟（NOVAI_UPDATE_SIM=error）');
+    sendUpdateStage({ stage: 'error', phase: 'download', message: '模拟下载失败' });
+    clog('updater', '[SIM] error 已模拟');
     return;
   }
   clog('updater', '[SIM] 未知的 NOVAI_UPDATE_SIM 值: ' + sim);

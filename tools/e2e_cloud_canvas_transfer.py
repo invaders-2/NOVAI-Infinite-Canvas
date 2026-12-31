@@ -3,7 +3,7 @@
 """云端画布搬运真实端到端：网关 + 客户端 A（上传）/ B（恢复），真起 3 个进程，不 mock。
 依赖 python3（fastapi/httpx/uvicorn）+ 同级 novai-gateway 仓库（脚本自动把 NOVAI_CORE_DIR 指到本仓库）。
 端口 39320 网关 / 39321 客户端 A / 39322 客户端 B（占用自动顺延，只连 127.0.0.1）；临时 NOVAI_DATA_DIR 断言全过自动删除，不碰正式数据与 3000 端口。
-跑法：cd /Users/wepingli/Desktop/NOVAI-Pro/novai-client && python3 tools/e2e_cloud_canvas_transfer.py
+跑法：cd /Users/wepingli/Desktop/shotpad/client && python3 tools/e2e_cloud_canvas_transfer.py
 """
 from __future__ import annotations
 

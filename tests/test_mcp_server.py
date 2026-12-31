@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""MCP server（P2）端到端：用我们自己的 P0 stdio 客户端连 novai_mcp_server.py 真实子进程。
+"""MCP server（P2）端到端：用我们自己的 P0 stdio 客户端连 shotpad_mcp_server.py 真实子进程。
 
 假 NOVAI REST 用本地 ThreadingHTTPServer；客户端走的协议链路与外部 Agent（Claude Desktop 等）一致。
 """
@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 from server.mcp import jsonrpc  # noqa: E402
 from server.mcp.stdio import StdioMcpSession  # noqa: E402
 
-SERVER_ENTRY = str(ROOT / "novai_mcp_server.py")
+SERVER_ENTRY = str(ROOT / "shotpad_mcp_server.py")
 EXPECTED_TOOLS = ["shotpad_canvas_list", "shotpad_canvas_get", "shotpad_node_create",
                   "shotpad_node_update", "shotpad_image_generate", "shotpad_canvas_create",
                   "shotpad_node_delete",

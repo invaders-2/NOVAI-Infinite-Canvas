@@ -33,7 +33,7 @@ function save(key, value) {
     if (key === 'autoStart') { const a = pyApi(); if (a && a.set_auto_start) a.set_auto_start(value).catch(() => {}); }
 }
 
-const dataDir = ref('%APPDATA%\\NOVAI');
+const dataDir = ref('默认数据目录');
 function openDataFolder() { const a = pyApi(); if (a && a.open_data_dir) a.open_data_dir().catch(() => {}); else toast('网页模式下请在本机文件管理器里打开数据目录'); }
 
 /* 存储位置：数据库 / 画布 / 素材库 / 生成文件都放在这个目录下。
@@ -204,7 +204,7 @@ const asrModelOptions = computed(() => {
     return list;
 });
 const ASR_SOURCE = {
-    env: { label: '环境变量', text: '当前由环境变量 NOVAI_ASR_PROVIDER / NOVAI_ASR_MODEL 覆盖，这里的界面选择暂不生效。' },
+    env: { label: '环境变量', text: '当前由环境变量覆盖，这里的界面选择暂不生效。' },
     user: { label: '界面设置', text: '当前使用这里选择的平台与模型。' },
     config: { label: '配置文件', text: '当前由 config/capability_inputs.json 的 video.asr 指定。' },
     none: { label: '未启用', text: '当前未启用：视频口播转写会如实报告不可用；画布助手语音输入跟随画布助手模型。' },
@@ -575,7 +575,7 @@ function saveProxyUrl() {
 }
 
 /* 网络：走系统代理 / 跳过 SSL 校验。存 settings.json、保存即生效；
-   环境变量 NOVAI_USE_PROXY / NOVAI_SKIP_SSL_VERIFY 设了则以环境变量为准（界面开关置灰提示）。 */
+   设置了环境变量则以环境变量为准（界面开关置灰提示）。 */
 const network = reactive({ use_system_proxy: false, skip_ssl_verify: false, proxy_source: 'default', ssl_source: 'default' });
 async function refreshNetwork() {
     try {
@@ -749,7 +749,7 @@ onMounted(() => {
             </SetRow>
             <SetRow label="新位置" desc="选一个空文件夹，或已有 Shotpad 数据的文件夹；先检查再迁移（迁移期间请别同时生成或编辑），失败不会丢数据" stack>
                 <div class="loc-form">
-                    <label class="nv-field loc-input"><input v-model="locTarget" type="text" placeholder="例如 D:\NOVAI 或 /Volumes/Data/NOVAI" aria-label="新的存储位置" autocomplete="off" spellcheck="false" @input="locPlan = null"></label>
+                    <label class="nv-field loc-input"><input v-model="locTarget" type="text" placeholder="例如 D:\Shotpad 或 /Volumes/Data/Shotpad" aria-label="新的存储位置" autocomplete="off" spellcheck="false" @input="locPlan = null"></label>
                     <button type="button" class="nv-btn sm ghost" :disabled="locBusy" @click="pickLocationFolder"><NvIcon name="folder" />浏览</button>
                     <button type="button" class="nv-btn sm" :disabled="locBusy" @click="checkLocation">检查</button>
                 </div>
@@ -840,15 +840,15 @@ onMounted(() => {
             </SetRow>
         </SetCard>
         <SetCard title="网络" desc="接口请求的网络行为，保存后立即生效；设了对应环境变量时以环境变量为准。">
-            <SetRow label="走系统代理" :desc="network.proxy_source === 'env' ? '当前由环境变量 NOVAI_USE_PROXY 覆盖，此开关暂不生效' : '开启后接口请求使用系统代理（VPN/Clash 用户按线路需要开关）'">
+            <SetRow label="走系统代理" :desc="network.proxy_source === 'env' ? '当前由环境变量覆盖，此开关暂不生效' : '开启后接口请求使用系统代理（VPN/Clash 用户按线路需要开关）'">
                 <NvSwitch :model-value="network.use_system_proxy" label="走系统代理" @update:model-value="v => saveNetwork('use_system_proxy', v)" />
             </SetRow>
-            <SetRow label="跳过 SSL 校验" :desc="network.ssl_source === 'env' ? '当前由环境变量 NOVAI_SKIP_SSL_VERIFY 覆盖，此开关暂不生效' : '代理做 HTTPS 中间人导致证书校验失败时再开；日常保持关闭'">
+            <SetRow label="跳过 SSL 校验" :desc="network.ssl_source === 'env' ? '当前由环境变量覆盖，此开关暂不生效' : '代理做 HTTPS 中间人导致证书校验失败时再开；日常保持关闭'">
                 <NvSwitch :model-value="network.skip_ssl_verify" label="跳过 SSL 校验" @update:model-value="v => saveNetwork('skip_ssl_verify', v)" />
             </SetRow>
         </SetCard>
         <SetCard title="云服务" desc="登录 Shotpad 账号、积分充值背后的服务器地址。默认官方地址；自定义服务器仅填你自己信任的地址。">
-            <SetRow label="服务器地址" :desc="cloudServer.envOverride ? '当前由环境变量 NOVAI_CLOUD_BASE_URL 指定，这里的修改会被环境变量覆盖' : '默认 ' + cloudServer.defaultUrl + '；修改后旧登录令牌会被清掉'">
+            <SetRow label="服务器地址" :desc="cloudServer.envOverride ? '当前由环境变量指定，这里的修改会被环境变量覆盖' : '默认 ' + cloudServer.defaultUrl + '；修改后旧登录令牌会被清掉'">
                 <label class="nv-field cs-url"><input v-model="cloudSrvDraft" type="text" placeholder="https://你的服务器地址" aria-label="云服务器地址" autocomplete="off" spellcheck="false" /></label>
                 <button type="button" class="nv-btn sm ghost" :disabled="cloudSrvBusy" @click="useDefaultCloudServer">恢复默认</button>
                 <button type="button" class="nv-btn sm" :disabled="cloudSrvBusy" @click="saveCloudServerUrl">{{ cloudSrvBusy ? '保存中…' : '保存' }}</button>

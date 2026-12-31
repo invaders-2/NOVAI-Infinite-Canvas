@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """create_node 的 url 参数：把现成素材（截帧 / clip_url）直接落成节点，不发起生成。
 
-不做重量级 import：按仓库既有写法（tests/test_novai_cli.py）解析 main.py 源码断言契约，
+不做重量级 import：按仓库既有写法（tests/test_shotpad_cli.py）解析 main.py 源码断言契约，
 避免把 2.2 万行的 main 拖进单测。
 """
 import re

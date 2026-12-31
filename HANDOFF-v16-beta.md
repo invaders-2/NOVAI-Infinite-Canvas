@@ -38,7 +38,7 @@ NOVAI_PORT=3211 python main.py 3211
 | `main.py`（`__main__`，约 24243 行） | `argv[1]` > `NOVAI_PORT` > 3000；`uvicorn.run(host="0.0.0.0")` |
 | `/api/lan-info`（约 12490 行） | **只读 `NOVAI_PORT`**，局域网二维码地址靠它，所以命令行和环境变量一起给 |
 | `run.bat` | 写死 3000 + 自动开浏览器 → **源码环境别用** |
-| `novai-desktop.py` / `启动.bat` 桌面模式 | 写死 3000，且要打包好的 `NOVAI.exe` → **源码环境别用** |
+| `shotpad-desktop.py` / `启动.bat` 桌面模式 | 写死 3000，且要打包好的 `NOVAI.exe` → **源码环境别用** |
 | `启动.bat` 浏览器模式 | 只从 `DEPLOY_RUN_PORT` 取"要打开的浏览器地址"，真正端口仍由 `main.py` 决定 |
 
 数据目录：源码跑默认在仓库目录；打包版在 `%APPDATA%\NOVAI`。用环境变量 `NOVAI_DATA_DIR` 切换（想复用安装版的老画布/素材/API Key 就指过去）。相关变量还有 `NOVAI_APP_DIR`、`NOVAI_INSTALL_DIR`（素材目录解析用）。

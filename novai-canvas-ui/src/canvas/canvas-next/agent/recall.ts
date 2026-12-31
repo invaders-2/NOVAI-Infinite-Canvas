@@ -201,7 +201,7 @@ export async function searchRecall(request: RecallQuery): Promise<RecallResult> 
     if (!q) return emptyResult("", scope, canvasId, threadId);
     if (!canvasId) throw new RecallError("缺少画布信息，没法和历史记录对上（canvas_id 为空）", 0);
     const debug = debugMode();
-    if (debug === "off") throw new RecallError("记忆检索需要打开 NOVAI_AGENT_V2_MEMORY=1", 400);
+    if (debug === "off") throw new RecallError("请先开启助手记忆功能再检索", 400);
     if (debug === "empty") return { ...emptyResult(q, scope, canvasId, threadId), message: "没有找到相关的历史记录；如实告诉用户没找到，不要编造" };
     if (debug === "data") return debugResult(q, scope, canvasId, threadId);
     const params = new URLSearchParams({ q, canvas_id: canvasId, scope, limit: String(Math.max(1, Math.min(20, Math.round(request.limit || 20)))) });

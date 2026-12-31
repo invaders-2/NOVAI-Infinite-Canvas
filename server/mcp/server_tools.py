@@ -7,7 +7,7 @@
 - 返回值统一是 {"ok": bool, "text": str, "data": Any, "images": [...]?}，不抛异常
   （网络/HTTP/JSON 错误都收敛成 ok=False + 可读文案）；images 是看图工具的 MCP image content；
 - 旧 7 个轻量工具保持原样（幂等或可安全重试，生图是异步触发，不等结果）；
-- 带 NOVAI_CODEX_TOKEN 时（超级助手里的 MCP 子进程）额外提供动态工具：
+- 带 SHOTPAD_CODEX_TOKEN 时（超级助手里的 MCP 子进程）额外提供动态工具：
   后端工具目录（GET /api/agent/tools）里 source=agent 的全部工具映射成 shotpad_<原名>，
   调用统一走 POST /api/agent/beat-tools/<原名>（BEAT 节点格式 + 本机令牌 + 生成额度闸门）；
 - 另有 4 个工具：shotpad_task_wait（等任务）/ shotpad_view_media（看图）/ shotpad_export_nodes /
@@ -43,9 +43,9 @@ BODY_CHARS = 200
 USER_AGENT = "shotpad-mcp-server/1.0"
 
 # 本机超级助手（Codex）用它回调 beat-tools：有它就走 BEAT 通道，没有就退回旧的 /api/agent/tools
-ENV_CODEX_TOKEN = "NOVAI_CODEX_TOKEN"
-ENV_CANVAS_ID = "NOVAI_CANVAS_ID"
-ENV_RUN_ID = "NOVAI_AGENT_RUN_ID"
+ENV_CODEX_TOKEN = "SHOTPAD_CODEX_TOKEN"
+ENV_CANVAS_ID = "SHOTPAD_CANVAS_ID"
+ENV_RUN_ID = "SHOTPAD_AGENT_RUN_ID"
 RUN_ID_HEADER = "X-Novai-Run-Id"
 AGENT_TOOL_PREFIX = "shotpad_"
 LEGACY_AGENT_TOOL_PREFIX = "novai_"  # 2026-12-25 前的旧名：dispatch 仍认，tools/list 不再声明
@@ -99,16 +99,16 @@ def _log(message: str) -> None:
 
 
 def codex_token() -> str:
-    return str(os.environ.get(ENV_CODEX_TOKEN) or "").strip()
+    return str(os.environ.get(ENV_CODEX_TOKEN, os.environ.get("NOVAI_CODEX_TOKEN")) or "").strip()
 
 
 def default_canvas_id() -> str:
-    return str(os.environ.get(ENV_CANVAS_ID) or "").strip()
+    return str(os.environ.get(ENV_CANVAS_ID, os.environ.get("NOVAI_CANVAS_ID")) or "").strip()
 
 
 def run_id_header() -> str:
-    """运行 id 由引擎写进 MCP 子进程 env（NOVAI_AGENT_RUN_ID），这里只转发成请求头。"""
-    return str(os.environ.get(ENV_RUN_ID) or "").strip()
+    """运行 id 由引擎写进 MCP 子进程 env（SHOTPAD_AGENT_RUN_ID），这里只转发成请求头。"""
+    return str(os.environ.get(ENV_RUN_ID, os.environ.get("NOVAI_AGENT_RUN_ID")) or "").strip()
 
 
 def _result(ok: bool, text: str, data: Any = None) -> Dict[str, Any]:
@@ -279,7 +279,7 @@ def _agent_tool(base_url: str, token: str, tool_name: str, args: Dict[str, Any],
                 timeout: float) -> Dict[str, Any]:
     """调本机画布助手工具；成功返回 {ok, result}，失败返回 {ok:False, error, code}。
 
-    有 NOVAI_CODEX_TOKEN（超级助手里的 MCP 子进程）时一律走 /api/agent/beat-tools/{tool}：
+    有 SHOTPAD_CODEX_TOKEN（超级助手里的 MCP 子进程）时一律走 /api/agent/beat-tools/{tool}：
     那条通道会带上本机令牌、按 BEAT 节点格式写画布、并过生成额度闸门。
     """
     args = dict(args or {})
@@ -460,7 +460,7 @@ def node_delete(base_url: str, token: str = "", canvas_id: str = "", node_id: st
 # 动态工具目录：把 Shotpad 画布助手的全部工具（GET /api/agent/tools）映射成 MCP 工具
 #   名字 = shotpad_<原名>；inputSchema 直接用后端 schema（不在 MCP 侧手抄第二份）。
 # 两种模式：
-#   引擎模式（有 NOVAI_CODEX_TOKEN，超级助手里的 MCP 子进程）——tools/list 按第二十四轮
+#   引擎模式（有 SHOTPAD_CODEX_TOKEN，超级助手里的 MCP 子进程）——tools/list 按第二十四轮
 #     方案 A 瘦身：名字映射到 tool_slim 的精简描述、不再追加「花/不花生成额度」、
 #     canvas_id 不写当前画布 id / default（当前画布 id 由引擎在用户消息里注入）、
 #     关掉 7 个 legacy 静态工具（9 个候选里的 get_canvas / list_canvases 保留：主脑 / 技能包在用；
@@ -555,7 +555,7 @@ def _cost_line(cost: str) -> str:
 
 
 def engine_mode() -> bool:
-    """有 NOVAI_CODEX_TOKEN = 画布助手引擎的 MCP 子进程；没有就是对外 MCP（人手动配的客户端）。"""
+    """有 SHOTPAD_CODEX_TOKEN = 画布助手引擎的 MCP 子进程；没有就是对外 MCP（人手动配的客户端）。"""
     return bool(codex_token())
 
 
@@ -921,7 +921,7 @@ def _video_frames(raw: bytes, max_edge: int, wanted: int = 3) -> Tuple[List[Tupl
     ffmpeg = _find_ffmpeg()
     if not ffmpeg:
         return [], "本机没有 ffmpeg，看不了视频画面；可以先把它下载到授权文件夹，或让 Shotpad 的 analyze_video 工具出文字描述"
-    workdir = tempfile.mkdtemp(prefix="novai-mcp-view-")
+    workdir = tempfile.mkdtemp(prefix="shotpad-mcp-view-")
     video_path = os.path.join(workdir, "source.mp4")
     try:
         with open(video_path, "wb") as handle:
@@ -1249,11 +1249,11 @@ def import_files(base_url: str, token: str = "", canvas_id: str = "", folder: st
                        {"code": "path_not_authorized", "rejected": rejected})
     beat_token = codex_token()
     if not beat_token:
-        return _result(False, ("导入文件需要走本机令牌通道：当前 MCP 进程没有 NOVAI_CODEX_TOKEN，"
+        return _result(False, ("导入文件需要走本机令牌通道：当前 MCP 进程没有 SHOTPAD_CODEX_TOKEN，"
                                "只能由超级助手（新版引擎）里启动的 MCP 调用"),
                        {"code": "token_required", "rejected": rejected})
     if not run_id_header():
-        return _result(False, ("导入文件需要运行 id：当前 MCP 进程没有 NOVAI_AGENT_RUN_ID，"
+        return _result(False, ("导入文件需要运行 id：当前 MCP 进程没有 SHOTPAD_AGENT_RUN_ID，"
                                "服务端找不到这次运行的授权文件夹，会直接拒绝"),
                        {"code": "run_id_required", "rejected": rejected})
     response = _http("POST", base_url, AGENT_IMPORT_PATH, beat_token, {"paths": accepted},
@@ -1288,7 +1288,7 @@ def import_files(base_url: str, token: str = "", canvas_id: str = "", folder: st
         if nodes:
             lines.append("已在画布 %s 建好 %d 个节点" % (target_canvas, len(nodes)))
     elif not target_canvas:
-        lines.append("（没给 canvas_id，也没有 NOVAI_CANVAS_ID：只进了素材库，没挂到画布）")
+        lines.append("（没给 canvas_id，也没有 SHOTPAD_CANVAS_ID：只进了素材库，没挂到画布）")
     if rejected:
         lines.append("跳过 %d 个越界 / 不存在的路径：%s"
                      % (len(rejected), "；".join("%s（%s）" % (item["path"], item["reason"])
@@ -1470,7 +1470,7 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "canvas_id": {"type": "string", "description": "导入后挂到哪个画布（不传用 NOVAI_CANVAS_ID）"},
+                "canvas_id": {"type": "string", "description": "导入后挂到哪个画布（不传用 SHOTPAD_CANVAS_ID）"},
                 "folder": {"type": "string", "description": "扫描这个授权文件夹里的媒体文件"},
                 "files": {"type": "array", "items": {"type": "string"},
                           "description": "也可以直接给一组绝对路径（都必须在授权文件夹内）"},

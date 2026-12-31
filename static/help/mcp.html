@@ -98,7 +98,7 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
 
     <section class="card">
         <h2>这是什么</h2>
-        <p>Shotpad 提供一个 MCP Server（源码版入口 <span class="inline-code">novai_mcp_server.py</span>；安装版由主程序 <span class="inline-code">--mcp</span> 模式直接提供），外部 Agent 通过 stdio 或 Streamable HTTP 连接它，就能列出画布、新建/更新/删除节点、触发生图。</p>
+        <p>Shotpad 提供一个 MCP Server（源码版入口 <span class="inline-code">shotpad_mcp_server.py</span>；安装版由主程序 <span class="inline-code">--mcp</span> 模式直接提供），外部 Agent 通过 stdio 或 Streamable HTTP 连接它，就能列出画布、新建/更新/删除节点、触发生图。</p>
         <p class="muted">方向是「外部 Agent → Shotpad」。反向的「Shotpad 调用外部 MCP 工具」在设置页的 MCP 区块配置，两者互不影响。</p>
     </section>
 
@@ -135,8 +135,8 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
         <h2>安全提示</h2>
         <p class="notice">该进程以你的系统用户权限在本机运行；它能做什么，取决于该用户在 Shotpad 里的权限。不要把带权限的 Shotpad 地址暴露给不可信客户端。</p>
         <ul class="list">
-            <li><span class="inline-code">NOVAI_BASE_URL</span> 建议只指向本机 <span class="inline-code">127.0.0.1</span> 或 <span class="inline-code">localhost</span>。</li>
-            <li><span class="inline-code">NOVAI_API_TOKEN</span> 通过环境变量传入，不写进仓库文件。</li>
+            <li><span class="inline-code">SHOTPAD_BASE_URL</span> 建议只指向本机 <span class="inline-code">127.0.0.1</span> 或 <span class="inline-code">localhost</span>。</li>
+            <li><span class="inline-code">SHOTPAD_API_TOKEN</span> 通过环境变量传入，不写进仓库文件。</li>
             <li>HTTP 模式默认只监听 127.0.0.1；改成 0.0.0.0 前先确认网络边界。</li>
         </ul>
     </section>
@@ -145,7 +145,7 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
         <h2>故障排查</h2>
         <div class="grid2">
             <div><h3>连不上 Shotpad</h3><p>Shotpad 没启动或端口不对。先 <span class="inline-code">curl http://127.0.0.1:&lt;端口&gt;/api/canvases</span> 确认。</p></div>
-            <div><h3>HTTP 401</h3><p>需要登录态但没给或给错 <span class="inline-code">NOVAI_API_TOKEN</span>。</p></div>
+            <div><h3>HTTP 401</h3><p>需要登录态但没给或给错 <span class="inline-code">SHOTPAD_API_TOKEN</span>。</p></div>
             <div><h3>GET /mcp 405</h3><p>HTTP 传输不支持服务端推送流，改用 POST。</p></div>
             <div><h3>-32601 / -32700</h3><p>方法名不在 initialize / tools/list / tools/call / ping 内，或请求体不是合法 JSON。</p></div>
             <div><h3>画布 / 节点不存在</h3><p>canvas_id / node_id 错误；先 list / get 取正确 id。</p></div>
@@ -156,8 +156,8 @@ h3 { margin: 0; color: var(--ink); font: 600 13px/20px var(--font-sans); }
     <section class="card">
         <h2>两个方向的区别</h2>
         <div class="grid2">
-            <div><h3>MCP Server（本页）</h3><p>外部 Agent → Shotpad。入口是 <span class="inline-code">novai_mcp_server.py</span>（源码版）或主程序 <span class="inline-code">--mcp</span>（安装版），Shotpad 是被调用方。</p></div>
-            <div><h3>MCP Client（设置页）</h3><p>Shotpad → 外部工具。配置在 <span class="inline-code">data/mcp_servers.json</span>，需要 <span class="inline-code">NOVAI_MCP_ENABLED=1</span>，把外部工具并进画布助手。</p></div>
+            <div><h3>MCP Server（本页）</h3><p>外部 Agent → Shotpad。入口是 <span class="inline-code">shotpad_mcp_server.py</span>（源码版）或主程序 <span class="inline-code">--mcp</span>（安装版），Shotpad 是被调用方。</p></div>
+            <div><h3>MCP Client（设置页）</h3><p>Shotpad → 外部工具。配置在 <span class="inline-code">data/mcp_servers.json</span>，需要 <span class="inline-code">SHOTPAD_MCP_ENABLED=1</span>，把外部工具并进画布助手。</p></div>
         </div>
     </section>
     <p class="hint" id="docsPath"></p>

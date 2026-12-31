@@ -86,7 +86,7 @@ set "NOVAI_PORT=%PORT%"
 
 if "!DESKTOP_MODE!"=="1" (
     echo [Shotpad] 正在启动桌面窗口模式...
-    start /b "" "%PYEXE%" novai-desktop.py
+    start /b "" "%PYEXE%" shotpad-desktop.py
 ) else (
     echo [Shotpad] 正在启动浏览器模式（安装 pywebview 可启用桌面窗口）...
     echo [Shotpad] 访问地址: http://127.0.0.1:%PORT%/

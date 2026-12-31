@@ -257,7 +257,7 @@ jobs:
         run: |
           set -euo pipefail
           backend=desktop/resources/backend
-          if [ "$RUNNER_OS" = "Windows" ]; then bin="$backend/NOVAI.exe"; else bin="$backend/NOVAI"; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then bin="$backend/Shotpad.exe"; else bin="$backend/Shotpad"; fi
           if [ ! -f "$bin" ]; then
             echo "::error::缺少后端二进制 $bin（prepare-backend 没有产出）"
             exit 1
@@ -313,7 +313,7 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
-        run: bash .github/scripts/smoke-backend.sh "$(pwd)/desktop/resources/backend/NOVAI"
+        run: bash .github/scripts/smoke-backend.sh "$(pwd)/desktop/resources/backend/Shotpad"
 
       - name: Smoke-test backend binary (Windows)
         if: matrix.platform == 'windows-latest'
@@ -323,7 +323,7 @@ jobs:
           PYTHONIOENCODING: utf-8
           PYTHONUTF8: '1'
         # 单引号：YAML 双引号里 \r / \b 是转义字符，Windows 路径必须字面量
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File .github/scripts/smoke-backend.ps1 -Binary 'desktop\resources\backend\NOVAI.exe'
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File .github/scripts/smoke-backend.ps1 -Binary 'desktop\resources\backend\Shotpad.exe'
 
       - name: Build Electron app
         working-directory: desktop

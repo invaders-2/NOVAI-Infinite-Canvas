@@ -307,9 +307,9 @@ class UpdateExistingConfigTests(_HomeMixin):
         entry = self.info()["server_entry"]
         payload = self.read_json(path)
         self.assertEqual(payload["mcpServers"]["shotpad-canvas"], entry)
-        self.assertEqual(payload["mcpServers"]["shotpad-canvas"]["env"]["NOVAI_BASE_URL"],
-                         entry["env"]["NOVAI_BASE_URL"])
-        self.assertNotEqual(payload["mcpServers"]["shotpad-canvas"]["env"]["NOVAI_BASE_URL"],
+        self.assertEqual(payload["mcpServers"]["shotpad-canvas"]["env"]["SHOTPAD_BASE_URL"],
+                         entry["env"]["SHOTPAD_BASE_URL"])
+        self.assertNotEqual(payload["mcpServers"]["shotpad-canvas"]["env"]["SHOTPAD_BASE_URL"],
                             "http://127.0.0.1:3971")
         self.assertEqual(payload["theme"], "dark")
 
@@ -359,7 +359,7 @@ class InstallCodexTests(_HomeMixin):
         self.assertEqual(run.call_count, 2, "先加新名，再清理旧名")
         add = run.call_args_list[0]
         self.assertEqual(add[0][0], ["/usr/local/bin/codex", "mcp", "add", "shotpad-canvas",
-                                     "--env", "NOVAI_BASE_URL=%s" % info["base_url"], "--",
+                                     "--env", "SHOTPAD_BASE_URL=%s" % info["base_url"], "--",
                                      info["server_entry"]["command"]] + info["server_entry"]["args"])
         self.assertNotEqual(add[1].get("shell"), True)
         self.assertEqual(add[1].get("timeout"), 20)
@@ -409,7 +409,7 @@ class InstallClaudeCliTests(_HomeMixin):
         self.assertEqual(run.call_count, 2)
         add = run.call_args_list[0]
         self.assertEqual(add[0][0], ["/x/claude", "mcp", "add", "-s", "user", "shotpad-canvas",
-                                     "-e", "NOVAI_BASE_URL=%s" % info["base_url"], "--",
+                                     "-e", "SHOTPAD_BASE_URL=%s" % info["base_url"], "--",
                                      info["server_entry"]["command"]] + info["server_entry"]["args"])
         self.assertNotEqual(add[1].get("shell"), True)
         self.assertEqual(add[1].get("timeout"), 20)
@@ -439,7 +439,7 @@ class InstallHermesTests(_HomeMixin):
         add = run.call_args_list[0]
         self.assertEqual(add[0][0], ["/x/hermes", "mcp", "add", "shotpad-canvas",
                                      "--command", info["server_entry"]["command"],
-                                     "--env", "NOVAI_BASE_URL=%s" % info["base_url"],
+                                     "--env", "SHOTPAD_BASE_URL=%s" % info["base_url"],
                                      "--args"] + info["server_entry"]["args"])
         self.assertNotEqual(add[1].get("shell"), True)
         # hermes mcp add 会问「Enable all N tools?」，自动化要喂 Y，否则会取消不落盘

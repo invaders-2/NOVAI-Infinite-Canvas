@@ -430,7 +430,7 @@ export function shareErrorMessage(status: number, detail?: string): string {
   if (status === 403) return text || "这个分享只允许查看，不能克隆。";
   if (status === 404) return "这个分享链接无效，或者分享已被撤销。";
   if (status === 410) return "这个分享链接已过期，请让分享者重新生成一个。";
-  if (status === 413) return "已超过本机设置的分享快照上限：可调大 NOVAI_LAN_JSON_MAX_BYTES（0 = 不限）后重试。";
+  if (status === 413) return "已超过本机设置的分享快照上限：请减小快照或调高分享上限后重试。";
   if (status === 504) return "对方的画布读取超时（画布较大或网络较慢），点「重试」再来一次。";
   if (status === 502) return text || "连不上对方的电脑：确认对方还在运行 Shotpad、两台机器在同一个局域网。";
   if (status >= 500) return text || "分享所在的电脑出了点问题，稍后再试一次。";

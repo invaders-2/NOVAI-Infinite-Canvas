@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """MCP 协议层：一条 JSON-RPC 消息 → 一条响应（stdio 与 Streamable HTTP 共用）。
 
-从 novai_mcp_server.py 抽出来：主程序内置的 --mcp stdio 服务（server/mcp/stdio_entry.py）
-与独立脚本（novai_mcp_server.py）共用同一份实现，避免两套协议逻辑漂移。
+从 shotpad_mcp_server.py 抽出来：主程序内置的 --mcp stdio 服务（server/mcp/stdio_entry.py）
+与独立脚本（shotpad_mcp_server.py）共用同一份实现，避免两套协议逻辑漂移。
 这里只碰消息，不碰 stdin/stdout/HTTP（那是传输层的事）。
 
 协议口径（与重构前逐字一致）：

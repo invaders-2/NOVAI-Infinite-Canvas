@@ -223,7 +223,7 @@ class SwitchApiTests(SwitchTestBase):
                 os.environ["NOVAI_MCP_ENABLED"] = value
                 resp = self.switch({"enabled": True, "confirm": True})
                 self.assertEqual(resp.status_code, 409)
-                self.assertIn("NOVAI_MCP_ENABLED", resp.json()["detail"])
+                self.assertIn("SHOTPAD_MCP_ENABLED", resp.json()["detail"])
                 self.assertIn("忽略", resp.json()["detail"])
                 self.assertFalse(os.path.isfile(config.settings_path()))
 
@@ -232,7 +232,7 @@ class SwitchApiTests(SwitchTestBase):
         os.environ["NOVAI_MCP_ENABLED"] = "0"
         resp = self.switch({"enabled": False})
         self.assertEqual(resp.status_code, 409)
-        self.assertIn("NOVAI_MCP_ENABLED", resp.json()["detail"])
+        self.assertIn("SHOTPAD_MCP_ENABLED", resp.json()["detail"])
         self.assertEqual(self.read_settings_file(), {"enabled": True, "keep": 1})
 
     def test_switch_reflects_servers_after_reset(self):

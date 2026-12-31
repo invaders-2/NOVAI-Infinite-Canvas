@@ -97,7 +97,7 @@ ok(wf.indexOf('pyinstaller') >= 0, 'workflow 安装 PyInstaller');
 ok(wf.indexOf('NOVAI_BACKEND_MODE') >= 0, 'workflow 显式指定后端模式');
 ok(wf.indexOf('NOVAI_BUNDLE_PYTHON') < 0, 'workflow 不再准备随包 Python');
 ok(!/Prepare bundled backend/.test(wf), '旧的「随包 Python 组装」步骤已移除');
-ok(wf.indexOf('resources/backend/NOVAI') >= 0, 'workflow 对二进制后端做存在性断言');
+ok(wf.indexOf('resources/backend/Shotpad') >= 0, 'workflow 对二进制后端做存在性断言');
 // 第 78 次 Windows 卡在收尾：Git Bash 的 PID 交给 taskkill 被吞，末尾无时限 wait 一直挂着。
 ok(wf.indexOf('smoke-backend.sh') >= 0 && wf.indexOf('smoke-backend.ps1') >= 0, 'smoke 收尾按平台走独立脚本');
 ok(wf.indexOf('//F //T') < 0 && !/taskkill\.exe|\btaskkill \/T/.test(wf), 'workflow 不再自己 taskkill 收尾（交给 Windows 原生句柄脚本）');

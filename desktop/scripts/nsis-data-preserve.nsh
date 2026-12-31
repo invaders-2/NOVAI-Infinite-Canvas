@@ -55,7 +55,7 @@ Var novaiKeepPending
       Rename "$INSTDIR\${_NAME}" "$novaiKeepDir\${_NAME}"
       ${If} ${Errors}
         ClearErrors
-        DetailPrint `[NOVAI] 无法暂存 ${_NAME}（可能仍被占用），它可能随程序文件一起被删除`
+        DetailPrint `[Shotpad] 无法暂存 ${_NAME}（可能仍被占用），它可能随程序文件一起被删除`
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -69,14 +69,14 @@ Var novaiKeepPending
       Rename "$novaiKeepDir\${_NAME}" "$INSTDIR\${_NAME}"
       ${If} ${Errors}
         ClearErrors
-        DetailPrint `[NOVAI] 恢复 ${_NAME} 失败，数据仍在 $novaiKeepDir`
+        DetailPrint `[Shotpad] 恢复 ${_NAME} 失败，数据仍在 $novaiKeepDir`
       ${EndIf}
     ${Else}
       ClearErrors
       Rename "$novaiKeepDir\${_NAME}" "$INSTDIR\${_NAME}.novai-restored"
       ${If} ${Errors}
         ClearErrors
-        DetailPrint `[NOVAI] $INSTDIR\${_NAME} 已存在，${_NAME} 留在 $novaiKeepDir`
+        DetailPrint `[Shotpad] $INSTDIR\${_NAME} 已存在，${_NAME} 留在 $novaiKeepDir`
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -103,7 +103,7 @@ Var novaiKeepPending
     !insertmacro NOVAI_KEEP_MOVE_OUT agent_home
     !insertmacro NOVAI_KEEP_MOVE_OUT codex_home
     !insertmacro NOVAI_KEEP_MOVE_OUT components
-    DetailPrint `[NOVAI] 用户数据先挪到 $novaiKeepDir，完成后自动放回`
+    DetailPrint `[Shotpad] 用户数据先挪到 $novaiKeepDir，完成后自动放回`
   ${EndIf}
 !macroend
 
@@ -126,7 +126,7 @@ Var novaiKeepPending
     !insertmacro NOVAI_KEEP_MOVE_BACK codex_home
     !insertmacro NOVAI_KEEP_MOVE_BACK components
     !insertmacro NOVAI_KEEP_END
-    DetailPrint `[NOVAI] 用户数据已放回 $INSTDIR`
+    DetailPrint `[Shotpad] 用户数据已放回 $INSTDIR`
   ${EndIf}
 !macroend
 
@@ -146,7 +146,7 @@ Var novaiKeepPending
   !macro NOVAI_CLOSE_APP
     !insertmacro NOVAI_APP_RUNNING_CHECK
     ${If} $0 == "0"
-      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "NOVAI 正在运行，安装 / 覆盖安装前需要先关闭它。$\r$\n$\r$\n点「确定」自动关闭 NOVAI 后继续安装；点「取消」退出安装。" /SD IDOK IDOK novai_close_app IDCANCEL novai_abort_install
+      MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Shotpad 正在运行，安装 / 覆盖安装前需要先关闭它。$\r$\n$\r$\n点「确定」自动关闭 Shotpad 后继续安装；点「取消」退出安装。" /SD IDOK IDOK novai_close_app IDCANCEL novai_abort_install
       novai_close_app:
         nsExec::Exec `%SYSTEMROOT%\System32\cmd.exe /c taskkill /f /im "${APP_EXECUTABLE_FILENAME}"`
         Sleep 1500
@@ -176,8 +176,8 @@ Var novaiKeepPending
   ;   2) 按程序放行入站（端口换了也有效），任何网络类型都生效；
   ;   3) 再按端口放行 UDP 47823。
   ; 静默安装 / 在线更新（/S）不弹任何窗口，照旧跳过。
-  !define NOVAI_FW_RULE "NOVAI LAN (backend)"
-  !define NOVAI_FW_UDP_RULE "NOVAI LAN Discovery (UDP 47823)"
+  !define NOVAI_FW_RULE "Shotpad LAN (backend)"
+  !define NOVAI_FW_UDP_RULE "Shotpad LAN Discovery (UDP 47823)"
   !macro NOVAI_FIREWALL_ALLOW
     ${IfNot} ${Silent}
       Push $0
@@ -186,8 +186,8 @@ Var novaiKeepPending
       Pop $0
       Pop $1
       ${If} $0 != "0"
-        DetailPrint "[NOVAI] 添加局域网防火墙放行规则（需要管理员确认一次）"
-        ExecShellWait "runas" "$SYSDIR\cmd.exe" '/c netsh advfirewall firewall delete rule name=all program="$INSTDIR\resources\backend\NOVAI.exe" & netsh advfirewall firewall add rule name="${NOVAI_FW_RULE}" dir=in action=allow program="$INSTDIR\resources\backend\NOVAI.exe" enable=yes profile=any & netsh advfirewall firewall delete rule name="${NOVAI_FW_UDP_RULE}" & netsh advfirewall firewall add rule name="${NOVAI_FW_UDP_RULE}" dir=in action=allow protocol=UDP localport=47823 profile=any' SW_HIDE
+        DetailPrint "[Shotpad] 添加局域网防火墙放行规则（需要管理员确认一次）"
+        ExecShellWait "runas" "$SYSDIR\cmd.exe" '/c netsh advfirewall firewall delete rule name=all program="$INSTDIR\resources\backend\Shotpad.exe" & netsh advfirewall firewall add rule name="${NOVAI_FW_RULE}" dir=in action=allow program="$INSTDIR\resources\backend\Shotpad.exe" enable=yes profile=any & netsh advfirewall firewall delete rule name="${NOVAI_FW_UDP_RULE}" & netsh advfirewall firewall add rule name="${NOVAI_FW_UDP_RULE}" dir=in action=allow protocol=UDP localport=47823 profile=any' SW_HIDE
       ${EndIf}
       Pop $1
       Pop $0
@@ -217,7 +217,7 @@ Var novaiKeepPending
       ; 原生 NSIS MessageBox 不支持 MB_DEFBUTTON2，默认按钮会是「是」，误按回车就删数据；
       ; 这里直接调 user32::MessageBox，flag = MB_YESNOCANCEL(0x03) | MB_ICONWARNING(0x30) | MB_DEFBUTTON2(0x100) = 0x133，
       ; 默认按钮 = 第二个「否 = 保留数据」。返回值：6=是(一并删除) 7=否(保留) 2=取消。
-      System::Call 'user32::MessageBox(i 0, t "是否一并删除 NOVAI 的用户数据？$\r$\n$\r$\n是 = 一并删除：安装目录里的 data、assets、output、API、history.json、agent_home、components，以及 $APPDATA\NOVAI$\r$\n否 = 保留数据（推荐，默认）：只删程序文件，数据留在原安装目录$\r$\n取消 = 退出卸载，不删任何东西", t "NOVAI 卸载", i 0x133) i .r0'
+      System::Call 'user32::MessageBox(i 0, t "是否一并删除 Shotpad 的用户数据？$\r$\n$\r$\n是 = 一并删除：安装目录里的 data、assets、output、API、history.json、agent_home、components，以及应用数据目录$\r$\n否 = 保留数据（推荐，默认）：只删程序文件，数据留在原安装目录$\r$\n取消 = 退出卸载，不删任何东西", t "Shotpad 卸载", i 0x133) i .r0'
       ${If} $0 == 6
         StrCpy $novaiDeleteData "1"
       ${ElseIf} $0 == 7
@@ -238,7 +238,7 @@ Var novaiKeepPending
       ; 只删这两处，config 里 data_root 指向的外部自定义目录不碰。
       SetShellVarContext current
       RMDir /r "$APPDATA\NOVAI"
-      DetailPrint "[NOVAI] 程序与用户数据已删除（含 $APPDATA\NOVAI）"
+      DetailPrint "[Shotpad] 程序与用户数据已删除"
       ${IfNot} ${Silent}
         MessageBox MB_OK|MB_ICONINFORMATION "程序和用户数据已删除。"
       ${EndIf}
@@ -246,7 +246,7 @@ Var novaiKeepPending
       !insertmacro NOVAI_KEEP_RESTORE
       !insertmacro NOVAI_ANY_DATA $0
       ${If} $0 == "1"
-        DetailPrint "[NOVAI] 程序文件已删除，用户数据保留在 $INSTDIR（data / assets / output / API / history.json / agent_home / components）"
+        DetailPrint "[Shotpad] 程序文件已删除，用户数据保留在 $INSTDIR（data / assets / output / API / history.json / agent_home / components）"
         ${IfNot} ${Silent}
           MessageBox MB_OK|MB_ICONINFORMATION "程序已卸载。$\r$\n$\r$\n用户数据已保留在：$\r$\n$INSTDIR$\r$\n（data、assets、output、API 文件夹，history.json，以及 agent_home、components）$\r$\n$\r$\n如果确认不再需要，手动删除这个目录即可彻底清空。"
         ${EndIf}

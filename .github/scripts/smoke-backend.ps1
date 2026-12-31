@@ -25,7 +25,7 @@
     非 Windows 上（只用于本机语法 / 通用逻辑验证）改用 ps 枚举，Windows 上只走 Win32_Process。
 
 .PARAMETER Binary
-    后端二进制路径（例如 desktop\resources\backend\NOVAI.exe）。
+    后端二进制路径（例如 desktop\resources\backend\Shotpad.exe）。
 
 .PARAMETER Port
     探测端口，默认 3099。
@@ -37,7 +37,7 @@
     收尾整体时限（枚举 + 停止 + taskkill + 确认），默认 30 秒。
 
 .EXAMPLE
-    pwsh -NoProfile -File .github/scripts/smoke-backend.ps1 -Binary "desktop\resources\backend\NOVAI.exe"
+    pwsh -NoProfile -File .github/scripts/smoke-backend.ps1 -Binary "desktop\resources\backend\Shotpad.exe"
 #>
 [CmdletBinding()]
 param(

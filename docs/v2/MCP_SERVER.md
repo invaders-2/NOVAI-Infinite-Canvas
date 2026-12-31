@@ -1,27 +1,27 @@
-# NOVAI MCP Server：外部 Agent 调用 NOVAI
+# Shotpad MCP Server：外部 Agent 调用 Shotpad
 
-> 2026-12-25 起：MCP 服务器名是 `shotpad-canvas`（旧名 `novai-canvas` 仍识别，重新「一键接入」会迁移并删掉旧键）；工具名统一为 `shotpad_*`（旧 `novai_*` 只在 dispatch 兼容）；initialize 的 `serverInfo.name` 是 `shotpad-mcp-server`。
+> 服务名为 `shotpad-canvas`，工具名以 `shotpad_` 开头。使用「一键接入」可以迁移旧配置。
 
-本文讲**这一个方向**：外部 Agent（Claude Desktop / Codex / 其它 MCP 客户端）通过 MCP 调用 NOVAI 的画布能力。
+本文讲**这一个方向**：外部 Agent（Claude Desktop / Codex / 其它 MCP 客户端）通过 MCP 调用 Shotpad 的画布能力。
 
-- 入口：源码版是仓库根目录的 `novai_mcp_server.py`（和 `novai_cli.py` 同级）；安装版由主程序 `NOVAI --mcp`（源码运行为 `python3 main.py --mcp`）直接提供同样的 stdio 服务，两者协议与 7 个工具一致。
-- 它**不 import main**、不直接读写画布文件；所有操作都通过 HTTP 调**已经运行的本机 NOVAI**（REST 接口）。
+- 入口：源码版是仓库根目录的 `shotpad_mcp_server.py`（和 `shotpad_cli.py` 同级）；安装版由主程序 `Shotpad --mcp`（源码运行为 `python3 main.py --mcp`）直接提供同样的 stdio 服务，两者协议与 7 个工具一致。
+- 它**不 import main**、不直接读写画布文件；所有操作都通过 HTTP 调**已经运行的本机 Shotpad**（REST 接口）。
 - 支持两种 MCP 传输：`stdio`（推荐，由客户端 spawn 这个进程）与 Streamable HTTP（独立起一个 HTTP 服务）。
 
-反向能力（NOVAI 作为 MCP 客户端去调外部工具）是另一套东西，配置在 `data/mcp_servers.json` 并在 NOVAI 设置页里启用，见文末「方向区别」。
+反向能力（Shotpad 作为 MCP 客户端去调外部工具）是另一套东西，配置在 `data/mcp_servers.json` 并在 Shotpad 设置页里启用，见文末「方向区别」。
 
 ## 前置
 
-1. NOVAI 已经启动并可访问。默认地址 `http://127.0.0.1:8000`；端口以实际启动日志为准（环境变量 `NOVAI_PORT`，默认 3000；桌面版/部署方式不同会变）。
+1. Shotpad 已经启动并可访问。默认地址 `http://127.0.0.1:8000`；端口以实际启动日志为准（环境变量 `SHOTPAD_PORT`，默认 3000；桌面版/部署方式不同会变）。
 2. Python 3.9（本入口只用标准库，**零额外依赖**）。
-3. 本机能执行仓库里的 `novai_mcp_server.py`。MCP 客户端配置里用**绝对路径**，避免工作目录不同找不到文件。
+3. 本机能执行仓库里的 `shotpad_mcp_server.py`。MCP 客户端配置里用**绝对路径**，避免工作目录不同找不到文件。
 
 ## stdio 方式（推荐）
 
 由 MCP 客户端启动进程。安装版直接把 command 指向应用主程序并加 `--mcp`；源码版一条命令：
 
 ```bash
-NOVAI_BASE_URL=http://127.0.0.1:8000 python3 /绝对路径/NOVAI-v16/novai_mcp_server.py
+SHOTPAD_BASE_URL=http://127.0.0.1:8000 python3 /绝对路径/shotpad/client/shotpad_mcp_server.py
 ```
 
 ### Claude Desktop
@@ -33,18 +33,18 @@ NOVAI_BASE_URL=http://127.0.0.1:8000 python3 /绝对路径/NOVAI-v16/novai_mcp_s
   "mcpServers": {
     "shotpad-canvas": {
       "command": "/usr/bin/python3",
-      "args": ["/绝对路径/NOVAI-v16/novai_mcp_server.py"],
+      "args": ["/绝对路径/shotpad/client/shotpad_mcp_server.py"],
       "env": {
-        "NOVAI_BASE_URL": "http://127.0.0.1:8000",
-        "NOVAI_API_TOKEN": "",
-        "NOVAI_MCP_TIMEOUT": "30"
+        "SHOTPAD_BASE_URL": "http://127.0.0.1:8000",
+        "SHOTPAD_API_TOKEN": "",
+        "SHOTPAD_MCP_TIMEOUT": "30"
       }
     }
   }
 }
 ```
 
-改完重启客户端；在工具列表里应能看到 7 个 `novai_*` 工具。
+改完重启客户端；在工具列表里应能看到 以 `shotpad_` 开头的 工具。
 
 ### Codex
 
@@ -53,26 +53,26 @@ NOVAI_BASE_URL=http://127.0.0.1:8000 python3 /绝对路径/NOVAI-v16/novai_mcp_s
 ```toml
 [mcp_servers.shotpad-canvas]
 command = "/usr/bin/python3"
-args = ["/绝对路径/NOVAI-v16/novai_mcp_server.py"]
-env = { NOVAI_BASE_URL = "http://127.0.0.1:8000", NOVAI_MCP_TIMEOUT = "30" }
+args = ["/绝对路径/shotpad/client/shotpad_mcp_server.py"]
+env = { SHOTPAD_BASE_URL = "http://127.0.0.1:8000", SHOTPAD_MCP_TIMEOUT = "30" }
 ```
 
 ### 环境变量
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `NOVAI_BASE_URL` | `http://127.0.0.1:8000` | 本机 NOVAI 地址；带不带末尾斜杠都行 |
-| `NOVAI_API_TOKEN` | 空 | 有值时每个请求带 `Authorization: Bearer <token>`；登录/权限开启时才需要 |
-| `NOVAI_MCP_TIMEOUT` | `30` | 单次 REST 调用超时秒数 |
+| `SHOTPAD_BASE_URL` | `http://127.0.0.1:8000` | 本机 Shotpad 地址；带不带末尾斜杠都行 |
+| `SHOTPAD_API_TOKEN` | 空 | 有值时每个请求带 `Authorization: Bearer <token>`；登录/权限开启时才需要 |
+| `SHOTPAD_MCP_TIMEOUT` | `30` | 单次 REST 调用超时秒数 |
 
 命令行参数 `--base-url / --token / --timeout` 与这三个变量等价，给了参数以参数为准。
 
 ## Streamable HTTP 方式
 
-独立启动一个 HTTP 服务（NOVAI 仍然是另一个进程）：
+独立启动一个 HTTP 服务（Shotpad 仍然是另一个进程）：
 
 ```bash
-NOVAI_BASE_URL=http://127.0.0.1:8000 python3 novai_mcp_server.py \
+SHOTPAD_BASE_URL=http://127.0.0.1:8000 python3 shotpad_mcp_server.py \
   --transport http --host 127.0.0.1 --port 8765 --path /mcp
 ```
 
@@ -86,7 +86,7 @@ NOVAI_BASE_URL=http://127.0.0.1:8000 python3 novai_mcp_server.py \
 
 ### curl 冒烟（逐字可跑）
 
-启动服务后（示例端口 8765，NOVAI 在 3946）：
+启动服务后（示例端口 8765，Shotpad 在 3946）：
 
 ```bash
 BASE=http://127.0.0.1:8765/mcp
@@ -144,29 +144,29 @@ Mcp-Session-Id: sess_xxx
 
 ## 安全与边界
 
-- 该进程以**当前系统用户权限**运行；它能做什么，取决于该用户在 NOVAI 里的权限。
+- 该进程以**当前系统用户权限**运行；它能做什么，取决于该用户在 Shotpad 里的权限。
 - 写工具（canvas_create / node_create / node_update / node_delete / image_generate）**没有二次确认**：是否让 Agent 执行由 MCP 客户端自己的确认机制负责。
-- 建议 `NOVAI_BASE_URL` 只指向本机（`http://127.0.0.1:…` 或 `http://localhost:…`），不要把带权限的 NOVAI 地址暴露给不可信客户端。
-- `NOVAI_API_TOKEN` 通过环境变量传入，不写入本仓库任何文件；HTTP 传输同理（`--token` 只在命令行可见）。
+- 建议 `SHOTPAD_BASE_URL` 只指向本机（`http://127.0.0.1:…` 或 `http://localhost:…`），不要把带权限的 Shotpad 地址暴露给不可信客户端。
+- `SHOTPAD_API_TOKEN` 通过环境变量传入，不写入本仓库任何文件；HTTP 传输同理（`--token` 只在命令行可见）。
 - HTTP 模式默认只监听 `127.0.0.1`；改成 `0.0.0.0` 前先确认网络边界与 token。
 
 ## 故障排查
 
 | 现象 | 原因 / 处理 |
 | --- | --- |
-| 工具返回 `连不上 NOVAI（…）` | NOVAI 没启动，或 `NOVAI_BASE_URL` 端口不对；先 `curl http://127.0.0.1:<端口>/api/canvases` 确认 |
-| 工具返回 HTTP 401 | 需要登录态但没给/给错 `NOVAI_API_TOKEN` |
+| 工具返回 `连不上 Shotpad（…）` | Shotpad 没启动，或 `SHOTPAD_BASE_URL` 端口不对；先 `curl http://127.0.0.1:<端口>/api/canvases` 确认 |
+| 工具返回 HTTP 401 | 需要登录态但没给/给错 `SHOTPAD_API_TOKEN` |
 | `GET /mcp` 返回 405 | HTTP 传输不支持服务端推送流；改用 POST |
 | `-32601 method not found` | JSON-RPC 方法名拼错（只支持 `initialize` / `notifications/initialized` / `tools/list` / `tools/call` / `ping`） |
 | `-32700` | 请求体不是合法 JSON；检查引号与转义 |
 | 工具 isError：画布不存在 | `canvas_id` 错或画布已删除；先用 `shotpad_canvas_list` 取正确 id |
 | 工具 isError：节点不存在 / 被连线引用 | `node_id` 错；或删除的节点仍被连线引用，后端返回 409（需要先断开连线） |
-| 工具 isError：生图未配置模型 | NOVAI 的「设置 → API 设置」里生图平台没有填模型 |
+| 工具 isError：生图未配置模型 | Shotpad 的「设置 → API 设置」里生图平台没有填模型 |
 
 ## 方向区别：MCP Server vs MCP Client
 
-- **本文件（Server 方向）**：外部 Agent → NOVAI。入口 `novai_mcp_server.py`，NOVAI 是被调用方。
-- **Client 方向**：NOVAI → 外部工具。配置在 `data/mcp_servers.json`（顶层键 `mcpServers`，`type` 为 `stdio` 或 `http`）；**默认关闭，可在设置里直接打开**（开关落盘到 `data/mcp_settings.json`，重启后保持），环境变量 `NOVAI_MCP_ENABLED` 仍可作为高级覆盖。NOVAI 用这些配置去 spawn/连接外部 MCP 服务，把它们的工具并进画布助手的工具目录。
+- **本文件（Server 方向）**：外部 Agent → Shotpad。入口 `shotpad_mcp_server.py`，Shotpad 是被调用方。
+- **Client 方向**：Shotpad → 外部工具。配置在 `data/mcp_servers.json`（顶层键 `mcpServers`，`type` 为 `stdio` 或 `http`）；**默认关闭，可在设置里直接打开**（开关落盘到 `data/mcp_settings.json`，重启后保持），环境变量 `SHOTPAD_MCP_ENABLED` 仍可作为高级覆盖。Shotpad 用这些配置去 spawn/连接外部 MCP 服务，把它们的工具并进画布助手的工具目录。
 
 两者方向相反、互不影响；可以同时开启。
 
@@ -176,11 +176,11 @@ Mcp-Session-Id: sess_xxx
 
 | 来源 | 优先级 | 说明 |
 | --- | --- | --- |
-| `NOVAI_MCP_ENABLED` | 高 | `1/true/yes/on` 强制开启；`0/false/no/off` 强制关闭。设了就完全以它为准，界面开关会被忽略（接口返回 409） |
+| `SHOTPAD_MCP_ENABLED` | 高 | `1/true/yes/on` 强制开启；`0/false/no/off` 强制关闭。设了就完全以它为准，界面开关会被忽略（接口返回 409） |
 | `data/mcp_settings.json` | 低 | 界面开关的落盘点，形如 `{"enabled": true}`；文件不存在或内容损坏都当关闭 |
 
-- 数据目录跟随 `NOVAI_DATA_DIR`（默认 `~/.NOVAI`），所以开关和 `mcp_servers.json` 在同一个数据目录里。
-- 总开关关着时所有服务显示「未启用」，NOVAI 不会去连任何外部进程。
+- 数据目录跟随 `SHOTPAD_DATA_DIR`，所以开关和 `mcp_servers.json` 在同一个数据目录里。
+- 总开关关着时所有服务显示「未启用」，Shotpad 不会去连任何外部进程。
 
 ### 相关接口
 
@@ -198,7 +198,7 @@ Mcp-Session-Id: sess_xxx
 
 ### 服务端主动给的两样东西（Client 方向）
 
-除了工具清单，MCP 服务还会主动给两样东西，NOVAI 都会用上，做法是「发现时收进缓存、缓存 60 秒」：
+除了工具清单，MCP 服务还会主动给两样东西，Shotpad 都会用上，做法是「发现时收进缓存、缓存 60 秒」：
 
 - **`initialize` 的 `instructions`**：服务端自带的使用契约 / 硬规则（Photoshop MCP 有 7 千多字，比如「抠背景只能 get_state → recipe_remove_background → get_preview，不许栅栏化 / 选区遮罩那套」）。发现时会存下来，画布助手的系统提示词末尾追加一段「【MCP 服务「x」自带的操作契约…】」；单个服务最多 8000 字、最多拼 2 个服务，缓存没命中就自己重新发现一次，失败就当没有。它**不**进 `GET /api/mcp/servers` 的返回（太长）。
 - **`prompts/list` + `prompts/get`**：服务端的任务模板（Photoshop MCP 有 24 个 `ps.*`）。每个有模板的服务会额外生成**一个** agent 工具 `mcp__<server>__prompt`：`name` 的 enum 是模板名，`arguments` 是模板参数；调用时执行 `prompts/get`，把返回的 messages 文本拼成工具结果（形状与 `tools/call` 一致，都是 `{ok, tool, result}`）。它是只读的（risk=low），不进用户确认闸门。服务端不支持 `prompts/*` 就当没有模板，不影响工具发现。
