@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.agent_engine import model_route, playbooks, prompt as engine_prompt  # noqa: E402
+from server.agent_engine import manager as engine_manager, model_route, playbooks  # noqa: E402
 from server.mcp import server_tools  # noqa: E402
 
 
@@ -157,12 +157,18 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
         self.assertIn("seedream-5-5", managed_blk)
         self.assertIn("gpt-image-2.6-sunburst", managed_blk)
 
-    def test_core_prompt_contains_new_intelligence_rules_under_budget(self):
-        text = engine_prompt.render_agents_md()
-        self.assertLess(len(text), 14600)
-        for needle in ("crop={x,y,w,h}", "防越改越糊（最多 2 代）", "Step1 → Step2",
-                       "绝不静默覆盖旧节点", "听懂人话，少反问", "止损换模"):
-            self.assertIn(needle, text)
+    def test_builtin_engine_only_and_core_intelligence_rules(self):
+        import main
+        self.assertEqual(engine_manager.requested_engine(), "legacy")
+        self.assertFalse(engine_manager.codex_active())
+        st = engine_manager.status()
+        self.assertEqual(st["engine"], "legacy")
+        self.assertNotIn("codex", st)
+        self.assertIn("Nano Banana Pro", playbooks.SKILL_PLATFORM_NOTE)
+        beat_prompt = main._AGENT_BEAT_SYSTEM_PROMPT
+        for needle in ("crop={{x,y,w,h}}", "连续返工最多 2 代", "Step1 → Step2",
+                       "绝不静默覆盖旧节点", "听懂人话、少反问", "止损换模"):
+            self.assertIn(needle, beat_prompt)
 
 
 class GoldenBenchmarkTests(unittest.TestCase):

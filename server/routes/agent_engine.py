@@ -1,15 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Codex 引擎的运行级路由：审批回传、中断/插话、引擎状态、可用模型列表。
-
-只接受本机来源；审批与中断还要求「能编辑这张画布的人」——沿用 main 注入的
-_agent_require_run_access（它按 bus 上记的 canvas_id 做画布权限校验）。
+"""画布助手运行级路由：中断、引擎状态、统计、可用模型列表与自动路由设置。
 
     POST /api/agent/runs/{run_id}/approval  {id, allow}
     POST /api/agent/runs/{run_id}/interrupt {message?}
     GET  /api/agent/engine/status
-    GET  /api/agent/engine/component/status   助手组件状态（已装 / 来源 / 最近一次补下载）
-    POST /api/agent/engine/component/install  手动安装 / 修复（后台线程，轮询上面的状态）
-    GET  /api/agent/engine/stats    只读统计（按引擎 / 回退原因计数，跨重启保留）
+    GET  /api/agent/engine/stats    只读统计（落盘在数据目录，跨重启保留）
     GET  /api/agent/engine/models   只列能调工具的模型，并标注能不能看图
     GET  /api/agent/model-route     自动档 / 强模型 / 对话模型设置（给设置页）
     PUT  /api/agent/model-route     保存自动档与强模型（只改写 settings.json）
@@ -25,8 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import shlex
-import subprocess
 import time
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -38,7 +31,6 @@ from server.agent_engine import locks as lock_store
 from server.agent_engine import manager as engine_manager
 from server.agent_engine import model_profile
 from server.agent_engine import multi_agent
-from server.agent_engine import process as engine_process
 from server.agent_engine import task_budget
 from server.agent_engine import undo as undo_store
 from server.agent_engine.model_profile import assistant_advisory_reason
@@ -49,8 +41,6 @@ router = APIRouter()
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 INTERRUPT_TEXT_MAX = 2000
-VERSION_CACHE_TTL = 30.0
-_version_cache = {"at": 0.0, "value": ""}
 
 SETTING_AUTO_MODEL = "agent_auto_model"
 SETTING_STRONG_MODEL = "agent_strong_model"
@@ -145,38 +135,6 @@ async def agent_run_interrupt(run_id: str, payload: InterruptPayload, request: R
     return {"ok": True, "threadId": result.get("thread_id") or "",
             "turnId": result.get("turn_id") or "", "message": bool(message),
             "mode": str(result.get("mode") or "")}
-
-
-def _codex_version() -> str:
-    """真实 --version：探的就是当前解析出来的那一份（环境变量 / 组件 / 随包 / PATH 一致）。
-
-    探不到（超时 / 非零退出 / 命令带了自己的参数）时退回解析阶段认得的版本（组件 active.json
-    或随包 codex-bundle.json），保证状态里尽量有版本号。
-    """
-    now = time.time()
-    if now - float(_version_cache.get("at") or 0) < VERSION_CACHE_TTL:
-        return str(_version_cache.get("value") or "")
-    value = ""
-    argv = engine_manager.codex_argv()
-    if argv:
-        try:
-            parts = list(argv)
-            if parts and parts[-1] == "app-server":
-                parts = parts[:-1]
-            parts.append("--version")
-            completed = subprocess.run(parts, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                       timeout=5, env=engine_process.child_env())
-            value = (completed.stdout or b"").decode("utf-8", "replace").strip()[:200]
-        except Exception:
-            value = ""
-    if not value:
-        try:
-            value = str(engine_manager.codex_source().get("version") or "")
-        except Exception:
-            value = ""
-    _version_cache["at"] = now
-    _version_cache["value"] = value
-    return value
 
 
 def _task_undo_dep(name: str) -> Any:
@@ -343,54 +301,9 @@ async def agent_task_undo(task_id: str, request: Request,
 
 @router.get("/api/agent/engine/status")
 async def agent_engine_status(request: Request):
-    """引擎状态：老字段不改名；新增当前用的哪一份（中文标签）+ 版本号 + 组件 / 随包版本。"""
+    """引擎状态：统一返回内置引擎已就绪。"""
     _local(request)
-    data = engine_manager.status()
-    codex = data.get("codex")
-    if not isinstance(codex, dict):
-        codex = {}
-        data["codex"] = codex
-    resolved = str(codex.get("version") or "")
-    codex["resolved_version"] = resolved
-    codex["version"] = _codex_version() or resolved
-    return data
-
-
-def _component_dep(name: str):
-    """组件状态 / 安装由 main 注入（路由模块不 import main）；没注入说明后端版本不匹配。"""
-    func = deps.get(name)
-    if not callable(func):
-        raise HTTPException(status_code=503, detail="助手组件管理接口未就绪")
-    return func
-
-
-@router.get("/api/agent/engine/component/status")
-async def agent_engine_component_status(request: Request):
-    """设置页「安装 / 修复」：已装组件、当前来源、最近一次补下载结果；不联网。"""
-    _local(request)
-    try:
-        return _component_dep("AGENT_COMPONENT_STATUS")()
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=500, detail="读取助手组件状态失败，请稍后重试")
-
-
-@router.post("/api/agent/engine/component/install")
-async def agent_engine_component_install(request: Request):
-    """手动安装 / 修复：复用 main.codex_component_backfill，后台线程立刻返回。"""
-    _local(request)
-    try:
-        result = _component_dep("AGENT_COMPONENT_INSTALL")()
-        payload = {"ok": True}
-        if isinstance(result, dict):
-            payload.update(result)
-        payload["status"] = _component_dep("AGENT_COMPONENT_STATUS")()
-        return payload
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=500, detail="启动助手组件安装失败，请稍后重试")
+    return engine_manager.status()
 
 
 @router.get("/api/agent/engine/stats")

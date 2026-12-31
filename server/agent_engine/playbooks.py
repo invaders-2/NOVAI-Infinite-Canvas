@@ -20,6 +20,17 @@ PLAYBOOK_VIDEO = "video_storyboard"
 PLAYBOOK_BATCH = "batch_table"
 PLAYBOOK_POSTER = "poster_typography"
 
+# 图像平台清单：技能正文写了旧清单（「即梦 / Midjourney」两选一）时以此为准。
+IMAGE_PLATFORMS = ("Shotpad", "Midjourney", "GPT（图像）", "Gemini（图像）", "Nano Banana Pro")
+
+SKILL_PLATFORM_NOTE = (
+    "【平台清单（引擎口径，优先于技能正文）】目标平台固定这五个：Shotpad / Midjourney / GPT（图像）/ "
+    "Gemini（图像）/ Nano Banana Pro。技能正文只写了两个平台时，问答卡照样给这五个、"
+    "不要只给两个；用户已经点名的平台不要再问。写法：Shotpad 用中文自然语言提示词；"
+    "Midjourney 用英文提示词 + --ar / --no 参数；GPT（图像）/ Gemini（图像）/ Nano Banana Pro 用自然语言、"
+    "不写 MJ 参数；Nano Banana Pro 要出画面文字时把文字原文写进提示词。"
+)
+
 # 按场景高信号词匹配（避免泛用词导致闲聊/普通问候误触发）
 _PATTERNS = (
     (

@@ -16,7 +16,6 @@ const macUpdater = require('./mac-updater');
 const { resolveBaseUrl } = require('./cloud-config');
 const { trayIconCandidates, firstExistingTrayIcon } = require('./tray-icon');
 const updateState = require('./update-state');
-const { applyBundledCodexEnv } = require('./codex-bundled');
 const deepLink = require('./deep-link');
 const os = require('os');
 const { WINDOW_CORNER_RADIUS, applyWindowShape, shouldRoundCorners } = require('./window-corners');
@@ -648,27 +647,6 @@ function startBackend(port) {
     // macOS 不传：.app 包内只读、升级整体替换，数据只能留在 ~/NOVAI。
     if (app.isPackaged && process.platform !== 'darwin') {
       backendEnv.NOVAI_INSTALL_DIR = path.dirname(process.execPath);
-    }
-    // Codex 组件（下载/校验/解压都在 server/agent_engine/component.py）：已经装好且版本、平台、
-    // 大小都对得上才注入 NOVAI_CODEX_BIN；没装就什么都不做，引擎照旧按 环境变量 > PATH > 常见路径 找。
-    // 这里只读 active.json，不联网、不哈希 200MB 二进制，也不改升级流程。
-    if (!backendEnv.NOVAI_CODEX_BIN) {
-      try {
-        const codexComponent = require('./codex-component');
-        const codexComponentBin = codexComponent.resolveInstalledBin(backendEnv.NOVAI_DATA_DIR);
-        if (codexComponentBin) {
-          backendEnv.NOVAI_CODEX_BIN = codexComponentBin;
-          clog('boot', 'Codex 组件: ' + codexComponentBin);
-        }
-      } catch (err) {
-        clog('boot', 'Codex 组件检查失败（不影响启动）: ' + ((err && err.message) || err));
-      }
-    }
-    // 随包 Codex：只在本平台二进制确实存在时注入，缺件说明构建配置漏了（构建期已有
-    // scripts/verify-codex-bundle.js 断言，这里只是运行时不报错）。
-    const bundledCodex = applyBundledCodexEnv(backendEnv, process.platform, process.resourcesPath);
-    if (bundledCodex) {
-      clog('boot', '随包 Codex: ' + bundledCodex.bin + (bundledCodex.version ? '（' + bundledCodex.version + '）' : '（没有版本清单）'));
     }
     // Windows 安装包自带 ffmpeg/ffprobe（resources/bin/win）：注入给后端，不依赖用户机器预装。
     // macOS/Linux 不设置，后端继续用系统 PATH 里的 ffmpeg，行为不变。

@@ -13,11 +13,7 @@
     "start": "electron .",
     "dev": "electron . --dev",
     "version:sync": "node scripts/sync-version.js",
-    "prepare:codex": "node scripts/prepare-codex.js",
-    "prepare:codex:mac": "node scripts/prepare-codex.js --platform darwin-$(node -p process.arch)",
-    "prepare:codex:win": "node scripts/prepare-codex.js --platform win32-x64",
     "prepare:backend": "node scripts/prepare-backend.js",
-    "verify:codex": "node scripts/verify-codex-bundle.js",
     "verify:mac-sign": "node scripts/verify-mac-sign.js",
     "pack": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --dir",
     "dist": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder",
@@ -25,11 +21,9 @@
     "dist:win": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --win",
     "dist:linux": "node scripts/sync-version.js && node scripts/prepare-backend.js && electron-builder --linux",
     "dist:publish": "electron-builder --publish always",
-    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_codex_component.js __tests__/test_codex_bundling.js __tests__/test_window_corners.js __tests__/test_update_helper.js __tests__/test_user_data_compat.js __tests__/test_deep_link_protocols.js",
+    "test": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js __tests__/test_window_corners.js __tests__/test_update_helper.js __tests__/test_user_data_compat.js __tests__/test_deep_link_protocols.js",
     "test:update": "node --test __tests__/test_update_state.js __tests__/test_update_feed_fallthrough.js",
-    "test:helper": "node --test __tests__/test_update_helper.js",
-    "test:codex": "node --test __tests__/test_codex_component.js",
-    "test:codex-bundling": "node --test __tests__/test_codex_bundling.js"
+    "test:helper": "node --test __tests__/test_update_helper.js"
   },
   "dependencies": {
     "electron-updater": "^6.8.9"
@@ -45,8 +39,6 @@
       "mac-updater.js",
       "tray-icon.js",
       "cloud-config.js",
-      "codex-component.js",
-      "codex-bundled.js",
       "preload.js",
       "deep-link.js",
       "source-drag-preload.js",

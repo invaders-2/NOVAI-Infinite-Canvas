@@ -123,19 +123,12 @@ if (violations.length) {
     process.exit(1);
 }
 
-// ---- 3. 设置 › 关于 不再展示第三方开源许可 ----
-// 卡片已删：设置页不列 Codex CLI，也不给许可原文入口；「许可在文档里」这类替代文案也不许加回来。
+// ---- 3. 设置 › 关于 不再展示第三方开源许可；外部 Codex 引擎捆绑文件已彻底移除 ----
 const about = fs.readFileSync(path.join(root, 'web/src/shell/settings/AboutPanel.vue'), 'utf8');
 assert.ok(!about.includes('开源许可'), '设置 › 关于 不再有「开源许可」卡片');
 assert.ok(!/codex/i.test(about), '设置 › 关于 里不再出现 Codex');
-// 界面不展示不等于许可义务没了：安装包内仍随附 LICENSE / NOTICE，约定来源是唯一规则文件（打包脚本按它落盘）。
-const bundleSpec = JSON.parse(fs.readFileSync(path.join(root, 'server/agent_engine/codex-bundle-spec.json'), 'utf8'));
-const licensePath = String(bundleSpec.license || '');
-const noticePath = String(bundleSpec.notice || '');
-assert.ok(licensePath.startsWith('THIRD_PARTY_NOTICES/') && licensePath.endsWith('LICENSE.txt'), '随包许可原文约定仍在：' + licensePath);
-assert.ok(noticePath.startsWith('THIRD_PARTY_NOTICES/') && noticePath.endsWith('NOTICE.txt'), '随包归属声明约定仍在：' + noticePath);
-assert.ok(fs.existsSync(path.join(root, 'server/agent_engine/components/LICENSE')), '许可原文源文件还在仓库里');
-assert.ok(fs.existsSync(path.join(root, 'server/agent_engine/components/NOTICE')), '归属声明源文件还在仓库里');
+assert.ok(!fs.existsSync(path.join(root, 'server/agent_engine/codex-bundle-spec.json')), '外部 Codex 捆绑规范已移除');
+assert.ok(!fs.existsSync(path.join(root, 'server/agent_engine/codex.py')), '外部 Codex 引擎实现已移除');
 
 // ---- 4. 已知对外位置确实改成了产品名 ----
 const connect = fs.readFileSync(path.join(root, 'novai-canvas-ui/src/canvas/canvas-next/ui/AgentConnect.tsx'), 'utf8');

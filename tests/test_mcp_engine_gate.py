@@ -26,7 +26,6 @@ if str(ROOT) not in sys.path:
 from server.mcp import stdio_entry  # noqa: E402
 
 MAIN_PY = str(ROOT / "main.py")
-LAUNCHER = str(ROOT / "server" / "agent_engine" / "mcp_launcher.py")
 
 
 class _CountingNovai(BaseHTTPRequestHandler):
@@ -213,51 +212,6 @@ class ManualModeTests(_Base):
         self.assertIn("手动调试模式", stderr)
         self.assertIn("http://127.0.0.1:3000", stderr)
         self.assertEqual(self.httpd.hits, 0)
-
-
-class LauncherGateTests(_Base):
-    """mcp_launcher.py 在 exec 之前跑同一套校验：缺配置不退 78 就不许 exec 主程序。"""
-
-    def _fake_main(self):
-        script = os.path.join(self.tmp, "fake_main.py")
-        marker = os.path.join(self.tmp, "executed.json")
-        with open(script, "w", encoding="utf-8") as handle:
-            handle.write("import json, os, sys\n"
-                         "json.dump({'argv': sys.argv[1:],\n"
-                         "           'token': os.environ.get('NOVAI_CODEX_TOKEN'),\n"
-                         "           'run_id': os.environ.get('NOVAI_AGENT_RUN_ID')},\n"
-                         "          open(%r, 'w', encoding='utf-8'))\n" % marker)
-        return script, marker
-
-    def test_missing_config_does_not_exec(self):
-        script, marker = self._fake_main()
-        env = self._clean_env()
-        env["MCP_ENV_FILE"] = os.path.join(self.tmp, "not-here.json")
-        proc = subprocess.run([sys.executable, LAUNCHER, script, "--mcp", "--engine"],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=env, timeout=60)
-        self.assertEqual(proc.returncode, stdio_entry.EXIT_CONFIG_ERROR,
-                         proc.stderr.decode("utf-8", "replace")[-2000:])
-        self.assertIn("拒绝启动", proc.stderr.decode("utf-8", "replace"))
-        self.assertFalse(os.path.exists(marker), "缺配置时不能 exec 主程序")
-        self.assertEqual(self.httpd.hits, 0)
-
-    def test_full_config_execs_target_with_injected_env(self):
-        script, marker = self._fake_main()
-        path = self._env_file({"NOVAI_BASE_URL": self.base_url,
-                               "NOVAI_CODEX_TOKEN": "tok",
-                               "NOVAI_AGENT_RUN_ID": "run-1"})
-        env = self._clean_env()
-        env["MCP_ENV_FILE"] = path
-        proc = subprocess.run([sys.executable, LAUNCHER, script, "--mcp", "--engine"],
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=env, timeout=60)
-        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace")[-2000:])
-        with open(marker, encoding="utf-8") as handle:
-            payload = json.load(handle)
-        self.assertEqual(payload["argv"], ["--mcp", "--engine"])
-        self.assertEqual(payload["token"], "tok")
-        self.assertEqual(payload["run_id"], "run-1")
 
 
 class ValidateEngineEnvUnitTests(unittest.TestCase):

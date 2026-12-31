@@ -518,24 +518,15 @@ export function modelShortName(ref: string): string {
   return name.length > 24 ? name.slice(0, 23) + "…" : name;
 }
 
-/** 退回旧版引擎的原因：只认后端给的 reason 代码，detail 可能带内部组件名，不直接展示 */
+/** 引擎状态提示文案 */
 const FALLBACK_REASON_TEXT: Record<string, string> = {
-  forced_legacy: "已在设置里切换为旧版",
-  codex_not_found: "助手组件未就绪，请在设置里安装或修复",
-  codex_home_failed: "新版助手准备失败",
-  codex_spawn_failed: "新版助手启动失败",
-  codex_handshake_failed: "新版助手连接失败",
-  codex_thread_failed: "新版助手会话创建失败",
-  codex_closed: "新版助手连接已断开",
-  codex_unavailable: "新版助手暂不可用",
-  codex_start_failed: "新版助手启动失败",
   no_model: "没有可用的对话模型",
   local_token_missing: "本机访问令牌未就绪",
 };
 
 export function fallbackReasonText(reason: string): string {
   const key = String(reason || "").trim();
-  return FALLBACK_REASON_TEXT[key] || "新版助手暂时不可用";
+  return FALLBACK_REASON_TEXT[key] || "内置引擎已就绪";
 }
 
 export type TaskEngineFallback = { reason: string; text: string };

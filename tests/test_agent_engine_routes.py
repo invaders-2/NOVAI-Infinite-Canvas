@@ -223,10 +223,10 @@ class StatusRouteTests(RouteCase):
         self.assertEqual(ctx.exception.status_code, 403)
 
     def test_status_reports_active_run(self):
-        with mock.patch.object(route, "_codex_version", return_value="codex-cli test"):
-            data = asyncio.run(route.agent_engine_status(make_request()))
-        self.assertIn("codex", data)
-        self.assertEqual(data["codex"]["version"], "codex-cli test")
+        data = asyncio.run(route.agent_engine_status(make_request()))
+        self.assertEqual(data["engine"], "legacy")
+        self.assertTrue(data["builtin"]["available"])
+        self.assertNotIn("codex", data)
         self.assertEqual([row["run_id"] for row in data["active_runs"]], ["run_ok"])
 
 

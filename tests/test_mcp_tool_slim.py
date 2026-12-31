@@ -90,14 +90,12 @@ class EngineToolListTests(unittest.TestCase):
             self.assertIn(name, names)
 
     def test_two_backend_read_aliases_stay_with_reasons(self):
-        """9 个候选里 get_canvas / list_canvases 保留：有真实引用（主脑 / prompt / 内置技能包）。"""
+        """9 个候选里 get_canvas / list_canvases 保留：有真实引用（主脑 / 内置技能包）。"""
         from server.agent_engine import brain_tools
         names = {tool["name"] for tool in self.engine_tools()}
         self.assertIn("get_canvas", brain_tools.TOOL_NAMES, "主脑的读工具里就有 get_canvas")
         self.assertIn("shotpad_get_canvas", names)
         self.assertIn("shotpad_list_canvases", names)
-        prompt_text = (ROOT / "server/agent_engine/prompt.py").read_text(encoding="utf-8")
-        self.assertIn("shotpad_get_canvas", prompt_text)
         skill = (ROOT / "server/skills/builtin_packs/novai-fashion-studio/SKILL.md").read_text(
             encoding="utf-8")
         self.assertIn("list_canvases", skill)

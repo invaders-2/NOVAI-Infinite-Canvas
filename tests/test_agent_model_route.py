@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from server.agent_engine import manager, model_route  # noqa: E402
+from server.agent_engine import model_route  # noqa: E402
 
 
 def enabled_settings(**extra):
@@ -177,50 +177,6 @@ class TierTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"NOVAI_AGENT_STRONG_MAX_TOOL_CALLS": "脏",
                                           "NOVAI_AGENT_STRONG_MAX_RUN_SECONDS": ""}):
             self.assertEqual(model_route.limits_for_tier("strong"), (120, 3600.0))
-
-
-class BuildSpecTierTests(unittest.TestCase):
-
-    def setUp(self):
-        manager.reset_for_tests()
-        manager.bind(load_settings=lambda: {}, data_root="", local_token=lambda: "tok",
-                     port=lambda: 3939, mcp_python=sys.executable, main_py="main.py")
-
-    def tearDown(self):
-        manager.reset_for_tests()
-
-    def test_strong_model_gets_higher_limits(self):
-        spec = manager.build_spec({"chat": {"provider": "apimart", "model": "gpt-5.4"}}, "/tmp")
-        self.assertEqual(spec.model, "apimart/gpt-5.4")
-        self.assertEqual(spec.model_tier, "strong")
-        self.assertEqual(spec.max_tool_calls, 120)
-        self.assertEqual(spec.max_run_seconds, 3600.0)
-
-    def test_weak_model_keeps_current_behavior(self):
-        spec = manager.build_spec({"chat": {"provider": "volc",
-                                            "model": "deepseek-v4-1-flash-260910"}}, "/tmp")
-        self.assertEqual(spec.model_tier, "cheap")
-        self.assertIsNone(spec.max_tool_calls)
-        self.assertIsNone(spec.max_run_seconds)
-
-    def test_settings_strong_model_counts_as_strong(self):
-        manager.bind(load_settings=lambda: {"agent_strong_model": "apimart::my-strong-model"})
-        spec = manager.build_spec({"chat": {"provider": "apimart", "model": "my-strong-model"}},
-                                  "/tmp")
-        self.assertEqual(spec.model_tier, "strong")
-        self.assertEqual(spec.max_tool_calls, 120)
-
-    def test_env_can_override_strong_limits(self):
-        with mock.patch.dict(os.environ, {"NOVAI_AGENT_STRONG_MAX_TOOL_CALLS": "150",
-                                          "NOVAI_AGENT_STRONG_MAX_RUN_SECONDS": "7200"}):
-            spec = manager.build_spec({"chat": {"provider": "p", "model": "gpt-5.4"}}, "/tmp")
-        self.assertEqual(spec.max_tool_calls, 150)
-        self.assertEqual(spec.max_run_seconds, 7200.0)
-
-    def test_missing_settings_loader_does_not_break(self):
-        manager.bind(load_settings=None)
-        spec = manager.build_spec({"chat": {"provider": "p", "model": "gpt-5.4"}}, "/tmp")
-        self.assertEqual(spec.model_tier, "strong")
 
 
 if __name__ == "__main__":

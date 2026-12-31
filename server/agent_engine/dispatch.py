@@ -37,7 +37,6 @@ from server.agent_engine.base import (APPROVAL_REQUEST, DONE as ENGINE_DONE,
                                       ERROR as ENGINE_ERROR, MESSAGE as ENGINE_MESSAGE,
                                       STEP_RESULT, STEP_START,
                                       WORKER as ENGINE_WORKER)
-from server.agent_engine.codex import CodexEngine
 from server.super_assistant import run_context
 
 ENV_WORKER_LIMIT = "NOVAI_AGENT_WORKER_LIMIT"
@@ -812,17 +811,7 @@ async def _run_worker(row: Dict[str, Any]) -> None:
         if callable(factory):
             engine = factory(spec)
         else:
-            avail = manager.availability(row.get("req"))
-            if not avail.get("available"):
-                raise _WorkerStart("codex_unavailable",
-                                   str(avail.get("detail") or avail.get("reason") or ""))
-            try:
-                approval_timeout = float(os.environ.get("NOVAI_AGENT_APPROVAL_SECONDS") or
-                                         manager.DEFAULT_APPROVAL_TIMEOUT)
-            except (TypeError, ValueError):
-                approval_timeout = manager.DEFAULT_APPROVAL_TIMEOUT
-            engine = CodexEngine(spec, argv=list(avail.get("argv") or []),
-                                 log=manager._log, approval_timeout=approval_timeout)
+            raise _WorkerStart("builtin_only", "已移除外部 Codex 引擎，当前统一由内置画布助手单引擎执行")
         row["engine"] = engine
         row["runner"]["engine"] = engine
         thread_id = await engine.start_thread(spec)
