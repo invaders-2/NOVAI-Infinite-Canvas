@@ -102,11 +102,12 @@ async function mixAudio(clips: Clip[], total: number, resolve: (u: string) => Pr
 
 export async function exportMp4Browser(
   clips: Clip[], size: { width: number; height: number }, resolve: (url: string) => Promise<string>,
-  opts: { onProgress?: (f: number, label: string) => void; subStyle?: SubStyle; fit?: "contain" | "cover"; signal?: AbortSignal } = {},
+  opts: { onProgress?: (f: number, label: string) => void; subStyle?: SubStyle; fit?: "contain" | "cover"; fps?: number; signal?: AbortSignal } = {},
 ): Promise<Blob> {
   if (typeof VideoEncoder !== "function") throw new Error("当前环境不支持 WebCodecs，没法在本机导出 MP4");
   const total = totalOf(clips); if (total <= 0) throw new Error("时间线是空的");
-  const { width: W, height: H } = size; const N = Math.max(1, Math.ceil(total * FPS - 1e-6));
+  const fps = Math.max(15, Math.min(60, Math.round(Number(opts.fps) || FPS)));
+  const { width: W, height: H } = size; const N = Math.max(1, Math.ceil(total * fps - 1e-6));
   const vcodec = await getFirstEncodableVideoCodec(["avc", "hevc", "vp9", "av1"], { width: W, height: H });
   if (!vcodec) throw new Error("本机没有可用的视频编码器");
   const progress = opts.onProgress || (() => undefined);
@@ -124,7 +125,7 @@ export async function exportMp4Browser(
     const url = await resolve(c.url);
     if (c.mediaKind === "image") { const im = await loadImage(url); if (im) images.set(c.id, im); return; }
     const times: number[] = [];
-    for (let i = Math.max(0, Math.floor(p.start * FPS)); i < N; i++) { const t = i / FPS; if (t >= p.end) break; if (t >= p.start) times.push(srcTime(p, t)); }
+    for (let i = Math.max(0, Math.floor(p.start * fps)); i < N; i++) { const t = i / fps; if (t >= p.end) break; if (t >= p.start) times.push(srcTime(p, t)); }
     const f = (await mediabunnyFrames(url, times)) || (await seekFrames(url));
     if (f) frames.set(c.id, f);
   }));
@@ -134,7 +135,7 @@ export async function exportMp4Browser(
   const target = new BufferTarget();
   const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target });
   const vsrc = new CanvasSource(canvas, { codec: vcodec, bitrate: QUALITY_HIGH });
-  output.addVideoTrack(vsrc, { frameRate: FPS });
+  output.addVideoTrack(vsrc, { frameRate: fps });
   const asrc = audio && acodec ? new AudioBufferSource({ codec: acodec, bitrate: QUALITY_HIGH }) : null;
   if (asrc) output.addAudioTrack(asrc);
   try {
@@ -142,7 +143,7 @@ export async function exportMp4Browser(
     const current = new Map<string, CanvasImageSource | null>();
     for (let i = 0; i < N; i++) {
       if (opts.signal?.aborted) throw new Error("已取消导出");
-      const t = i / FPS;
+      const t = i / fps;
       current.clear();
       for (const p of visual) {
         if (t < p.start || t >= p.end) continue;
@@ -150,7 +151,7 @@ export async function exportMp4Browser(
         const f = frames.get(p.clip.id); if (f) current.set(p.clip.id, await f.next(srcTime(p, t)));
       }
       composeFrame(ctx2d, W, H, t, clips, (c) => current.get(c.id), opts.fit || "contain", opts.subStyle);
-      await vsrc.add(t, 1 / FPS);
+      await vsrc.add(t, 1 / fps);
       if (i % 6 === 0) progress(i / N, "合成画面");
     }
     vsrc.close();

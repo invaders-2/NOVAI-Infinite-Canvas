@@ -1,7 +1,9 @@
 /** 独立「脚本生成器」节点：空态入口、公共节点编辑器输入面板、收起态摘要、替换预览与下游配置弹窗。 */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
-import { genOf, inputsOf, srcOf } from '../model';
+import { genOf, inputsOf, newNode, srcOf, uid } from '../model';
+import { timelineFromOrdered } from '../playlist';
+import { normalize as normalizeTlClips, type Clip as TlClip } from '../timelineModel';
 import { creditsQuote, quoteModelOf } from '../cloudQuote';
 import { addScriptImageLink, addShotAt, buildReplacePreview, cleanupScriptImageLinks, ensureScriptImageLinks, isScriptNode, removeScriptImageRef, scriptDurationSummary, scriptImageRefEdgeIds, scriptOf, scriptPromptStatusCounts, shotPromptStatus, withScriptGenerator, scriptVisibleDraft, SCRIPT_REF_LIMIT, type ScriptEntry, type ScriptGeneratorData } from '../scriptGenerator';
 import { cancelScriptReplace, confirmScriptReplace, requestScriptSplit, requestScriptDraftOptimize, scriptModelConfig, setScriptShotField } from '../scriptAi';
@@ -44,6 +46,23 @@ function useTextQuote(modelId: string): number | null {
   }, [modelId]);
   return quote;
 }
+const SAMPLE_SCRIPT_TEXT = `《我在盛唐写天下》
+类型：古风 / 穿越 / 爽文漫剧
+时长建议：45-60 秒
+基调：热血 × 盛唐史诗感 × 电影光影
+
+【序幕 · 深夜办公室】
+镜头 1（5s）：现代城市暴雨夜，俯拍写字楼落地窗，年轻编剧伏案修改稿件，雷鸣闪过桌面古书发光。
+镜头 2（5s）：强光吞没画面，切换至晨雾缭绕的长安朱雀大街，全景展现飞檐斗拱与热闹市集。
+镜头 3（6s）：近景跟拍主角身穿唐装惊愕抬头，手里仍握着现代钢笔，人群中一名锦衣官员策马疾驰而来。`;
+
+function estimateModelSeconds(spec?: { id?: string; name?: string }): string {
+  const id = String(spec?.id || spec?.name || '').toLowerCase();
+  if (/flash|mini|lite|fast|haiku|turbo/.test(id)) return '约 12s';
+  if (/pro|opus|sonnet|r1|reason|max/.test(id)) return '约 25s';
+  return '约 18s';
+}
+
 /* ---------- 画布卡片 ---------- */
 export function ScriptNodeBody({ node, sel }: { node: CanvasNode; sel: boolean }) {
   const ctl = useCtl(); const store = ctl.store;
@@ -54,7 +73,45 @@ export function ScriptNodeBody({ node, sel }: { node: CanvasNode; sel: boolean }
   const ready1 = summary.missingDescription.length === 0 && script.shots.length > 0;
   const ready2 = script.assets.length > 0;
   const ready3 = script.shots.length > 0 && statusCounts.missing === 0 && statusCounts.stale === 0 && statusCounts.failed === 0;
+  const videoShots = useMemo(() => script.shots.filter((s) => !!(s.videoResult?.urls?.[0])), [script.shots]);
   const openEditor = () => { store.setUI({ sel: new Set([node.id]), edge: null }); window.dispatchEvent(new CustomEvent('cn:scriptdoc', { detail: { id: node.id } })); };
+  const spawnSampleText = () => {
+    const sample = newNode('text', Math.round(node.x - 380), Math.round(node.y), { title: '示例剧本', w: 300, h: 240 });
+    sample.text = SAMPLE_SCRIPT_TEXT;
+    store.addNodes([sample], [{ id: uid('e'), from: sample.id, to: node.id }], { select: false });
+    setScript(store, node.id, (s) => ({ ...s, entry: 'script', sourceScript: SAMPLE_SCRIPT_TEXT, updatedAt: Date.now() }), true);
+    store.setUI({ sel: new Set([node.id]), edge: null });
+    store.toast('已创建示例剧本节点并连线，可直接生成分镜');
+  };
+  const sendVideosToTimeline = () => {
+    if (!videoShots.length) return;
+    const nodes: CanvasNode[] = [];
+    for (const shot of videoShots) {
+      const nid = shot.videoResult?.nodeId;
+      const found = nid ? store.node(nid) : null;
+      if (found) nodes.push(found);
+    }
+    if (nodes.length === videoShots.length) {
+      const tl = timelineFromOrdered(store, nodes, `${script.title || '脚本'} · 剪辑`);
+      if (tl) { ctl.focusNode(tl.id); store.toast(`已按镜号顺序送入剪辑器（${nodes.length} 段）`); }
+      return;
+    }
+    const clips: TlClip[] = videoShots.map((shot, idx) => ({
+      id: uid('clip'),
+      sourceNodeId: shot.videoResult?.nodeId || '',
+      url: shot.videoResult!.urls[0],
+      mediaKind: 'video',
+      inPoint: 0,
+      outPoint: Math.max(1, Number(shot.duration) || 5),
+      order: idx,
+      title: `镜头 ${idx + 1}`,
+      thumb: shot.videoResult?.posters?.[0] || shot.firstFrame || undefined,
+    }));
+    const tl = { id: uid('n'), kind: 'timeline', x: Math.round(node.x + node.w + 140), y: Math.round(node.y), w: 760, h: 428, text: `${script.title || '脚本'} · 剪辑`, clips: normalizeTlClips(clips) } as unknown as CanvasNode;
+    store.addNodes([tl], [{ id: uid('e'), from: node.id, to: tl.id }], { select: true });
+    ctl.focusNode(tl.id);
+    store.toast(`已按镜号顺序创建剪辑器（${clips.length} 段）`);
+  };
   const chooseEntry = (entry: ScriptEntry) => {
     store.setUI({ sel: new Set([node.id]), edge: null });
     if (entry === 'manual') {
@@ -96,6 +153,9 @@ export function ScriptNodeBody({ node, sel }: { node: CanvasNode; sel: boolean }
             {entryOn(k) ? <i className="sn-entry-dot" aria-hidden="true" /> : null}
           </button>)}
         </div>
+        <button type="button" className="sn-sample-btn" data-script-sample onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); spawnSampleText(); }}>
+          <Icon name="sparkle" size="xs" /><span>用示例剧本连线试试</span>
+        </button>
       </div> : <div className="sn-filled" data-script-filled>
         <div className="sn-filled-stats" data-script-summary>
           <b>{script.shots.length} 个镜头</b><span>·</span><span>{summary.total || 0} 秒</span><span>·</span><span>{script.assets.length ? `${script.assets.length} 项资产` : '资产可跳过'}</span>
@@ -117,6 +177,10 @@ export function ScriptNodeBody({ node, sel }: { node: CanvasNode; sel: boolean }
           <span>继续编辑</span>
           <span className="sn-open-meta">已合成 {statusCounts.done} / {script.shots.length}<Icon name="right" size="xs" /></span>
         </button>
+        {videoShots.length ? <button type="button" className="sn-open sn-to-tl" data-script-to-timeline onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); sendVideosToTimeline(); }}>
+          <span><Icon name="video" size="xs" /> 送入剪辑器</span>
+          <span className="sn-open-meta">{videoShots.length} 段成片<Icon name="right" size="xs" /></span>
+        </button> : null}
       </div>}
     </div>
   </>;
@@ -170,6 +234,7 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
   const [sourceOpen, setSourceOpen] = useState(() => sourceEditOpen.has(node.id));
   const [localError, setLocalError] = useState('');
   const [optimizing, setOptimizing] = useState(false);
+  const [translating, setTranslating] = useState(false);
   const [copied, setCopied] = useState(false);
   const expandBtnRef = useRef<HTMLButtonElement | null>(null);
   const edRef = useRef<PromptEditorHandle | null>(null);
@@ -390,10 +455,37 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
       {upstreamText ? <button className="mi" data-script-use-upstream onClick={() => { close(); useUpstream(); }}><Icon name="link" size="s" />引用上游文本</button> : null}
     </>);
   } };
+  const translateDraft = async () => {
+    const raw = draftValue.trim();
+    if (!raw || translating || busy) return;
+    const isZh = /[\u4e00-\u9fa5]/.test(raw);
+    setTranslating(true);
+    try {
+      const res = await fetch('/api/canvas-llm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: isZh
+            ? `请将以下剧本/分镜草稿翻译为自然、专业、适合 AI 分镜与视频生成的英文，保持原有段落结构，只输出译文：\n\n${raw}`
+            : `请将以下英文剧本/分镜草稿翻译为自然流畅的中文，保持原有段落结构，只输出译文：\n\n${raw}`,
+          system_prompt: '你是影视剧本与 AI 提示词双语翻译专家，只输出译文本身，不加解释。',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `翻译失败（${res.status}）`);
+      const out = String(data?.text || data?.content || data?.output || data?.choices?.[0]?.message?.content || '').trim();
+      if (!out) throw new Error('翻译返回为空');
+      store.snapshot();
+      writeDraft(out);
+      store.toast(isZh ? '已翻译为英文草稿（可撤销）' : '已翻译为中文草稿（可撤销）');
+    } catch (err) {
+      store.toast('翻译失败：' + (err instanceof Error ? err.message : '请检查模型配置'), 5000);
+    } finally { setTranslating(false); }
+  };
   const modelLine = [
-    <button key="seg-model" className="gp-seg model" data-p="model" data-script-model="" onClick={(e) => openModelMenu({ ctl, kind: 'text', anchor: e.currentTarget, getCurrentId: () => { const live = store.node(node.id); return live && isScriptNode(live) ? (scriptOf(live).model || models[0]?.id || '') : ''; }, onPick: (spec) => { setScript(store, node.id, (s) => ({ ...s, model: spec.id, updatedAt: Date.now() })); }, itemNote: (x) => x.vision === false ? ' · 不读图' : ' · 可看图' })}>{modelSpec?.name || (models.length ? '选择模型' : '未配置模型')}</button>,
+    <button key="seg-model" className="gp-seg model" data-p="model" data-script-model="" onClick={(e) => openModelMenu({ ctl, kind: 'text', anchor: e.currentTarget, getCurrentId: () => { const live = store.node(node.id); return live && isScriptNode(live) ? (scriptOf(live).model || models[0]?.id || '') : ''; }, onPick: (spec) => { setScript(store, node.id, (s) => ({ ...s, model: spec.id, updatedAt: Date.now() })); }, itemNote: (x) => (x.vision === false ? ' · 不读图' : ' · 可看图') + ' · ' + estimateModelSeconds(x) })}>{modelSpec?.name || (models.length ? '选择模型' : '未配置模型')}</button>,
     <span key="bar" className="gp-bar" />,
-    <span key="mode" className="gp-seg" data-seg="script-mode">分镜</span>,
+    <span key="mode" className="gp-seg" data-seg="script-mode">分镜 · {estimateModelSeconds(modelSpec)}</span>,
   ];
   const sendTitle = pending ? '还有待确认的替换稿：请先确认替换或取消' : busy ? '正在生成分镜…' : optimizing ? '正在优化当前草稿…' : `生成分镜（${keyHint('promptSend')}）`;
   const optimizeTitle = optimizing ? '正在优化当前草稿…' : '优化当前草稿';
@@ -445,6 +537,7 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
     line={modelLine}
     act={<>
       <PresetAction expanded={expanded} onClick={(e) => { togglePromptPresets(ctl, node.id, e.currentTarget, presetTarget); }} />
+      <button type="button" className="mic tipT" data-script-translate aria-label="翻译提示词" data-tip={translating ? '正在翻译草稿…' : '翻译提示词（中英互译）'} title="翻译提示词" disabled={!draftValue.trim() || translating || busy || pending} onClick={() => void translateDraft()}><Icon name="text" size="s" /></button>
       <OptimizeButton node={node} draft={draftValue} setDraft={writeDraft} className="mic opt" override={{ busy: optimizing, disabled: optimizing || busy || pending, onClick: openDraftOptimize, tip: optimizeTitle, ariaLabel: optimizeTitle }} />
       <SendAction expanded={expanded} disabled={blocked} busy={busy} title={sendTitle} ariaLabel={sendTitle} onClick={() => void submit()} className={blocked ? 'sn-send-blocked' : undefined} extraData={{ 'data-script-submit': '' }} />
     </>}

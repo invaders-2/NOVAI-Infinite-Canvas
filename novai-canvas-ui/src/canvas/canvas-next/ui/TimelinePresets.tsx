@@ -79,8 +79,19 @@ export function TimelinePresets({ transition, clip, previous, available, apply }
     const cards = Array.from(grid.current.querySelectorAll("canvas"), (canvas, i) => {
       const trans = transition ? kinds[i] : "none";
       const clips = [sample(0), { ...sample(1), trans, transMs: duration * 1000 }];
-      return { ctx: canvas.getContext("2d")!, clips, at: 3 - (OVERLAP_TRANS.includes(trans) ? duration : 0) };
+      return { canvas, ctx: canvas.getContext("2d")!, clips, at: 3 - (OVERLAP_TRANS.includes(trans) ? duration : 0) };
     });
+    const visibleSet = new Set<HTMLCanvasElement>(cards.slice(0, 8).map((c) => c.canvas));
+    const io = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
+      let added = false;
+      for (const e of entries) {
+        const cv = e.target as HTMLCanvasElement;
+        if (e.isIntersecting) { if (!visibleSet.has(cv)) { visibleSet.add(cv); added = true; } }
+        else visibleSet.delete(cv);
+      }
+      if (added) dirty = true;
+    }, { root: grid.current.closest("[data-tl-side]") || null, rootMargin: "120px" }) : null;
+    if (io) cards.forEach((c) => io.observe(c.canvas));
     const videos = [before, after].filter((v): v is HTMLVideoElement => v instanceof HTMLVideoElement);
     // 大视频只在解码出新帧时缩小一次，六张卡片共用缓存。跳转期间保留上帧。
     let dirty = true;
@@ -125,7 +136,8 @@ export function TimelinePresets({ transition, clip, previous, available, apply }
       previousPhase = phase;
       dirty = false;
       for (const buffer of buffers) buffer?.update();
-      for (const { ctx, clips, at } of cards) {
+      for (const { canvas, ctx, clips, at } of cards) {
+        if (io && !visibleSet.has(canvas)) continue;
         composeFrame(ctx, ctx.canvas.width, ctx.canvas.height, at + phase, clips, source, "cover");
       }
     };
@@ -140,6 +152,7 @@ export function TimelinePresets({ transition, clip, previous, available, apply }
     sync();
     document.addEventListener("visibilitychange", sync);
     return () => {
+      io?.disconnect();
       document.removeEventListener("visibilitychange", sync);
       for (const buffer of buffers) buffer?.dispose();
       cancelAnimationFrame(raf);

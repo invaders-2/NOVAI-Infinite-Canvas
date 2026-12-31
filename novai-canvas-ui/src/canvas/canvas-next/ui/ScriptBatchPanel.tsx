@@ -1,7 +1,9 @@
 /** 脚本节点下游的批量任务面板：按镜头展示任务状态、候选图、首帧与单镜重试。状态只从真实任务记录推导。 */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
-import { genOf, outOf, type GenKind } from '../model';
+import { genOf, outOf, uid, type GenKind } from '../model';
+import { timelineFromOrdered } from '../playlist';
+import { normalize as normalizeTlClips, type Clip as TlClip } from '../timelineModel';
 import { batchOf, batchRows, ownRefCount, planRow, previewThumbUrl, rowsToRun, withBatch } from '../table';
 import { taskPlanOf } from '../tableWorkflow';
 import { applyScriptVideoRecovery, isScriptNode, scriptOf, shotPromptStatus, durationWarningOf, withScriptGenerator, type ScriptImageResult, type ScriptShot } from '../scriptGenerator';
@@ -440,6 +442,24 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
         {panel.phase === 'running' && hasResultRow ? <button type="button" className="linkbtn" data-batch-view-results onClick={focusFirstCompleted}><Icon name="image" size="xs" />查看已完成结果</button> : null}
         {panel.phase === 'stale' ? <button type="button" className="linkbtn" data-batch-view-changes onClick={() => { setOpenDetails(true); const el = listRef.current?.querySelector('[data-row-status="stale"]') as HTMLElement | null; el?.scrollIntoView({ block: 'nearest' }); }}><Icon name="search" size="xs" />查看变化</button> : null}
         {kind === 'video' && matchableMismatches.length && panel.phase !== 'running' ? <button type="button" className="linkbtn" data-script-match-all-first disabled={!!runtime} onClick={() => { for (const x of matchableMismatches) setScriptShotField(store, scriptNode.id, x.shot.id, 'ratio', x.src, true); store.toast(`已按首帧比例更新 ${matchableMismatches.length} 镜的目标画幅`, 3200); }}><Icon name="frame" size="xs" />匹配首帧比例（{matchableMismatches.length}）</button> : null}
+        {kind === 'video' && panel.phase !== 'running' && script.shots.some((s) => !!s.videoResult?.urls?.[0]) ? <button type="button" className="linkbtn" data-script-to-timeline disabled={!!runtime} onClick={() => {
+          const readyShots = script.shots.filter((s) => !!s.videoResult?.urls?.[0]);
+          const resultNodes = readyShots.map((s) => (s.videoResult?.nodeId ? store.node(s.videoResult.nodeId) : null)).filter((x): x is CanvasNode => !!x);
+          if (resultNodes.length === readyShots.length) {
+            const tl = timelineFromOrdered(store, resultNodes, `${script.title || '脚本'} · 剪辑`);
+            if (tl) { ctl.focusNode(tl.id); store.toast(`已按镜号顺序送入剪辑器（${resultNodes.length} 段）`); }
+            return;
+          }
+          const clips: TlClip[] = readyShots.map((s, idx) => ({
+            id: uid('clip'), sourceNodeId: s.videoResult?.nodeId || '', url: s.videoResult!.urls[0],
+            mediaKind: 'video', inPoint: 0, outPoint: Math.max(1, Number(s.duration) || 5), order: idx,
+            title: `镜头 ${idx + 1}`, thumb: s.videoResult?.posters?.[0] || s.firstFrame || undefined,
+          }));
+          const tl = { id: uid('n'), kind: 'timeline', x: Math.round(node.x + node.w + 140), y: Math.round(node.y), w: 760, h: 428, text: `${script.title || '脚本'} · 剪辑`, clips: normalizeTlClips(clips) } as unknown as CanvasNode;
+          store.addNodes([tl], [{ id: uid('e'), from: node.id, to: tl.id }], { select: true });
+          ctl.focusNode(tl.id);
+          store.toast(`已按镜号顺序创建剪辑器（${clips.length} 段）`);
+        }}><Icon name="video" size="xs" />送入剪辑器</button> : null}
         <span className="sp" />
         {actions.map((a) => <button key={a.id} type="button" className={`btn thin${a.id === 'send' || a.id === 'rerun-all' || a.id === 'run-changed' || a.id === 'retry-failed' ? ' solid' : ''}`} data-batch-action={a.id} disabled={!!runtime} onClick={() => void handleAction(a.id)}>{a.label}</button>)}
       </div>

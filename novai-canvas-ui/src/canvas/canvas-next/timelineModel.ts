@@ -11,17 +11,62 @@
  * 数据仍是旧版 TimelineClip（node.clips），只多了几个可选字段，旧画布读到也不会坏。
  */
 import type { TimelineClip } from "../react-canvas/reactCanvasStore";
+import { colorGradeToCssFilter, isColorGradeDefault, type ColorGrade } from "./timelineColor";
 
-export type TransKind = "none" | "fade" | "dissolve" | "wipe" | "slide" | "zoom";
-/** 和上一段重叠进场的转场（溶解 / 擦除 / 推入 / 放大）；黑场淡入不重叠 */
-export const OVERLAP_TRANS: TransKind[] = ["dissolve", "wipe", "slide", "zoom"];
-export const TRANS_LABEL: Record<TransKind, string> = { none: "无", fade: "黑场淡入", dissolve: "交叉溶解", wipe: "擦除", slide: "推入", zoom: "放大进场" };
+export type TransKind =
+  | "none" | "fade" | "dissolve" | "wipe" | "slide" | "zoom"
+  | "flash-white"
+  | "wipe-left" | "wipe-right" | "wipe-up" | "wipe-down"
+  | "slide-left" | "slide-right" | "slide-up" | "slide-down"
+  | "curtain-h" | "curtain-v"
+  | "circle-mask" | "circle-shrink" | "circle-iris" | "rect-iris"
+  | "tear-left" | "tear-right" | "tear-up" | "tear-down";
+/** 和上一段重叠进场的转场；黑场淡入 / 闪白不重叠（或黑/白场过渡） */
+export const OVERLAP_TRANS: TransKind[] = [
+  "dissolve", "wipe", "slide", "zoom",
+  "wipe-left", "wipe-right", "wipe-up", "wipe-down",
+  "slide-left", "slide-right", "slide-up", "slide-down",
+  "curtain-h", "curtain-v",
+  "circle-mask", "circle-shrink", "circle-iris", "rect-iris",
+  "tear-left", "tear-right", "tear-up", "tear-down",
+];
+export const TRANS_LABEL: Record<TransKind, string> = {
+  none: "无",
+  fade: "黑场淡入",
+  dissolve: "交叉溶解",
+  wipe: "擦除",
+  slide: "推入",
+  zoom: "放大进场",
+  "flash-white": "闪白",
+  "wipe-left": "向左擦除",
+  "wipe-right": "向右擦除",
+  "wipe-up": "向上擦除",
+  "wipe-down": "向下擦除",
+  "slide-left": "向左",
+  "slide-right": "向右",
+  "slide-up": "向上",
+  "slide-down": "向下",
+  "curtain-h": "横向拉幕",
+  "curtain-v": "竖向拉幕",
+  "circle-mask": "圆形遮罩",
+  "tear-left": "风吹撕裂-向左",
+  "tear-right": "风吹撕裂-向右",
+  "tear-up": "风吹撕裂-向上",
+  "tear-down": "风吹撕裂-向下",
+  "circle-shrink": "圆形收缩",
+  "circle-iris": "圆形光圈",
+  "rect-iris": "矩形光圈",
+};
 /** 片段素材：视频 / 音频 / 静态图片（图片放在视频轨，按设定时长显示） */
 export type ClipMedia = "video" | "audio" | "image";
 export type Clip = Omit<TimelineClip, "mediaKind" | "type"> & {
   mediaKind: ClipMedia;
-  /** 字幕 / 独立文字轨 */
-  type?: "subtitle" | "text";
+  /** 字幕 / 独立文字轨 / 独立调色轨 */
+  type?: "subtitle" | "text" | "color";
+  /** 双语字幕第二行译文 */
+  text2?: string;
+  /** 文字预设 ID */
+  textPreset?: string;
   /** 文字样式（P0 基础字段；P1 再扩展预设与动画） */
   fontSize?: number;
   fontFamily?: string;
@@ -64,10 +109,12 @@ export type Clip = Omit<TimelineClip, "mediaKind" | "type"> & {
   kf?: Key[];
   /** 段外锚点关键帧（裁剪 / 分割 / 变速后保留下来的原曲线锚点，不显示在片段内，只参与插值） */
   kfAnchors?: Key[];
-  /** 调色：亮度 / 对比度 / 饱和度（百分比，100 = 原样） */
-  color?: { b?: number; c?: number; s?: number };
+  /** 调色：兼容旧版 {b,c,s} 及专业 ColorGrade（基础/质感/HSL/LUT） */
+  color?: ColorGrade;
   /** 背景音乐自动压低：画面里有声音的片段播放时，这段音量降到 duck 倍（0–1），前后 0.3 秒渐变 */
   duck?: number;
+  /** 视频原声是否已执行声音分离 */
+  audioSeparated?: boolean;
   /** 明确标记为独立素材（例如贯穿全片的背景音乐）：主轨联动不移动 / 不删除它 */
   independent?: boolean;
   /** 关联内容明确归属的主轨片段 ID（保存到工程里；转场重叠时也按它保持原归属，不靠当前区间猜测） */
@@ -77,11 +124,11 @@ export type Clip = Omit<TimelineClip, "mediaKind" | "type"> & {
 };
 export type Tf = { x: number; y: number; s: number; o: number; r: number };
 export type Key = { t: number } & Partial<Tf>;
-export type Track = "video" | "overlay" | "audio" | "text" | "subtitle";
+export type Track = "video" | "overlay" | "audio" | "text" | "subtitle" | "color";
 /** 所有轨道（排版 / 归一化 / 统计用的顺序） */
-export const ALL_TRACKS: Track[] = ["video", "overlay", "audio", "text", "subtitle"];
+export const ALL_TRACKS: Track[] = ["video", "overlay", "audio", "text", "subtitle", "color"];
 /** 自由摆放的轨道（每段有自己的 start）；只有画面主轨是主轨磁吸的首尾相接吸附轨 */
-export const isFree = (t: Track) => t === "subtitle" || t === "text" || t === "overlay" || t === "audio";
+export const isFree = (t: Track) => t === "subtitle" || t === "text" || t === "color" || t === "overlay" || t === "audio";
 export type Placed = { clip: Clip; start: number; end: number; index: number };
 
 export const MIN_LEN = 0.1;
@@ -99,7 +146,7 @@ export const MAX_TRANS_MS = 2000;
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const r6 = (v: number) => Math.round(v * 1000000) / 1000000;
 
-export const trackOf = (c: Clip): Track => (c.type === "text" ? "text" : c.type === "subtitle" ? "subtitle" : c.mediaKind === "audio" ? "audio" : c.layer === "overlay" ? "overlay" : "video");
+export const trackOf = (c: Clip): Track => (c.type === "color" ? "color" : c.type === "text" ? "text" : c.type === "subtitle" ? "subtitle" : c.mediaKind === "audio" ? "audio" : c.layer === "overlay" ? "overlay" : "video");
 /** 用户可选的倍速（0.25–4×）；关联素材内部换算可能用到更高倍速，见 rateOf */
 export const speedOf = (c: Clip) => { const v = Number(c.speed); return Number.isFinite(v) && v > 0 ? Math.max(0.25, Math.min(4, v)) : 1; };
 /** 实际播放 / 布局 / 导出使用的有效倍速：原样返回已保存倍速，不静默夹到 0.25–4（越界由编辑事务与 renderPlan 明确阻止） */
@@ -128,7 +175,7 @@ export const trackClips = (clips: Clip[], t: Track) => clips.filter((c) => track
 /** 把一条轨道排到时间轴上 */
 export function place(clips: Clip[], t: Track): Placed[] {
   const list = trackClips(clips, t);
-  if (t === "subtitle" || t === "text") return list.map((clip, index) => {
+  if (t === "subtitle" || t === "text" || t === "color") return list.map((clip, index) => {
     const start = Math.max(0, Number(clip.start) || 0);
     const rawEnd = Number(clip.end);
     // 真实 end 原样使用：短字幕可以短于 MIN_LEN，最小可点击宽度由时间轴渲染层处理，不能反过来撑大时间
@@ -206,7 +253,7 @@ export function splitAt(clips: Clip[], time: number, id?: string, mkId: (c: Clip
       const c = p.clip; const nid = unique(mkId(c));
       const prev = t === "video" && p.index > 0 ? placed[p.index - 1] : undefined;
       let a: Clip, b: Clip;
-      if (t === "subtitle" || t === "text") { a = { ...c, end: r6(time) }; b = { ...c, id: nid, start: r6(time) }; }
+      if (t === "subtitle" || t === "text" || t === "color") { a = { ...c, end: r6(time) }; b = { ...c, id: nid, start: r6(time) }; }
       else if (t === "overlay") {
         const cut = r6(c.inPoint + (time - p.start) * rateOf(c)); const at = time - p.start;
         // 关键帧保留原曲线：左段保留全部关键帧（超出段尾的作为插值锚点），右段整体平移 -at，不裁掉段外锚点。
@@ -265,7 +312,7 @@ export function dropIndex(clips: Clip[], id: string, newCenter: number): number 
 
 /** 拖动片段边缘修剪；dt 为时间轴上的位移（秒） */
 export function trimEdge(c: Clip, edge: "l" | "r", dt: number): Clip {
-  if (trackOf(c) === "subtitle" || trackOf(c) === "text") {
+  if (trackOf(c) === "subtitle" || trackOf(c) === "text" || trackOf(c) === "color") {
     const s = Number(c.start) || 0, e = Number(c.end) || s + 1;
     const minLen = Math.min(MIN_LEN, Math.max(0, e - s));
     return edge === "l" ? { ...c, start: r3(Math.max(0, Math.min(e - minLen, s + dt))) } : { ...c, end: r3(Math.max(s + minLen, e + dt)) };
@@ -310,7 +357,7 @@ export function trimEdge(c: Clip, edge: "l" | "r", dt: number): Clip {
 /** 复制一段：放在原片段后面（吸附轨），字幕接在原字幕后面 */
 export function duplicate(clips: Clip[], id: string, newId: string): Clip[] {
   const c = clips.find((x) => x.id === id); if (!c) return clips;
-  if (trackOf(c) === "subtitle" || trackOf(c) === "text") { const s = Number(c.start) || 0, e = Number(c.end) || s + 1; return normalize([...clips, { ...c, id: newId, start: r3(e), end: r3(e + (e - s)) }]); }
+  if (trackOf(c) === "subtitle" || trackOf(c) === "text" || trackOf(c) === "color") { const s = Number(c.start) || 0, e = Number(c.end) || s + 1; return normalize([...clips, { ...c, id: newId, start: r3(e), end: r3(e + (e - s)) }]); }
   if (trackOf(c) === "overlay") { const s = Number(c.start) || 0; return normalize([...clips, { ...c, id: newId, start: r3(s + lenOf(c)) }]); }
   const pinned = Number.isFinite(Number(c.start));
   return normalize(clips.flatMap((x) => (x.id === id ? [x, { ...x, id: newId, order: x.order + 0.5, trans: "none" as TransKind, transMs: 0, ...(pinned ? { start: r3((Number(x.start) || 0) + lenOf(x)) } : {}) }] : [x])));
@@ -338,7 +385,7 @@ export function shiftSub(c: Clip, dt: number): Clip {
 }
 
 /* ---------------- 主轨联动事务（P0 第三轮：统一按主轨前后真实区间映射附属片段） ---------------- */
-export type LinkOpts = Partial<Record<"overlay" | "audio" | "text" | "subtitle", boolean>>;
+export type LinkOpts = Partial<Record<"overlay" | "audio" | "text" | "subtitle" | "color", boolean>>;
 export type RelinkSplit = { oldId: string; newId: string; cut: number };
 type RelinkOpts = {
   linkOn: boolean; linkOpts: LinkOpts; locked?: Partial<Record<Track, boolean>>;
@@ -353,7 +400,7 @@ type RelinkOpts = {
 /** 附属片段在时间线上的区间（start 是它保存的绝对时间）。字幕 / 文字使用保存的真实 end，不被显示最小时长撑大 */
 export function freeInterval(c: Clip): { start: number; end: number } {
   const tr = trackOf(c); const s = Math.max(0, Number(c.start) || 0);
-  if (tr === "subtitle" || tr === "text") {
+  if (tr === "subtitle" || tr === "text" || tr === "color") {
     const raw = Number(c.end);
     return { start: s, end: Number.isFinite(raw) && raw > s ? raw : s + 1e-6 };
   }
@@ -407,7 +454,7 @@ function checkRemap(c: Clip, tr: Track, iv: { start: number; end: number }, oldO
   const B = oldIn + (iv.end - oldOwner.start) * oldK;
   const A2 = Math.max(A, newIn), B2 = Math.min(B, newOut);
   if (!(B2 - A2 > 1e-6)) return { keep: false };
-  if (tr === "subtitle" || tr === "text" || c.mediaKind === "image") return { keep: true };
+  if (tr === "subtitle" || tr === "text" || tr === "color" || c.mediaKind === "image") return { keep: true };
   const wantK = rateOf(c) * newK / oldK;
   if (wantK > SPEED_MAX + 1e-6 || wantK < SPEED_MIN - 1e-6) {
     return { keep: true, error: `关联素材需要 ${r3(wantK)}× 倍速，超出 ${SPEED_MIN}×–${SPEED_MAX}× 支持范围，已阻止本次有损操作` };
@@ -425,7 +472,7 @@ function remapLinked(c: Clip, tr: Track, iv: { start: number; end: number }, old
   const ne = newOwner.start + (B2 - newIn) / newK;
   const newDur = ne - ns;
   if (!(B2 - A2 > 1e-6) || !(newDur > 1e-6)) return null;
-  if (tr === "subtitle" || tr === "text") return { ...c, start: r6(ns), end: r6(ne) };
+  if (tr === "subtitle" || tr === "text" || tr === "color") return { ...c, start: r6(ns), end: r6(ne) };
   const k = rateOf(c);
   // 关键帧按内容源时间仿射映射，保留所有关键帧（含段外锚点）以保证画面曲线与编辑前一致
   const mapKey = (t: number) => ((A + t * oldK) - A2) / newK;
@@ -440,7 +487,7 @@ function remapLinked(c: Clip, tr: Track, iv: { start: number; end: number }, old
 /** 主轨在 cut 处切开的镜头：跨 cut 的联动附属片段同步切开（左段保留原 id，右段新 id） */
 function splitLinked(c: Clip, tr: Track, cut: number, nid: string): [Clip, Clip] {
   const oldS = Math.max(0, Number(c.start) || 0);
-  if (tr === "subtitle" || tr === "text") {
+  if (tr === "subtitle" || tr === "text" || tr === "color") {
     const end = Math.max(oldS + 1e-6, Number(c.end) || 0);
     return [{ ...c, end: r6(cut) }, { ...c, id: nid, start: r6(cut), end: r6(end) }];
   }
@@ -601,18 +648,26 @@ export function upsertKey(c: Clip, lt: number, patch: Partial<Tf>): Clip {
   return partitionKeys(c, keys);
 }
 export const keyAt = (c: Clip, lt: number) => (c.kf || []).find((k) => Math.abs(k.t - lt) < 1 / 60) || null;
-/** 是否用到了后端 ffmpeg 渲染不了的东西（画中画 / 变换 / 关键帧）：用到了就走浏览器逐帧合成导出 */
-export function needsCompositor(clips: Clip[]): boolean {
-  return clips.some((c) => trackOf(c) === "text" || trackOf(c) === "overlay" || (c.kf && c.kf.length) || (c.kfAnchors && c.kfAnchors.length) || (c.tf && Object.keys(c.tf).length)
-    || (c.trans && c.trans !== "none" && c.trans !== "fade" && c.trans !== "dissolve") || colorFilter(c) !== "" || duckOf(c) < 1);
+/** 是否用到了后端 ffmpeg 渲染不了的东西（画中画 / 变换 / 关键帧 / 扩展转场 / 样式化字幕 / 非 30fps）：用到了就走浏览器逐帧合成导出 */
+export function needsCompositor(
+  clips: Clip[],
+  opts?: { subStyle?: { preset?: string; bilingual?: boolean; color?: string; strokeColor?: string; bgColor?: string; bgAlpha?: number }; fps?: number },
+): boolean {
+  if (opts?.fps && opts.fps !== FPS) return true;
+  if (opts?.subStyle && (
+    (opts.subStyle.preset && opts.subStyle.preset !== "default")
+    || opts.subStyle.bilingual
+    || !!opts.subStyle.color
+    || !!opts.subStyle.bgAlpha
+  )) return true;
+  return clips.some((c) => trackOf(c) === "text" || trackOf(c) === "color" || trackOf(c) === "overlay" || !!c.text2 || (c.kf && c.kf.length) || (c.kfAnchors && c.kfAnchors.length) || (c.tf && Object.keys(c.tf).length)
+    || (c.trans && c.trans !== "none" && c.trans !== "fade" && c.trans !== "dissolve") || !isColorGradeDefault(c.color) || duckOf(c) < 1);
 }
 
 /* ---------------- 调色 / 自动压低 ---------------- */
 /** 画布 filter 串（全是默认值返回空串） */
 export function colorFilter(c: Clip): string {
-  const v = c.color || {}; const b = num(v.b, 100), k = num(v.c, 100), sa = num(v.s, 100);
-  if (b === 100 && k === 100 && sa === 100) return "";
-  return `brightness(${b}%) contrast(${k}%) saturate(${sa}%)`;
+  return colorGradeToCssFilter(c.color);
 }
 export const duckOf = (c: Clip) => (trackOf(c) === "audio" && Number(c.duck) > 0 && Number(c.duck) < 1 ? Number(c.duck) : 1);
 export const DUCK_RAMP = 0.3;
@@ -683,6 +738,21 @@ export function slideEdit(clips: Clip[], id: string, dt: number): Clip[] {
 
 export const RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "5:4", "4:5", "21:9", "9:21", "2.39:1"] as const;
 export type Ratio = (typeof RATIOS)[number];
+export const FPS_OPTIONS = [24, 25, 30, 60] as const;
+export type ProjectFps = (typeof FPS_OPTIONS)[number];
+export function normalizeFps(v: unknown): ProjectFps {
+  const n = Number(v);
+  return (FPS_OPTIONS as readonly number[]).includes(n) ? (n as ProjectFps) : 30;
+}
+/** 解析预设或自定义比例（如 "16:9"、"2.39:1"、"1000:1200"），非法回退 16:9 */
+export function parseRatio(ratio: string): [number, number] {
+  const parts = String(ratio || "").trim().split(":");
+  if (parts.length === 2) {
+    const a = Number(parts[0]); const b = Number(parts[1]);
+    if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0 && a / b >= 0.1 && a / b <= 10) return [a, b];
+  }
+  return [16, 9];
+}
 export const RESES = ["720p", "1080p", "2K", "4K"] as const;
 export type Res = (typeof RESES)[number];
 /** 按平台导出的预设（和后端 main._TL_PRESETS 一致） */
@@ -696,8 +766,8 @@ export const EXPORT_PRESETS: ExportPreset[] = [
 ];
 export function frameSize(ratio: string, res: string): { width: number; height: number } {
   const short = ({ "720p": 720, "1080p": 1080, "2K": 1440, "4K": 2160 } as Record<string, number>)[res] || 720;
-  const [a, b] = (RATIOS as readonly string[]).includes(ratio) ? ratio.split(":").map(Number) : [16, 9];
-  const even = (v: number) => Math.round(v / 2) * 2;
+  const [a, b] = parseRatio(ratio);
+  const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
   return a >= b ? { width: even((short * a) / b), height: short } : { width: short, height: even((short * b) / a) };
 }
 
@@ -722,7 +792,11 @@ const srtTime = (s: number) => {
 };
 export function toSrt(clips: Clip[]): string {
   return place(clips, "subtitle").filter((p) => String(p.clip.text || "").trim())
-    .map((p, i) => `${i + 1}\n${srtTime(p.start)} --> ${srtTime(p.end)}\n${String(p.clip.text).trim()}\n`).join("\n");
+    .map((p, i) => {
+      const t1 = String(p.clip.text).trim();
+      const t2 = String(p.clip.text2 || "").trim();
+      return `${i + 1}\n${srtTime(p.start)} --> ${srtTime(p.end)}\n${t2 ? `${t1}\n${t2}` : t1}\n`;
+    }).join("\n");
 }
 
 export type RenderClip = { id: string; url: string; track: "video" | "audio"; kind: ClipMedia; timelineStartMs: number; durationMs: number; sourceInMs: number; sourceOutMs: number; speed: number; volume: number; fadeInMs: number; fadeOutMs: number; transitionIn?: { type: "fade" | "dissolve"; durationMs: number } };
@@ -757,22 +831,24 @@ export function tickStep(pxPerSec: number): number {
 }
 export const fmt = (s: number) => { const v = Math.max(0, s); const m = Math.floor(v / 60); const sec = v - m * 60; return `${m}:${sec < 10 ? "0" : ""}${sec.toFixed(1)}`; };
 
-/** 专业时间码 MM:SS:FF（30fps 定帧，和导出帧率 / 帧步进对得上） */
+/** 专业时间码 MM:SS:FF（默认 30fps，支持传入工程帧率） */
 export const FPS = 30;
-export function fmtTC(s: number): string {
+export function fmtTC(s: number, fps = FPS): string {
+  const rate = Math.max(1, Math.round(Number(fps) || FPS));
   const v = Math.max(0, Number.isFinite(s) ? s : 0);
-  const total = Math.round(v * FPS);
+  const total = Math.round(v * rate);
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(Math.floor(total / (60 * FPS)))}:${p(Math.floor(total / FPS) % 60)}:${p(total % FPS)}`;
+  return `${p(Math.floor(total / (60 * rate)))}:${p(Math.floor(total / rate) % 60)}:${p(total % rate)}`;
 }
 /** 定位输入支持秒数、分:秒、分:秒:帧。长项目的分钟数不回绕。 */
-export function parseTimecode(value: string): number | null {
+export function parseTimecode(value: string, fps = FPS): number | null {
+  const rate = Math.max(1, Math.round(Number(fps) || FPS));
   const raw = value.trim().replace(/：/g, ":");
   if (/^\d+(?:\.\d+)?$/.test(raw)) return Number.isFinite(+raw) ? +raw : null;
   const match = /^(\d{1,6}):([0-5]?\d)(?::(\d{1,2}))?$/.exec(raw);
   if (!match) return null;
   const frames = Number(match[3] || 0);
-  return frames < FPS ? Number(match[1]) * 60 + Number(match[2]) + frames / FPS : null;
+  return frames < rate ? Number(match[1]) * 60 + Number(match[2]) + frames / rate : null;
 }
 
 /** 逐帧步进（秒） */

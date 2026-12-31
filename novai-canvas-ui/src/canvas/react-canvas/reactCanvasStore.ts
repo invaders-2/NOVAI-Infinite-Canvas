@@ -28,7 +28,7 @@ export type CanvasNode = {
 };
 
 export type CanvasEdge = { id: string; from: string; to: string; fromSide?: "left" | "right" };
-export type TimelineClip = { id: string; sourceNodeId: string; url: string; mediaKind: "video" | "audio" | "image"; inPoint: number; outPoint: number; order: number; type?: "subtitle" | "text"; text?: string; start?: number; end?: number; fadeIn?: number; fadeOut?: number };
+export type TimelineClip = { id: string; sourceNodeId: string; url: string; mediaKind: "video" | "audio" | "image"; inPoint: number; outPoint: number; order: number; type?: "subtitle" | "text" | "color"; text?: string; start?: number; end?: number; fadeIn?: number; fadeOut?: number };
 export type Scene3DObjectType = "cube" | "sphere" | "cylinder" | "plane" | "gltf";
 export type Scene3DObject = { id: string; type: Scene3DObjectType; position: [number, number, number]; rotation: [number, number, number]; scale: [number, number, number]; color: string; url?: string; name?: string };
 export type Scene3DData = { objects: Scene3DObject[]; camera: { position: [number, number, number]; target: [number, number, number] }; background: string; lights?: { ambient: number; directional: number; color: string } };

@@ -450,6 +450,15 @@ function ScriptEditor({ id, initialStage, store, close, backRef }: { id: string;
   const setActive = (shotId: string) => { if (script.activeShotId !== shotId) setScript(store, id, (s) => ({ ...s, activeShotId: shotId })); };
   const steps: ScriptStage[] = [1, 2, 3];
   const labels: Record<ScriptStage, string> = { 1: '确认镜头', 2: '准备资产', 3: '合成提示词' };
+  const ready1 = script.shots.length > 0 && summary.missingDescription.length === 0;
+  const ready2 = script.assets.length > 0;
+  const ready3 = script.shots.length > 0 && counts.missing === 0 && counts.stale === 0 && counts.failed === 0;
+  const readyCount = (ready1 ? 1 : 0) + (ready2 ? 1 : 0) + (ready3 ? 1 : 0);
+  const stepSubs: Record<ScriptStage, string> = {
+    1: summary.missingDescription.length ? `${summary.missingDescription.length} 个镜头缺少画面描述` : `${script.shots.length} 个镜头已就绪`,
+    2: script.assets.length ? `${script.assets.length} 项资产` : '暂无资产',
+    3: `${counts.done}/${script.shots.length} 已合成`,
+  };
   const topStats = `${script.shots.length} 个镜头 · ${summary.total || 0} 秒`;
   const go = (n: ScriptStage) => { setStage(n); const el = document.querySelector('[data-scriptdoc] .sc-scroll'); if (el) el.scrollTop = 0; };
   const jumpShot = (shotId: string) => {
@@ -477,10 +486,11 @@ function ScriptEditor({ id, initialStage, store, close, backRef }: { id: string;
           requestAnimationFrame(() => (document.querySelector(`[data-script-step="${steps[nextStep]}"]`) as HTMLElement | null)?.focus());
         }}>
           {steps.map((n, i) => <button type="button" key={n} role="tab" aria-selected={stage === n} tabIndex={stage === n ? 0 : -1} className={'sc-step' + (stage === n ? ' active' : '')} data-script-step={n} onClick={() => go(n)}>
-            <span className="sc-step-no">{n}</span><span className="sc-step-txt"><b>{labels[n]}</b></span>{i < 2 ? <i className="sc-step-conn" aria-hidden="true" /> : null}
+            <span className="sc-step-no">{n}</span><span className="sc-step-txt"><b>{labels[n]}</b><small className="sc-step-sub">{stepSubs[n]}</small></span>{i < 2 ? <i className="sc-step-conn" aria-hidden="true" /> : null}
           </button>)}
         </div>
         <div className="sc-top-right">
+          <span className={'sc-readiness' + (ready1 && ready3 ? ' ready' : '')} data-script-readiness>{ready1 && ready3 ? `${readyCount}/3 已就绪 · 可批量生视频` : `${readyCount}/3 完成后可批量生视频`}</span>
           <button type="button" className="sn-ghost-btn sc-save" data-script-save-status={saving} onClick={() => void store.saveNow()} title="立即保存草稿"><i className={'sc-save-dot ' + saving} />{saveLabel}</button>
           <button type="button" className="sn-icon-btn" data-script-undo aria-label="撤销" title="撤销上一步修改" onClick={() => store.undo()}><Icon name="undo" size="s" /></button>
           <button type="button" className="sn-icon-btn" data-script-redo aria-label="重做" title="重做" onClick={() => store.redo()}><Icon name="redo" size="s" /></button>

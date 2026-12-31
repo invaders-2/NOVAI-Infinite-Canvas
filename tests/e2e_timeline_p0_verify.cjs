@@ -136,7 +136,7 @@ async function fitNode(page, id, k) {
         check('主轨联动开关独立关闭', await sw('link').getAttribute('aria-pressed') === 'false' && await sw('snap').getAttribute('aria-pressed') === 'true');
         await sw('link').click();
         await page.locator('[data-tl=link-settings]').click(); await page.waitForSelector('.tle-linkmenu');
-        check('联动设置 5 个子项（调色轨禁用并简洁标注即将上线）', await page.locator('.tle-linkmenu [data-linkopt]').count() === 5 && await page.locator('.tle-linkmenu [data-linkopt=color]').isDisabled() && /即将上线|暂不可用/.test(await page.locator('.tle-linkmenu [data-linkopt=color]').innerText()));
+        check('联动设置 5 个子项（含独立调色轨全部可用）', await page.locator('.tle-linkmenu [data-linkopt]').count() === 5 && !(await page.locator('.tle-linkmenu [data-linkopt=color]').isDisabled()) && await page.locator('.tle-linkmenu [data-linkopt=color]').getAttribute('aria-pressed') === 'true');
         await page.setViewportSize({ width: 1440, height: 900 }); await setTheme(page, 'dark'); await shot(page, 'link-settings-1440x900-dark');
         await page.keyboard.press('Escape'); await sleep(200);
         await sw('export').click(); await page.waitForSelector('.tle-exmenu'); await sleep(200);

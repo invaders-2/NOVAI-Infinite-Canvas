@@ -45,6 +45,9 @@ import { GenPanel } from "./GenPanel";
 import { freeSpotRight, preferSourceVideoMode, regenAsNew } from "../engine";
 import { TimelineLibrary, TIMELINE_MIME, type LibraryItem } from "./TimelineLibrary";
 import { TimelinePresets } from "./TimelinePresets";
+import { TimelineColorPanel } from "./TimelineColorPanel";
+import { buildClipsForAgentActions, TimelineAgentPanel, type TimelineAgentAction } from "./TimelineAgentPanel";
+import type { ColorGrade } from "../timelineColor";
 import { SmartCut } from "./SmartCut";
 import { mappedTime, spliceTake, type Span } from "../timelineSmart";
 import { SegPicker, type SegRange } from "./SegRetake";
@@ -52,7 +55,8 @@ import { mentionToken } from "../mentions";
 import { addFiles } from "../actions";
 import { addToTimeline, clipable, clipFromNode, syncTimelineEdges } from "../playlist";
 import { closePop, modalOpen, openModal, openPop, popOpen } from "./overlay";
-import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, keysOf, needsCompositor, nextOf, prevOf, relinkAfterEdit, relinkAfterEditResult, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, parseTimecode, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_DATA_LEN, MIN_LEN, moveGroupTo, normalize, place, rateOf, rateSupported, RATIOS, renderPlan, RESES, setClipSpeed, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, withLinkOwner, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
+import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, FPS_OPTIONS, isFree, keyAt, keysOf, needsCompositor, nextOf, normalizeFps, parseRatio, prevOf, type ProjectFps, relinkAfterEdit, relinkAfterEditResult, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, parseTimecode, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_DATA_LEN, MIN_LEN, moveGroupTo, normalize, place, rateOf, rateSupported, RATIOS, renderPlan, RESES, setClipSpeed, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, withLinkOwner, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
+import { BILINGUAL_TARGETS, SUBTITLE_LANGS, SUBTITLE_PRESETS, TEXT_PRESETS, translateSubtitlesBatch, type SubCategory, type TextCategory } from "../timelineStyles";
 import { grabThumb, recordWebM, TimelinePlayer, type SubStyle } from "../timelinePlayer";
 import { exportMp4Browser } from "../timelineExportMp4";
 import { exportProjectZip } from "../timelineInterchange";
@@ -155,13 +159,15 @@ type Sug = {
   from: number; to: number; state: "pending" | "applied" | "dismissed";
   /** agent（画布助手 edit_timeline）：clips = 应用后的整份片段，prev = 应用前的整份片段，ops 只是给人看的操作摘要。
    *  画幅 / 清晰度这类不落在片段上的改动也在 payload 里，等点 ✓ 才一起落地。 */
-  payload: { points?: number[]; ranges?: Array<[number, number]>; subs?: Array<{ start: number; end: number; text: string }>; clips?: Clip[]; prev?: Clip[]; ops?: Array<Record<string, unknown>>; ratio?: string; res?: string };
+  payload: { points?: number[]; ranges?: Array<[number, number]>; subs?: Array<{ start: number; end: number; text: string; text2?: string }>; clips?: Clip[]; prev?: Clip[]; ops?: Array<Record<string, unknown>>; ratio?: string; res?: string };
 };
 type Annot = { id: string; t: number; x: number; y: number; text: string; color?: string };
 type TrackHeights = Partial<Record<Track | "vaudio", number>>;
 type TlLinkOpts = { overlay?: boolean; audio?: boolean; text?: boolean; subtitle?: boolean; color?: boolean };
+type MusicHistoryItem = { id: string; title: string; style: string; prompt: string; url: string; dur?: number; at: number };
 type TlData = {
-  tlRes?: string; tlSub?: SubStyle; tlSnap?: boolean; tlFit?: "contain" | "cover"; tlTracks?: Partial<Record<Track | "vaudio", boolean>>; tlLock?: Partial<Record<Track, boolean>>; tlMarks?: Mark[]; tlPending?: Pending[]; tlSugs?: Sug[];
+  tlRes?: string; tlFps?: ProjectFps; tlSub?: SubStyle; tlSnap?: boolean; tlFit?: "contain" | "cover"; tlTracks?: Partial<Record<Track | "vaudio", boolean>>; tlLock?: Partial<Record<Track, boolean>>; tlMarks?: Mark[]; tlPending?: Pending[]; tlSugs?: Sug[];
+  tlMusicHistory?: MusicHistoryItem[];
   /** P0：主轨磁吸 / 自动吸附(沿用 tlSnap) / 主轨联动 三个独立开关 */
   tlMagnet?: boolean; tlLink?: boolean; tlLinkOpts?: TlLinkOpts;
   tlTrackH?: TrackHeights; tlTimelineH?: number; tlQuickH?: number; tlSideW?: number;
@@ -267,7 +273,7 @@ function applySug(clips: Clip[], s: Sug): Clip[] {
     for (const [a, b] of [...(s.payload.ranges || [])].sort((x, y) => y[0] - x[0])) next = cutRange(next, a, b);
     return next;
   }
-  const subs = (s.payload.subs || []).filter((g) => g.end > g.start).map((g): Clip => ({ id: uid("sub"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 2, order: 9999, type: "subtitle", text: g.text, start: r3s(g.start), end: r3s(g.end) }));
+  const subs = (s.payload.subs || []).filter((g) => g.end > g.start).map((g): Clip => ({ id: uid("sub"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 2, order: 9999, type: "subtitle", text: g.text, ...(g.text2 ? { text2: g.text2 } : {}), start: r3s(g.start), end: r3s(g.end) }));
   return normalize([...clips.filter((c) => c.type !== "subtitle"), ...subs]);
 }
 
@@ -279,17 +285,28 @@ const PANELS = [
 type Panel = typeof PANELS[number][0];
 type EditSession = { sel: Set<string>; t: number; pps: number; io: IO | null; loop: boolean; tool: Tool; left: number; vol?: number; panel?: Panel; heights?: Record<string, number>; tlH?: number; sideW?: number };
 
-/** 主轨联动设置弹层：独立多选 + 确定 / 取消（取消不改原始设置，确定一次性应用） */
+/** 主轨联动设置弹层：5 项独立多选（画中画 / 音频 / 文字 / 字幕 / 调色）+ 确定 / 取消 */
 function LinkSettingsPopup({ initial, onApply, close }: { initial: Required<TlLinkOpts>; onApply: (v: TlLinkOpts) => void; close: () => void }) {
-  const [d, setD] = useState({ overlay: initial.overlay !== false, audio: initial.audio !== false, text: initial.text !== false, subtitle: initial.subtitle !== false });
-  const items: Array<[keyof typeof d, string, IconName]> = [["overlay", "画中画", "layers"], ["audio", "音频", "audio"], ["text", "文字", "edit"], ["subtitle", "字幕", "text"]];
+  const [d, setD] = useState({
+    overlay: initial.overlay !== false,
+    audio: initial.audio !== false,
+    text: initial.text !== false,
+    subtitle: initial.subtitle !== false,
+    color: initial.color !== false,
+  });
+  const items: Array<[keyof typeof d, string, IconName]> = [
+    ["overlay", "画中画", "layers"],
+    ["audio", "音频", "audio"],
+    ["text", "文字", "edit"],
+    ["subtitle", "字幕", "text"],
+    ["color", "调色", "palette"],
+  ];
   return <div className="tle-menu tle-linkpop tle-linkmenu" data-tl-linkmenu>
     <div className="mh">主轨联动设置</div>
     <p className="tle-linkpop-desc">主轨片段移动或删除时，勾选的片段会随之一起移动或删除；锁定轨道始终不受影响。</p>
     <div className="tle-linkpop-grid">
       {items.map(([k, label, icon]) => <button key={k} type="button" className={"tle-linkpick" + (d[k] ? " on" : "")} data-linkopt={k} aria-pressed={!!d[k]} title={d[k] ? label + "：随主轨联动" : label + "：不联动"} onClick={() => setD((prev) => ({ ...prev, [k]: !prev[k] }))}>
         <span className="tle-linkpick-ic"><Icon name={icon} size="s" /></span><span>{label}</span></button>)}
-      <button type="button" className="tle-linkpick soon" data-linkopt="color" disabled title="独立调色轨即将上线"><span className="tle-linkpick-ic"><Icon name="sparkle" size="s" /></span><span>调色</span><em>即将上线</em></button>
     </div>
     <div className="tle-linkpop-foot">
       <button type="button" className="pill" data-linkopt-cancel onClick={close}>取消</button>
@@ -303,9 +320,14 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const saving = useS((s) => s.saving);
   const clips = useMemo(() => (node.clips || []) as Clip[], [node.clips]);
   const meta = ((node.data as TlData | undefined) || {}) as TlData;
-  const ratio = (RATIOS as readonly string[]).includes(String(node.ratio)) ? String(node.ratio) : "16:9";
+  const rawRatio = String(node.ratio || "16:9");
+  const ratio = /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(rawRatio) ? rawRatio : "16:9";
+  const fps = normalizeFps(meta.tlFps);
   const explicitRes = (RESES as readonly string[]).includes(String(meta.tlRes)) ? String(meta.tlRes) : "";
-  const subStyle: SubStyle = { size: meta.tlSub?.size || "m", pos: meta.tlSub?.pos || "bottom" };
+  const subStyle: SubStyle = {
+    size: "m", pos: "bottom", preset: "default", lang: "auto", bilingual: false, bilingualLang: "en",
+    ...(meta.tlSub || {}),
+  };
   const snapOn = meta.tlSnap !== false;
   const magnetOn = meta.tlMagnet !== false;
   const linkOn = meta.tlLink !== false;
@@ -313,7 +335,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const fit = meta.tlFit === "cover" ? "cover" : "contain";
   const [lit, setLit] = useState<Record<string, number>>({});
   const hidden = useMemo(() => (meta.tlTracks || {}) as Partial<Record<Track | "vaudio", boolean>>, [meta.tlTracks]);
-  const hideKey = (hidden.video ? 1 : 0) + (hidden.audio ? 2 : 0) + (hidden.subtitle ? 4 : 0) + (hidden.overlay ? 8 : 0) + (hidden.vaudio ? 16 : 0);
+  const hideKey = (hidden.video ? 1 : 0) + (hidden.audio ? 2 : 0) + (hidden.subtitle ? 4 : 0) + (hidden.overlay ? 8 : 0) + (hidden.vaudio ? 16 : 0) + (hidden.text ? 32 : 0) + (hidden.color ? 64 : 0);
   const studio = full && !dock;
   const initial = useRef(session?.current).current;
   const initPanel = (PANELS.some(([k]) => k === (initial?.panel || meta.tlPanel)) ? (initial?.panel || meta.tlPanel) : "media") as Panel;
@@ -337,6 +359,18 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const [annots, setAnnots] = useState<Annot[]>((meta.tlAnnote || []) as Annot[]);
   const [activeAnnot, setActiveAnnot] = useState<string | null>(null);
   const [audioTab, setAudioTab] = useState<"lib" | "music">("lib");
+  const [musicSubTab, setMusicSubTab] = useState<"gen" | "history">("gen");
+  const [musicScope, setMusicScope] = useState<"entire" | "selected">("entire");
+  const [musicMood, setMusicMood] = useState("");
+  const [musicStyle, setMusicStyle] = useState("电影史诗");
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [subTab, setSubTab] = useState<"sub" | "style">("sub");
+  const [subCat, setSubCat] = useState<SubCategory>("all");
+  const [textTab, setTextTab] = useState<"preset" | "style">("preset");
+  const [textCat, setTextCat] = useState<TextCategory>("all");
+  const [customRatioOpen, setCustomRatioOpen] = useState(() => !(["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"].includes(ratio)));
+  const [customW, setCustomW] = useState(() => String(parseRatio(ratio)[0]));
+  const [customH, setCustomH] = useState(() => String(parseRatio(ratio)[1]));
   const [textPreset, setTextPreset] = useState("default");
   /** 属性面板分组（参考 LibTV）：视频 / 音频 / 色彩 / 变速 */
   const [propTab, setPropTab] = useState<"video" | "audio" | "color" | "speed">("video");
@@ -416,7 +450,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const total = useMemo(() => totalOf(visible), [visible]);
   const tracks = useMemo(() => ({
     video: place(visRaw, "video"), audio: place(visRaw, "audio"),
-    overlay: place(visRaw, "overlay"), text: place(visRaw, "text"), subtitle: place(visRaw, "subtitle"),
+    overlay: place(visRaw, "overlay"), text: place(visRaw, "text"), subtitle: place(visRaw, "subtitle"), color: place(visRaw, "color"),
   }), [visRaw]);
   const [viewWidth, setViewWidth] = useState(node.w);
   useLayoutEffect(() => {
@@ -1058,8 +1092,9 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     try {
       const audio = await mixToWav(visible, total, (u) => resolveMediaUrl(store.backend, u));
       if (!audio) { store.toast("时间线里没有声音，生成不了字幕"); return; }
+      const langEntry = SUBTITLE_LANGS.find((l) => l.id === subStyle.lang) || SUBTITLE_LANGS[0];
       setBusy("正在转写成字幕…");
-      const r = await transcribeSegments(audio, "zh");
+      const r = await transcribeSegments(audio, langEntry.asrCode || "zh");
       if (!r.ok || !r.segments.length) { store.toast(r.error || "没有转写出字幕", 6000); return; }
       // 模型给的时间偶尔太短（一两个字 0.3 秒）：每条至少按字数留够阅读时间，往后顺延但不压到下一条
       const segs = r.segments.map((g) => ({ ...g })).sort((a, b) => a.start - b.start);
@@ -1069,11 +1104,36 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         if (next && next.start < g.end) next.start = g.end;
         g.start = Math.round(Math.min(g.start, total) * 100) / 100; g.end = Math.round(Math.min(Math.max(g.end, g.start + 0.3), total) * 100) / 100;
       });
-      const subs = segs.filter((g) => g.end > g.start).map((g) => ({ start: g.start, end: g.end, text: g.text }));
+      const subs: Array<{ start: number; end: number; text: string; text2?: string }> = segs.filter((g) => g.end > g.start).map((g) => ({ start: g.start, end: g.end, text: g.text }));
       if (!subs.length) { store.toast("没有转写出字幕", 6000); return; }
+      if (subStyle.bilingual) {
+        setBusy("正在翻译双语字幕…");
+        try {
+          const translated = await translateSubtitlesBatch(subs.map((x) => x.text), subStyle.bilingualLang || "en");
+          subs.forEach((s, i) => { if (translated[i]) s.text2 = translated[i]; });
+        } catch (err) {
+          store.toast("双语翻译未完成，已保留原字幕：" + (err instanceof Error ? err.message : "未知错误"), 5000);
+        }
+      }
       addSugs([{ kind: "subs", label: `自动字幕 · ${subs.length} 条`, from: 0, to: total, payload: { subs } }]);
     } catch (e) { store.toast("自动字幕失败：" + (e instanceof Error ? e.message : "未知错误")); }
     finally { setBusy(null); }
+  };
+  const translateExistingSubs = async () => {
+    const list = tracks.subtitle;
+    if (!list.length) { store.toast("字幕轨还没有内容"); return; }
+    if (locked.subtitle) { store.toast("请先解锁字幕轨"); return; }
+    setBusy("正在生成双语译文…");
+    try {
+      const translated = await translateSubtitlesBatch(list.map((p) => String(p.clip.text || "")), subStyle.bilingualLang || "en");
+      const map = new Map<string, string>();
+      list.forEach((p, i) => { if (translated[i]) map.set(p.clip.id, translated[i]); });
+      commit(clips.map((c) => (map.has(c.id) ? { ...c, text2: map.get(c.id) } : c)), { relink: false });
+      setMeta({ tlSub: { ...subStyle, bilingual: true } });
+      store.toast(`已完成 ${map.size} 条双语字幕翻译`);
+    } catch (e) {
+      store.toast("双语翻译失败：" + (e instanceof Error ? e.message : "未知错误"), 6000);
+    } finally { setBusy(null); }
   };
   const openSmart = (mode: "rough" | "speech") => {
     if (meta.tlPending?.some((p) => store.state.runtime[p.nodeId])) { store.toast("请等待重拍完成"); return; }
@@ -1135,16 +1195,175 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     <button className="mi" data-tl="mark" disabled={!total} onClick={() => { close(); addMark(); }}><span className="ic"><Icon name="tag" size="s" /></span>在播放头加标记<span className="k">⇧M</span></button>
     {marks.length ? <button className="mi" data-tl="mark-clear" onClick={() => { close(); setMeta({ tlMarks: [] }); }}><span className="ic"><Icon name="x" size="s" /></span>清除全部 {marks.length} 个标记</button> : null}
   </div>, "up");
-  /** 时间线右下角独立智能剪辑助手入口：与快捷工具区分，只接已实现能力，自然语言执行 P2 */
-  const assistantMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <div className="tle-menu tle-assistant-menu" data-tl-assistant>
-    <div className="mh">智能剪辑助手</div>
-    <p className="tle-assistant-note">选择下面的快捷工具，完成粗剪、口播处理、字幕或分割；更多智能剪辑能力即将上线。</p>
-    <button className="mi" data-assistant="rough" disabled={!!busy || !total} onClick={() => { close(); openSmart("rough"); }}><span className="ic"><Icon name="scissors" size="s" /></span><span className="tle-mi-t">智能粗剪<span className="d">识别切镜和停顿，试听后批量应用</span></span></button>
-    <button className="mi" data-assistant="speech" disabled={!!busy || !total} onClick={() => { close(); openSmart("speech"); }}><span className="ic"><Icon name="mic" size="s" /></span><span className="tle-mi-t">口播自动处理<span className="d">转写字幕、筛选语气词 / 重复句 / 停顿</span></span></button>
-    <button className="mi" data-assistant="subs" disabled={!!busy || !total} onClick={() => { close(); void aiSubs(); }}><span className="ic"><Icon name="text" size="s" /></span><span className="tle-mi-t">自动字幕<span className="d">整条时间线的人声转成带时间的字幕</span></span></button>
-    <button className="mi" data-assistant="smart-split" disabled={!!busy || !total} onClick={() => { close(); void smartSplit(); }}><span className="ic"><Icon name="split" size="s" /></span><span className="tle-mi-t">智能分割<span className="d">按镜头切换点直接切开（可撤销）</span></span></button>
-    <div className="tle-menu-foot">更多智能剪辑能力即将上线。</div>
+  const musicHistory: MusicHistoryItem[] = useMemo(() => (Array.isArray(meta.tlMusicHistory) ? meta.tlMusicHistory : []), [meta.tlMusicHistory]);
+  const addMusicClipToTrack = (item: MusicHistoryItem, scope: "entire" | "selected" = musicScope) => {
+    if (locked.audio || hidden.audio) { store.toast("请先显示并解锁音频轨"); return; }
+    keepTrack("audio");
+    const targetSpan = scope === "selected" && selPlaced ? { start: selPlaced.start, dur: Math.max(1, selPlaced.end - selPlaced.start) } : { start: 0, dur: Math.max(5, total || item.dur || 30) };
+    const dur = Math.max(1, Math.min(item.dur || targetSpan.dur, targetSpan.dur));
+    const raw: Clip = {
+      id: uid("bgm"), sourceNodeId: "", url: item.url, mediaKind: "audio",
+      inPoint: 0, outPoint: r3s(dur), srcDur: item.dur || undefined,
+      order: 9999, start: r3s(targetSpan.start), title: item.title || "智能配乐",
+      volume: 0.75, duck: 0.25, independent: scope === "entire",
+    };
+    const c = scope === "entire" ? raw : withLinkOwner(raw, clips, place(clips, "video"));
+    commit([...clips, c]);
+    setSel(new Set([c.id]));
+    store.toast(`已加入音频轨：${raw.title}（已开启人声自动压低）`);
+  };
+  const generateSmartMusic = async () => {
+    if (busy) return;
+    if (!total) { store.toast("请先在时间线添加视频或图片素材"); return; }
+    const targetDur = musicScope === "selected" && selPlaced ? Math.max(10, Math.round(selPlaced.end - selPlaced.start)) : Math.max(10, Math.min(180, Math.round(total)));
+    setBusy("正在分析视频内容与节奏…");
+    try {
+      const titles = tracks.video.map((p, i) => `镜头${i + 1}(${(p.end - p.start).toFixed(1)}s): ${p.clip.title || "画面"}`).slice(0, 12).join("；");
+      const subText = tracks.subtitle.map((p) => p.clip.text || "").filter(Boolean).slice(0, 10).join(" / ");
+      let musicPrompt = [musicStyle, musicMood.trim()].filter(Boolean).join("，") || "电影感纯音乐配乐，情绪递进，节奏清晰";
+      try {
+        const llmRes = await fetch("/api/canvas-llm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            prompt: `请根据以下视频时间线内容，写一段 30-60 字的纯音乐配乐生成提示词（可直接用于 AI 音乐模型，包含风格、乐器、节奏与情绪，不要歌词）：\n风格偏好：${musicStyle}\n补充要求：${musicMood || "无"}\n视频时长：${targetDur}秒\n画面结构：${titles}\n字幕摘录：${subText || "无"}`,
+            system_prompt: "你是影视配乐总监，只输出简洁的纯音乐配乐提示词本身。",
+          }),
+        });
+        if (llmRes.ok) {
+          const llmData = await llmRes.json().catch(() => ({}));
+          const drafted = String(llmData?.text || llmData?.content || llmData?.output || "").trim();
+          if (drafted) musicPrompt = drafted;
+        }
+      } catch { /* LLM 不可用时直接用风格描述 */ }
+
+      setBusy("正在生成智能配乐…");
+      const audioModels = (store.state.models || []).filter((m) => m.kind === "audio");
+      const pickedModel = audioModels.find((m) => /suno|flowmusic|ai-music|seed-audio/i.test(m.id))?.id || audioModels[0]?.id || "suno";
+      const title = `${node.text || "视频"} · ${musicStyle}配乐`;
+      const res = await fetch("/api/canvas-audio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: pickedModel,
+          prompt: musicPrompt,
+          style: musicStyle,
+          title,
+          instrumental: true,
+          duration: targetDur,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || data?.error || `配乐生成失败（${res.status}）`);
+      const urls: string[] = Array.isArray(data?.urls) ? data.urls : (data?.url ? [data.url] : (Array.isArray(data?.items) ? data.items.map((x: { url?: string }) => x?.url).filter(Boolean) : []));
+      const audioUrl = String(urls[0] || "").trim();
+      if (!audioUrl) throw new Error("配乐接口未返回可用音频地址");
+      const item: MusicHistoryItem = { id: uid("mus"), title, style: musicStyle, prompt: musicPrompt, url: audioUrl, dur: Number(data?.duration) || targetDur, at: Date.now() };
+      setMeta({ tlMusicHistory: [item, ...musicHistory].slice(0, 30) });
+      addMusicClipToTrack(item, musicScope);
+      setMusicSubTab("history");
+    } catch (err) {
+      store.toast("智能配乐失败：" + (err instanceof Error ? err.message : "未知错误"), 6000);
+    } finally { setBusy(null); }
+  };
+
+  type SepMode = "extract" | "stems" | "vocals" | "accompaniment";
+  const canSeparateVideo = !!(selOne && selOne.mediaKind === "video" && selOne.url && !isLocked(selOne) && (trackOf(selOne) === "video" || trackOf(selOne) === "overlay"));
+  const separateAudio = async (mode: SepMode = "extract") => {
+    if (!selOne || !canSeparateVideo) { store.toast("请选择尚未锁定的视频片段"); return; }
+    if (locked.audio) { store.toast("请先解锁音频轨"); return; }
+    if (mode === "extract" && selOne.audioSeparated) { store.toast("该视频已分离原声，可在「高级选项」中拆分人声与伴奏"); return; }
+    const p = tracks[trackOf(selOne)].find((x) => x.clip.id === selOne.id);
+    if (!p) return;
+    const modeLabel = { extract: "提取原声轨", stems: "分离人声与伴奏", vocals: "提取人声", accompaniment: "提取伴奏" }[mode];
+    setBusy(`正在${modeLabel}…`);
+    try {
+      const res = await fetch("/api/timeline/separate-audio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: selOne.url, mode, title: selOne.title || "视频" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      let outTracks: Array<{ role: string; label: string; url: string; duration?: number }> = [];
+      if (res.ok && Array.isArray(data?.tracks) && data.tracks.length) {
+        outTracks = data.tracks;
+      } else if (res.status === 503 && mode === "extract") {
+        // 本机缺 ffmpeg 时，提取原声仍可直接引用源音频流在浏览器无损分离
+        outTracks = [{ role: "original", label: "原声", url: selOne.url, duration: selOne.srcDur }];
+      } else {
+        throw new Error(data?.detail?.message || data?.detail || data?.error || `声音分离失败（${res.status}）`);
+      }
+      keepTrack("audio");
+      const newAudioClips: Clip[] = outTracks.map((tr) => {
+        const raw: Clip = {
+          id: uid("aud"), sourceNodeId: selOne.sourceNodeId, url: tr.url, mediaKind: "audio",
+          inPoint: selOne.inPoint, outPoint: selOne.outPoint, srcDur: tr.duration || selOne.srcDur,
+          speed: selOne.speed, volume: volOf(selOne) > 0 ? volOf(selOne) : 1,
+          fadeIn: selOne.fadeIn, fadeOut: selOne.fadeOut,
+          order: 9999, start: r3s(p.start),
+          title: `${selOne.title || "视频"} · ${tr.label}`,
+          linkOwnerId: trackOf(selOne) === "video" ? selOne.id : selOne.linkOwnerId,
+        };
+        return raw;
+      });
+      const next = [
+        ...clips.map((c) => (c.id === selOne.id ? { ...c, volume: 0, audioSeparated: true } : c)),
+        ...newAudioClips,
+      ];
+      commit(next, { relink: false });
+      setSel(new Set(newAudioClips.map((c) => c.id)));
+      store.toast(`已完成${modeLabel}：已新增 ${newAudioClips.length} 条独立音频并静音原视频 · 撤销`, 4500, () => store.undo());
+    } catch (err) {
+      store.toast(err instanceof Error ? err.message : "声音分离失败", 6000);
+    } finally { setBusy(null); }
+  };
+  const openSoundSepMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <div className="tle-menu tle-sep-menu" data-tl-soundsep>
+    <div className="mh">声音分离高级选项</div>
+    <button className="mi" data-sep-mode="extract" disabled={!canSeparateVideo || !!busy} onClick={() => { close(); void separateAudio("extract"); }}>
+      <span className="ic"><Icon name="audio" size="s" /></span>
+      <span className="tle-mi-t">提取原声轨<span className="d">将视频自带音轨无损拆到独立音频轨并静音原画面</span></span>
+    </button>
+    <button className="mi" data-sep-mode="stems" disabled={!canSeparateVideo || !!busy} onClick={() => { close(); void separateAudio("stems"); }}>
+      <span className="ic"><Icon name="split" size="s" /></span>
+      <span className="tle-mi-t">分离人声与伴奏<span className="d">同时生成「人声轨」和「伴奏轨」两条独立音频</span></span>
+    </button>
+    <button className="mi" data-sep-mode="vocals" disabled={!canSeparateVideo || !!busy} onClick={() => { close(); void separateAudio("vocals"); }}>
+      <span className="ic"><Icon name="mic" size="s" /></span>
+      <span className="tle-mi-t">仅提取人声<span className="d">保留对白/旁白频段并降噪，剥离背景音</span></span>
+    </button>
+    <button className="mi" data-sep-mode="accompaniment" disabled={!canSeparateVideo || !!busy} onClick={() => { close(); void separateAudio("accompaniment"); }}>
+      <span className="ic"><Icon name="volume" size="s" /></span>
+      <span className="tle-mi-t">仅提取伴奏<span className="d">消除中置人声，保留背景音乐与环境音</span></span>
+    </button>
   </div>, "up");
+
+  const executeAgentActions = (actions: TimelineAgentAction[], mode: "auto" | "suggest", summary: string) => {
+    const plan = buildClipsForAgentActions(clips, actions);
+    const label = plan.labels.join(" · ") || summary || "智能剪辑";
+    if (mode === "suggest") {
+      addSugs([{
+        kind: "agent", label, from: 0, to: Math.max(0.5, totalOf(plan.clips)),
+        payload: { clips: plan.clips, prev: clips, ...(plan.ratio ? { ratio: plan.ratio } : {}) },
+      }]);
+      if (plan.subPreset || typeof plan.bilingual === "boolean") {
+        setMeta({ tlSub: { ...subStyle, ...(plan.subPreset ? { preset: plan.subPreset } : {}), ...(typeof plan.bilingual === "boolean" ? { bilingual: plan.bilingual } : {}) } });
+      }
+      if (plan.fps) setMeta({ tlFps: normalizeFps(plan.fps) });
+      return;
+    }
+    if (plan.clips.some((c) => c.type === "color")) keepTrack("color");
+    if (plan.clips.some((c) => c.type === "text")) keepTrack("text");
+    store.snapshot();
+    store.updateNode(node.id, (n) => {
+      const data = { ...((n.data as TlData | undefined) || {}) };
+      if (plan.fps) data.tlFps = normalizeFps(plan.fps);
+      if (plan.subPreset || typeof plan.bilingual === "boolean") {
+        data.tlSub = { ...subStyle, ...(plan.subPreset ? { preset: plan.subPreset } : {}), ...(typeof plan.bilingual === "boolean" ? { bilingual: plan.bilingual } : {}) };
+      }
+      return { ...n, ...(plan.ratio ? { ratio: plan.ratio } : {}), clips: plan.clips, data };
+    });
+    store.toast(`已应用：${label} · 撤销`, 4500, () => store.undo());
+  };
   /* ── 建议：采纳 / 忽略（卡片 120ms 收起，下面的片段按 160ms FLIP 补位） ── */
   const flipFrom = useRef<{ map: Map<string, number>; doc: unknown } | null>(null);
   const captureFlip = () => {
@@ -1328,7 +1547,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const toggleLink = () => setMetaLive({ tlLink: !linkOn });
   const setLinkOpt = (key: keyof TlLinkOpts, value: boolean) => setMetaLive({ tlLinkOpts: { ...linkOpts, [key]: value } });
   /** 当前主轨联动选项（调色没有独立轨道，暂不参与联动） */
-  const activeLinkOpts = { overlay: linkOpts.overlay, audio: linkOpts.audio, text: linkOpts.text, subtitle: linkOpts.subtitle };
+  const activeLinkOpts = { overlay: linkOpts.overlay, audio: linkOpts.audio, text: linkOpts.text, subtitle: linkOpts.subtitle, color: linkOpts.color };
 
   /* ── 复制粘贴 / 智能分割 ── */
   const copySel = () => {
@@ -1395,16 +1614,42 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
 
   /* ── 文字轨 ── */
   const TEXT_DEFAULT = { fontSize: 6, fontWeight: 600, textColor: "#ffffff", strokeColor: "#000000", strokeWidth: 0, bgColor: "#000000", bgAlpha: 0, bgRadius: 8, bgBlur: 0, letterSpacing: 0, lineHeight: 1.3, maxWidth: 80, opacity: 100, align: "center" as const, animIn: "none", animOut: "none", animLoop: "none" };
-  const addText = () => {
+  const addText = (presetId?: string) => {
     if (locked.text || hidden.text) { store.toast("请先显示并解锁文字轨"); return; }
     keepTrack("text");
+    const preset = presetId ? TEXT_PRESETS.find((p) => p.id === presetId) : undefined;
     const at = r3s(Math.min(t, Math.max(0, total - 0.2)));
-    const raw: Clip = { id: uid("txt"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 3, order: 9999, type: "text", text: "双击编辑文字", start: at, end: r3s(at + 3), tf: { x: 0.5, y: 0.5, s: 1, o: 1, r: 0 }, ...TEXT_DEFAULT };
+    const raw: Clip = { id: uid("txt"), sourceNodeId: "", url: "", mediaKind: "video", inPoint: 0, outPoint: 3, order: 9999, type: "text", text: preset ? preset.sample : "双击编辑文字", start: at, end: r3s(at + 3), tf: { x: 0.5, y: 0.5, s: 1, o: 1, r: 0 }, ...TEXT_DEFAULT, ...(preset ? preset.patch : {}) };
+    const c = withLinkOwner(raw, clips, place(clips, "video"));
+    commit([...clips, c]); setSel(new Set([c.id]));
+    if (preset) setTextPreset(preset.id);
+  };
+  const applyTextPreset = (presetId: string) => {
+    const preset = TEXT_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setTextPreset(preset.id);
+    if (selOne?.type === "text" && !isLocked(selOne)) {
+      patchSel(preset.patch, true);
+    } else {
+      addText(preset.id);
+    }
+  };
+
+  const addColorClip = (name = "调色片段", grade: ColorGrade = {}) => {
+    if (locked.color || hidden.color) { store.toast("请先显示并解锁调色轨"); return; }
+    keepTrack("color");
+    const mainAt = tracks.video.find((p) => t >= p.start && t < p.end) || tracks.video[0];
+    const start = mainAt ? mainAt.start : r3s(Math.max(0, t));
+    const end = mainAt ? mainAt.end : r3s(start + Math.max(3, total > 0 ? total - start : 3));
+    const raw: Clip = {
+      id: uid("col"), sourceNodeId: "", url: "", mediaKind: "video",
+      inPoint: 0, outPoint: Math.max(0.5, end - start), order: 9999,
+      type: "color", title: name, start: r3s(start), end: r3s(Math.max(start + 0.5, end)),
+      color: { ...grade, presetName: name },
+    };
     const c = withLinkOwner(raw, clips, place(clips, "video"));
     commit([...clips, c]); setSel(new Set([c.id]));
   };
-
-  /* ── 预览标注 ── */
   const saveAnnots = (next: Annot[]) => { setAnnots(next); setMetaLive({ tlAnnote: next.length ? next : undefined }); };
   const addAnnotAt = (x: number, y: number) => {
     const a: Annot = { id: uid("an"), t: r3s(t), x: Math.round(x * 1000) / 1000, y: Math.round(y * 1000) / 1000, text: "" };
@@ -1579,7 +1824,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     addEventListener("pointermove", move); addEventListener("pointerup", up);
   };
   const zoomMon = (v: number) => { const x = Math.max(50, Math.min(200, Math.round(v))); setMonZoom(x); setMetaLive({ tlZoom: x }); };
-  const openLinkMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <LinkSettingsPopup initial={{ overlay: linkOpts.overlay !== false, audio: linkOpts.audio !== false, text: linkOpts.text !== false, subtitle: linkOpts.subtitle !== false, color: false }} close={close} onApply={(next) => setMetaLive({ tlLinkOpts: next })} />, "up");
+  const openLinkMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <LinkSettingsPopup initial={{ overlay: linkOpts.overlay !== false, audio: linkOpts.audio !== false, text: linkOpts.text !== false, subtitle: linkOpts.subtitle !== false, color: linkOpts.color !== false }} close={close} onApply={(next) => setMetaLive({ tlLinkOpts: next })} />, "up");
   // React 的 onWheel 挂在 passive 监听上，preventDefault 不生效还会刷警告；改由下面这条原生非 passive 监听负责阻止页面滚动
   useEffect(() => {
     const el = mon.current; if (!el) return;
@@ -1984,7 +2229,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       : fmt(i * unit).replace(/\.0$/, "");
     return <span key={i} className={"tle-tick" + (frameMode && i % 3 !== 0 ? " sub" : "")} style={{ left: LAB + i * unit * pps }}>{label}</span>;
   }), [firstTick, lastTick, unit, pps, frameMode]);
-  const [w, h] = ratio.split(":").map(Number); const out = frameSize(ratio, res);
+  const [w, h] = parseRatio(ratio); const out = frameSize(ratio, res);
   // 同时按容器宽、容器高与项目画幅算显示区域：画布完整放入预览框，不再只按宽度撑开导致上下被裁切
   const fitBox = (() => {
     if (!monSize.w || !monSize.h || !w || !h) return null;
@@ -2009,17 +2254,17 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     store.patchGen(made.id, (g) => ({ params: { ...g.params, res, ratio } as typeof g.params }));
     store.addNodes([made], [], { select: true }); ctl.focusNode(made.id);
   };
-  /** 用到画中画 / 变换 / 关键帧时：浏览器逐帧合成 MP4（后端 ffmpeg 渲染不了这些） */
-  const composite = needsCompositor(visible);
+  /** 用到画中画 / 变换 / 关键帧 / 扩展转场 / 样式字幕 / 非 30fps 时：浏览器逐帧合成 MP4 */
+  const composite = needsCompositor(visible, { subStyle, fps });
   const browserMp4 = async (label: string, size = out) => {
     setBusy(label + "…");
-    return exportMp4Browser(visible, size, (u) => resolveMediaUrl(store.backend, u), { subStyle, fit, onProgress: (f, step) => setBusy(`${label}：${step} ${Math.round(f * 100)}%`) });
+    return exportMp4Browser(visible, size, (u) => resolveMediaUrl(store.backend, u), { subStyle, fit, fps, onProgress: (f, step) => setBusy(`${label}：${step} ${Math.round(f * 100)}%`) });
   };
   /** 浏览器录 WebM 放回画布：MP4 这条路走不通时（本机没 ffmpeg）的退路，链路本身没改 */
   const recordCanvasWebM = async () => {
     setBusy("合成到画布…");
     try {
-      const blob = await recordWebM(visible, out, (u) => resolveMediaUrl(store.backend, u), (f) => setBusy(`合成到画布… ${Math.round(f * 100)}%`), subStyle);
+      const blob = await recordWebM(visible, out, (u) => resolveMediaUrl(store.backend, u), (f) => setBusy(`合成到画布… ${Math.round(f * 100)}%`), subStyle, fps);
       const file = new File([blob], (node.text || "剪辑时间线") + ".webm", { type: blob.type || "video/webm" });
       const had = new Set(store.state.doc.nodes.map((n) => n.id));
       await addFiles(store, [file], { x: node.x + node.w + 120 + 200, y: node.y + 160 });
@@ -2076,7 +2321,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         store.toast("已导出 MP4：" + r.relativePath.split("/").pop() + (r.subtitlesDropped ? "（本机 ffmpeg 不支持字幕，字幕没有烧进去）" : "") + "，导出文件夹已在访达中打开", 6000);
       } else {
         setBusy("导出 WebM…");
-        const blob = await recordWebM(visible, out, (u) => resolveMediaUrl(store.backend, u), (f) => setBusy(`导出 WebM… ${Math.round(f * 100)}%`), subStyle);
+        const blob = await recordWebM(visible, out, (u) => resolveMediaUrl(store.backend, u), (f) => setBusy(`导出 WebM… ${Math.round(f * 100)}%`), subStyle, fps);
         downloadTimelineBlob(blob, novaiName("webm")); store.toast("已导出 WebM");
       }
     } catch (err) {
@@ -2166,14 +2411,32 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (selOne && selOne.type === "subtitle") {
       const st = Number(selOne.start) || 0; const en = Number(selOne.end) || st + 1;
       return <>
-        <div className="tle-side-hd"><span className="tle-kind">字幕</span><b>{(selOne.text || "字幕").slice(0, 24)}</b><span className="tle-dim tnum">{fmtTC(st)} – {fmtTC(en)}</span></div>
-        {sec("文字", <textarea className="tle-ta" data-tl="subtext" rows={3} value={selOne.text || ""} placeholder="输入字幕文字" onFocus={() => store.snapshot()} onChange={(e) => patchSel({ text: e.target.value })} />)}
+        <div className="tle-side-hd"><span className="tle-kind">字幕</span><b>{(selOne.text || "字幕").slice(0, 24)}</b><span className="tle-dim tnum">{fmtTC(st, fps)} – {fmtTC(en, fps)}</span></div>
+        {sec("文字", <>
+          <textarea className="tle-ta" data-tl="subtext" rows={3} value={selOne.text || ""} placeholder="输入字幕文字" onFocus={() => store.snapshot()} onChange={(e) => patchSel({ text: e.target.value })} />
+          {subStyle.bilingual ? <textarea className="tle-ta" data-tl="subtext2" rows={2} value={selOne.text2 || ""} placeholder="双语第二行译文" onFocus={() => store.snapshot()} onChange={(e) => patchSel({ text2: e.target.value })} /> : null}
+        </>)}
         {sec("时间", <>
           {field("开始", Math.round(st * 10) / 10, (v) => patchSel({ start: v, end: Math.max(v + 0.1, en) }), { min: 0, max: 3600, step: 0.1, unit: "秒", key: "substart" })}
           {field("结束", Math.round(en * 10) / 10, (v) => patchSel({ end: Math.max(st + 0.1, v) }), { min: 0.1, max: 3600, step: 0.1, unit: "秒", key: "subend" })}
         </>)}
         {sec("字幕样式", subStyleRows)}
         <div className="tle-side-acts">{delBtn}</div>
+      </>;
+    }
+    if (selOne && selOne.type === "color") {
+      const st = Number(selOne.start) || 0; const en = Number(selOne.end) || st + 3;
+      return <>
+        <div className="tle-side-hd"><span className="tle-kind">调色片段</span><b>{selOne.title || selOne.color?.presetName || "调色"}</b><span className="tle-dim tnum">{fmtTC(st, fps)} – {fmtTC(en, fps)}</span></div>
+        {sec("名称", <input className="tle-input" data-tl="color-title" value={selOne.title || ""} placeholder="调色片段" onFocus={() => store.snapshot()} onChange={(e) => patchSel({ title: e.target.value })} />)}
+        {sec("时间", <>
+          {field("开始", Math.round(st * 10) / 10, (v) => patchSel({ start: v, end: Math.max(v + 0.1, en) }), { min: 0, max: 3600, step: 0.1, unit: "秒", key: "colstart" })}
+          {field("结束", Math.round(en * 10) / 10, (v) => patchSel({ end: Math.max(st + 0.1, v) }), { min: 0.1, max: 3600, step: 0.1, unit: "秒", key: "colend" })}
+        </>)}
+        <div className="tle-side-acts">
+          <button className="pill strong" onClick={() => pickPanel("color")}><Icon name="palette" size="xs" />调整调色参数</button>
+          {delBtn}
+        </div>
       </>;
     }
     if (selOne && selOne.type === "text") {
@@ -2440,9 +2703,10 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     ...(visibleTrack("audio") ? [{ t: "audio" as const, label: "音频", icon: "volume" as const, h: rowH("audio", quick ? 28 : full && !dock ? 40 : 34), addTip: "添加配乐 / 配音" }] : []),
     ...(visibleTrack("text") ? [{ t: "text" as const, label: "文字", icon: "edit" as const, h: rowH("text", quick ? 24 : full && !dock ? 30 : 28), addTip: "在播放头处添加文字" }] : []),
     ...(visibleTrack("subtitle") ? [{ t: "subtitle" as const, label: "字幕", icon: "text" as const, h: rowH("subtitle", quick ? 22 : full && !dock ? 28 : 26), addTip: "在播放头处加字幕" }] : []),
+    ...(visibleTrack("color") ? [{ t: "color" as const, label: "调色", icon: "palette" as const, h: rowH("color", quick ? 22 : full && !dock ? 28 : 26), addTip: "在播放头处添加调色片段" }] : []),
   ];
   /** 底部工具栏「轨道显示」菜单：展开全部轨道 / 逐个保留空轨（用户明确保留的空轨写入数据，刷新后仍在） */
-  const TRACK_MENU: Array<[Track | "vaudio", string]> = [["vaudio", "原声"], ["overlay", "画中画"], ["audio", "音频"], ["text", "文字"], ["subtitle", "字幕"]];
+  const TRACK_MENU: Array<[Track | "vaudio", string]> = [["vaudio", "原声"], ["overlay", "画中画"], ["audio", "音频"], ["text", "文字"], ["subtitle", "字幕"], ["color", "调色"]];
   const tracksMenu = (e: React.MouseEvent) => openPop(e.currentTarget as HTMLElement, (close) => <div className="tle-menu tle-tracksmenu" data-tl-tracksmenu>
     <div className="mh">轨道显示</div>
     <button className="mi" data-trackopt="all" onClick={() => { close(); setMeta({ tlShowAll: !showAllTracks }); }}><span className="ic"><Icon name={showAllTracks ? "check" : "x"} size="s" /></span><span className="tle-mi-t">展开全部轨道<span className="d">同时显示画面 / 原声 / 画中画 / 音频 / 文字 / 字幕</span></span><span className="k">{showAllTracks ? "已展开" : "自动收纳"}</span></button>
@@ -2453,6 +2717,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (tr !== "video" && tr !== "vaudio" && !keepTracks[tr]) keepTrack(tr);
     if (tr === "subtitle") { addSub(); return; }
     if (tr === "text") { addText(); return; }
+    if (tr === "color") { addColorClip("调色片段", {}); return; }
     if (tr === "video") { openPop(el, () => <div className="tle-menu"><div className="mh">添加到画面轨</div>
       {ADD_KINDS.filter((x) => x.k === "video" || x.k === "image").map((x) => <button key={x.k} className="mi" data-add={x.k} onClick={(ev) => addMenu({ currentTarget: ev.currentTarget }, x.k)}><span className="ic"><Icon name={x.icon} size="s" /></span><span className="tle-mi-t">{x.label}<span className="d">{x.d}</span></span></button>)}
     </div>, "down"); return; }
@@ -2472,17 +2737,81 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     if (!studio) return side;
     if (panel === "media") return sourcePanel(false);
     if (panel === "inspect") return side;
-    if (panel === "caption") return <>
-      <div className="tle-side-acts"><button className="pill strong" data-tl="add-sub" onClick={addSub}><Icon name="plus" size="xs" />添加字幕</button>
-        <button className="pill" disabled={!total || !!busy || !!locked.subtitle} onClick={() => void aiSubs()}><Icon name="sparkle" size="xs" />自动识别</button></div>
-      {selOne?.type === "subtitle" ? side : sec("字幕样式", subStyleRows, <span className="tle-dim">整轨生效</span>)}
-      {tracks.subtitle.map((p) => <button key={p.clip.id} className="tle-sub-row" onClick={() => { setSel(new Set([p.clip.id])); seekNow(p.start); }}>
-        <time>{fmtTC(p.start)}</time>{p.clip.text}</button>)}
-    </>;
+    if (panel === "caption") {
+      const filteredSubs = SUBTITLE_PRESETS.filter((p) => subCat === "all" || p.category === subCat);
+      return <div className="tle-panel-stack" data-tl-caption-panel>
+        <div className="tle-subtabs" role="tablist" aria-label="字幕分区">
+          <button type="button" role="tab" aria-selected={subTab === "sub"} data-subtab="sub" className={subTab === "sub" ? "on" : ""} onClick={() => setSubTab("sub")}>字幕</button>
+          <button type="button" role="tab" aria-selected={subTab === "style"} data-subtab="style" className={subTab === "style" ? "on" : ""} onClick={() => setSubTab("style")}>样式</button>
+        </div>
+        {subTab === "sub" ? <>
+          <div className="tle-kv-row">
+            <span>语言</span>
+            <select className="tle-sel" data-tl="sub-lang" aria-label="字幕语言" value={subStyle.lang || "auto"} onChange={(e) => setMeta({ tlSub: { ...subStyle, lang: e.target.value } })}>
+              {SUBTITLE_LANGS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+            </select>
+          </div>
+          <div className="tle-kv-row">
+            <span>双语字幕</span>
+            <button type="button" role="switch" aria-checked={!!subStyle.bilingual} data-tl="sub-bilingual" className={"tle-switch" + (subStyle.bilingual ? " on" : "")}
+              onClick={() => setMeta({ tlSub: { ...subStyle, bilingual: !subStyle.bilingual } })}><i /></button>
+          </div>
+          {subStyle.bilingual ? <div className="tle-kv-row">
+            <span>译文语言</span>
+            <select className="tle-sel" data-tl="sub-bilingual-lang" value={subStyle.bilingualLang || "en"} onChange={(e) => setMeta({ tlSub: { ...subStyle, bilingualLang: e.target.value } })}>
+              {BILINGUAL_TARGETS.map((l) => <option key={l.id} value={l.id}>{l.label}</option>)}
+            </select>
+          </div> : null}
+          <div className="tle-cats" role="tablist" aria-label="字幕样式分类">
+            {([["all", "全部"], ["basic", "基础"], ["film", "影视风格"], ["life", "生活种草"]] as Array<[SubCategory, string]>).map(([k2, lb]) =>
+              <button key={k2} type="button" role="tab" aria-selected={subCat === k2} className={subCat === k2 ? "on" : ""} onClick={() => setSubCat(k2)}>{lb}</button>)}
+          </div>
+          <div className="tle-style-grid" data-tl="sub-presets">
+            {filteredSubs.map((p) => {
+              const active = (subStyle.preset || "default") === p.id;
+              return <button key={p.id} type="button" className={"tle-style-card" + (active ? " on" : "")} data-sub-preset={p.id} aria-pressed={active}
+                style={{ background: p.previewBg }}
+                onClick={() => setMeta({ tlSub: { ...subStyle, preset: p.id, color: undefined, strokeColor: undefined, strokeWidth: undefined, bgColor: undefined, bgAlpha: undefined } })}>
+                <span className="tle-style-sample" style={{
+                  fontFamily: p.fontFamily, fontWeight: p.fontWeight, color: p.color,
+                  fontStyle: p.italic ? "italic" : "normal",
+                  letterSpacing: p.letterSpacing ? `${p.letterSpacing}em` : undefined,
+                  background: p.bgColor ? p.bgColor : undefined,
+                  padding: p.bgColor ? "2px 8px" : undefined,
+                  borderRadius: p.bgColor ? "6px" : undefined,
+                  textShadow: p.strokeColor ? `0 0 2px ${p.strokeColor}, 0 1px 4px rgba(0,0,0,.7)` : "0 1px 4px rgba(0,0,0,.75)",
+                }}>{p.label}</span>
+              </button>;
+            })}
+          </div>
+          <div className="tle-side-acts">
+            <button className="pill strong" data-tl="gen-sub" disabled={!total || !!busy || !!locked.subtitle} onClick={() => void aiSubs()}><Icon name="sparkle" size="xs" />生成字幕</button>
+            <button className="pill" data-tl="add-sub" onClick={addSub}><Icon name="plus" size="xs" />添加字幕</button>
+            {tracks.subtitle.length ? <button className="pill" data-tl="translate-subs" disabled={!!busy || !!locked.subtitle} onClick={() => void translateExistingSubs()}>翻译双语</button> : null}
+          </div>
+          {selOne?.type === "subtitle" ? side : null}
+          {tracks.subtitle.map((p) => <button key={p.clip.id} className="tle-sub-row" onClick={() => { setSel(new Set([p.clip.id])); seekNow(p.start); }}>
+            <time>{fmtTC(p.start, fps)}</time>{p.clip.text}{p.clip.text2 ? <span className="tle-sub-t2"> · {p.clip.text2}</span> : null}</button>)}
+        </> : <>
+          {sec("字幕样式（整轨生效）", <>
+            {subStyleRows}
+            {row("文字颜色", <input type="color" className="tle-color" data-tl="sub-color" value={subStyle.color || "#ffffff"} onChange={(e) => setMeta({ tlSub: { ...subStyle, color: e.target.value } })} />)}
+            {row("描边颜色", <input type="color" className="tle-color" data-tl="sub-stroke-color" value={subStyle.strokeColor || "#000000"} onChange={(e) => setMeta({ tlSub: { ...subStyle, strokeColor: e.target.value } })} />)}
+            {field("描边宽度", Number(subStyle.strokeWidth ?? 4), (v) => setMeta({ tlSub: { ...subStyle, strokeWidth: v } }), { min: 0, max: 16, step: 0.5, key: "sub-stroke-w" })}
+            {row("底框颜色", <input type="color" className="tle-color" data-tl="sub-bg-color" value={subStyle.bgColor || "#000000"} onChange={(e) => setMeta({ tlSub: { ...subStyle, bgColor: e.target.value } })} />)}
+            {field("底框透明", Number(subStyle.bgAlpha ?? 0), (v) => setMeta({ tlSub: { ...subStyle, bgAlpha: v } }), { min: 0, max: 100, step: 5, unit: "%", key: "sub-bg-a" })}
+            <div className="tle-side-acts">
+              <button className="pill" onClick={() => setMeta({ tlSub: { size: "m", pos: "bottom", preset: subStyle.preset || "default", lang: subStyle.lang, bilingual: subStyle.bilingual, bilingualLang: subStyle.bilingualLang } })}>恢复预设样式</button>
+            </div>
+          </>)}
+          {selOne?.type === "subtitle" ? side : null}
+        </>}
+      </div>;
+    }
     if (panel === "sound") return <>
-      <div className="tle-lib-tabs tle-audio-tabs">
-        <button aria-pressed={audioTab === "lib"} onClick={() => setAudioTab("lib")}>音频素材</button>
-        <button aria-pressed={audioTab === "music"} onClick={() => setAudioTab("music")}>智能配乐</button>
+      <div className="tle-subtabs tle-audio-tabs">
+        <button type="button" className={audioTab === "lib" ? "on" : ""} aria-pressed={audioTab === "lib"} onClick={() => setAudioTab("lib")}>音频素材</button>
+        <button type="button" className={audioTab === "music" ? "on" : ""} aria-pressed={audioTab === "music"} onClick={() => setAudioTab("music")}>智能配乐</button>
       </div>
       {audioTab === "lib" ? <>
         {selOne && selOne.type !== "text" && selOne.type !== "subtitle" && selOne.mediaKind !== "image" && !isLocked(selOne) &&
@@ -2492,42 +2821,150 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
             {field("淡出", Math.round(fadeOf(selOne).out * 10) / 10, (v) => patchSel({ fadeOut: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "lib-fadeout" })}
           </>)}
         {sourcePanel(true)}
-      </> : <>
-        {sec("智能配乐", <p className="tle-note">智能配乐即将上线。当前可以从音频素材添加配乐，再调节音量、淡入淡出与自动压低完成混音。</p>)}
-        <div className="tle-side-acts">
-          <button className="pill" onClick={() => setAudioTab("lib")}><Icon name="audio" size="xs" />选择音频素材</button>
-          <button className="pill" onClick={upload}><Icon name="upload" size="xs" />上传本地音频</button>
+      </> : <div className="tle-panel-stack tle-music-panel" data-tl-music-panel>
+        <div className="tle-subtabs" role="tablist" aria-label="智能配乐分区">
+          <button type="button" role="tab" aria-selected={musicSubTab === "gen"} className={musicSubTab === "gen" ? "on" : ""} onClick={() => setMusicSubTab("gen")}>生成配乐</button>
+          <button type="button" role="tab" aria-selected={musicSubTab === "history"} className={musicSubTab === "history" ? "on" : ""} onClick={() => setMusicSubTab("history")}>生成历史{musicHistory.length ? ` (${musicHistory.length})` : ""}</button>
         </div>
-      </>}
+        {musicSubTab === "gen" ? <>
+          <div className="tle-music-hero">
+            <span className="tle-music-ic"><Icon name="audio" size="s" /></span>
+            <b>为视频配乐</b>
+            <p className="tle-note">分析视频内容和节奏，自动生成合适配乐并开启人声自动压低</p>
+          </div>
+          <div className="tle-kv-row">
+            <span>配乐对象</span>
+            <select className="tle-sel" data-tl="music-scope" value={musicScope} onChange={(e) => setMusicScope(e.target.value as "entire" | "selected")}>
+              <option value="entire">整个时间轴</option>
+              <option value="selected" disabled={!selPlaced}>当前选中片段</option>
+            </select>
+          </div>
+          <div className="tle-cats" role="group" aria-label="配乐风格">
+            {["电影史诗", "轻快 Vlog", "悬疑紧张", "国风古韵", "电商节奏", "温暖抒情"].map((st) =>
+              <button key={st} type="button" className={musicStyle === st ? "on" : ""} onClick={() => setMusicStyle(st)}>{st}</button>)}
+          </div>
+          <textarea className="tle-ta" data-tl="music-mood" rows={2} value={musicMood} placeholder="补充配乐情绪或乐器要求（可选），例如：钢琴渐入，高潮弦乐推进"
+            onChange={(e) => setMusicMood(e.target.value)} />
+          <div className="tle-side-acts">
+            <button type="button" className="pill strong" data-tl="gen-music" disabled={!total || !!busy} onClick={() => void generateSmartMusic()}>
+              <Icon name="sparkle" size="xs" />开始分析并生成
+            </button>
+          </div>
+        </> : <>
+          {musicHistory.length ? <div className="tle-music-list">
+            {musicHistory.map((item) => <div key={item.id} className="tle-music-item" data-music-item={item.id}>
+              <div className="tle-music-item-hd">
+                <b>{item.title}</b>
+                <span className="tle-dim">{item.style}</span>
+              </div>
+              <p className="tle-music-prompt">{item.prompt}</p>
+              <audio controls preload="none" src={item.url} className="tle-music-audio" />
+              <div className="tle-side-acts">
+                <button type="button" className="pill strong" onClick={() => addMusicClipToTrack(item, musicScope)}><Icon name="plus" size="xs" />加入音频轨</button>
+                <button type="button" className="pill" onClick={() => setMeta({ tlMusicHistory: musicHistory.filter((x) => x.id !== item.id) })}>删除</button>
+              </div>
+            </div>)}
+          </div> : <div className="tle-lib-empty"><Icon name="audio" /><span>暂无生成历史，切到「生成配乐」开始分析生成</span></div>}
+        </>}
+      </div>}
     </>;
-    if (panel === "text") return <>
-      <div className="tle-side-acts"><button className="pill strong" data-tl="add-text" onClick={addText}><Icon name="plus" size="xs" />添加文字</button></div>
-      {selOne?.type === "text" ? side : null}
-      {tracks.text.length ? tracks.text.map((p) => <button key={p.clip.id} className="tle-sub-row" data-text-row={p.clip.id} onClick={() => { setSel(new Set([p.clip.id])); seekNow(p.start); }}>
-        <time>{fmtTC(p.start)}</time>{p.clip.text}</button>) : <div className="tle-lib-empty"><Icon name="edit" /><span>文字轨还是空的，点「添加文字」在播放头处加一段</span></div>}
-    </>;
-    if (panel === "settings") return <>
-      {sec("项目", <>
-        {row("名称", <input className="tle-input" data-tl="project-name-input" value={node.text || ""} placeholder="剪辑预览"
-          onFocus={() => store.snapshot()} onChange={(e) => store.updateNode(node.id, (n) => ({ ...n, text: e.target.value }))} />)}
-        {row("画幅", <select className="tle-sel" data-tl="ratio" value={ratio} onChange={(e) => setMeta({ ratio: e.target.value })}>{RATIOS.map((r) => <option key={r} value={r}>{r}</option>)}</select>)}
-        {row("分辨率", <select className="tle-sel" data-tl="res" value={explicitRes || "auto"} onChange={(e) => setMeta({ tlRes: e.target.value === "auto" ? undefined : e.target.value })}><option value="auto">跟随素材</option>{RESES.map((r) => <option key={r} value={r}>{r}</option>)}</select>)}
-        {row("帧率", <span className="tnum tle-dim">30 fps</span>)}
-        {row("预览适配", seg(fit, [["contain", "留黑边"], ["cover", "铺满裁切"]], (v) => setMeta({ tlFit: v }), "fit"))}
-      </>)}
-      {sec("输出", <>
-        <p className="tle-note">成片 {out.width}×{out.height}{explicitRes ? "" : "（跟随素材）"} · 共 {visualCount} 段</p>
-        <div className="tle-side-acts">
-          <button className="pill strong" data-tl="settings-export" disabled={!total || !!busy} onClick={(e) => exportMenu(e)}><Icon name="download" size="xs" />导出成片</button>
-          <button className="pill" data-tl="settings-canvas" disabled={!total || !!busy} onClick={() => void exportToCanvas()}><Icon name="upload" size="xs" />导出到画布</button>
+    if (panel === "text") {
+      const filteredTexts = TEXT_PRESETS.filter((p) => textCat === "all" || p.category === textCat);
+      return <div className="tle-panel-stack" data-tl-text-panel>
+        <div className="tle-subtabs" role="tablist" aria-label="文本分区">
+          <button type="button" role="tab" aria-selected={textTab === "preset"} data-texttab="preset" className={textTab === "preset" ? "on" : ""} onClick={() => setTextTab("preset")}>文字预设</button>
+          <button type="button" role="tab" aria-selected={textTab === "style"} data-texttab="style" className={textTab === "style" ? "on" : ""} disabled={selOne?.type !== "text"} onClick={() => setTextTab("style")}>样式</button>
         </div>
-      </>)}
-      {sec("保存", <p className="tle-note">{saving === "saving" ? "正在保存…" : saving === "error" ? "保存失败：检查网络后重试" : saving === "conflict" ? "版本冲突：请回画布合并保存" : "已保存到画布，所有编辑自动保存"}</p>)}
-      {annots.length ? sec("画面标注", <div className="tle-annot-list">{annots.map((a, i) => <div key={a.id} className="tle-annot-row">
-        <button className="tle-sub-row" onClick={() => seekNow(a.t)}><time>{fmtTC(a.t)}</time>#{i + 1} {a.text || "（无文字）"}</button>
-        <button className="tle-mini" aria-label="删除标注" onClick={() => delAnnot(a.id)}><Icon name="x" size="xs" /></button>
-      </div>)}</div>) : null}
-    </>;
+        {textTab === "preset" ? <>
+          <div className="tle-cats" role="tablist" aria-label="文字预设分类">
+            {([["all", "全部"], ["basic", "基础"], ["card", "影视字卡"]] as Array<[TextCategory, string]>).map(([k2, lb]) =>
+              <button key={k2} type="button" role="tab" aria-selected={textCat === k2} className={textCat === k2 ? "on" : ""} onClick={() => setTextCat(k2)}>{lb}</button>)}
+          </div>
+          <div className="tle-style-grid" data-tl="text-presets">
+            {filteredTexts.map((p) => {
+              const active = (selOne?.type === "text" ? selOne.textPreset : textPreset) === p.id;
+              return <button key={p.id} type="button" className={"tle-style-card" + (active ? " on" : "")} data-text-preset={p.id} aria-pressed={active}
+                onClick={() => applyTextPreset(p.id)}>
+                <span className="tle-style-sample" style={{
+                  fontFamily: p.patch.fontFamily, fontWeight: p.patch.fontWeight, color: p.patch.textColor,
+                  letterSpacing: p.patch.letterSpacing ? `${p.patch.letterSpacing}em` : undefined,
+                  background: p.patch.bgAlpha ? p.patch.bgColor : undefined,
+                  padding: p.patch.bgAlpha ? "2px 8px" : undefined,
+                  borderRadius: p.patch.bgAlpha ? "6px" : undefined,
+                  textShadow: p.patch.strokeWidth ? `0 0 2px ${p.patch.strokeColor || "#000"}` : "0 1px 4px rgba(0,0,0,.6)",
+                }}>{p.label}</span>
+              </button>;
+            })}
+          </div>
+          <div className="tle-side-acts">
+            <button className="pill strong" data-tl="add-text" onClick={() => addText()}><Icon name="plus" size="xs" />添加文字</button>
+          </div>
+          {selOne?.type === "text" ? side : null}
+          {tracks.text.length ? tracks.text.map((p) => <button key={p.clip.id} className="tle-sub-row" data-text-row={p.clip.id} onClick={() => { setSel(new Set([p.clip.id])); seekNow(p.start); }}>
+            <time>{fmtTC(p.start, fps)}</time>{p.clip.text}</button>) : <div className="tle-lib-empty"><Icon name="edit" /><span>点击上方预设卡片或「添加文字」在播放头处加入文字</span></div>}
+        </> : (selOne?.type === "text" ? side : <div className="tle-lib-empty"><Icon name="edit" /><span>请先选中一条文字片段以调整样式</span></div>)}
+      </div>;
+    }
+    if (panel === "settings") {
+      const QUICK_RATIOS: Array<[string, number, number]> = [["21:9", 22, 10], ["16:9", 20, 12], ["4:3", 18, 14], ["1:1", 16, 16], ["3:4", 14, 18], ["9:16", 12, 20]];
+      const isQuickRatio = QUICK_RATIOS.some(([r]) => r === ratio);
+      const applyCustomRatio = (nw: string, nh: string) => {
+        setCustomW(nw); setCustomH(nh);
+        const a = Number(nw); const b = Number(nh);
+        if (Number.isFinite(a) && Number.isFinite(b) && a > 0 && b > 0 && a / b >= 0.1 && a / b <= 10) {
+          setMeta({ ratio: `${Math.round(a * 100) / 100}:${Math.round(b * 100) / 100}` });
+        }
+      };
+      return <>
+        <div className="tle-panel-heading">全局设置</div>
+        {sec("比例", <>
+          <div className="tle-ratio-grid" data-tl="ratio-grid">
+            {QUICK_RATIOS.map(([r, rw, rh]) => <button key={r} type="button" className={"tle-ratio-card" + (ratio === r && !customRatioOpen ? " on" : "")}
+              data-ratio-card={r} aria-pressed={ratio === r && !customRatioOpen}
+              onClick={() => { setCustomRatioOpen(false); setMeta({ ratio: r }); }}>
+              <span className="tle-ratio-box" style={{ width: rw, height: rh }} aria-hidden="true" />
+              <span>{r}</span>
+            </button>)}
+            <button type="button" className={"tle-ratio-card" + (customRatioOpen || !isQuickRatio ? " on" : "")}
+              data-ratio-card="custom" aria-pressed={customRatioOpen || !isQuickRatio}
+              onClick={() => { setCustomRatioOpen(true); const [a, b] = parseRatio(ratio); setCustomW(String(a)); setCustomH(String(b)); }}>
+              <Icon name="settings" size="s" />
+              <span>自定义</span>
+            </button>
+          </div>
+          {(customRatioOpen || !isQuickRatio) ? <div className="tle-custom-ratio" data-tl="custom-ratio">
+            <input type="number" className="tle-num tnum" data-tl="ratio-w" min={1} max={10000} step={1} aria-label="自定义宽比" value={customW} onChange={(e) => applyCustomRatio(e.target.value, customH)} />
+            <span className="tle-dim">:</span>
+            <input type="number" className="tle-num tnum" data-tl="ratio-h" min={1} max={10000} step={1} aria-label="自定义高比" value={customH} onChange={(e) => applyCustomRatio(customW, e.target.value)} />
+            <select className="tle-sel" data-tl="ratio" aria-label="全部比例预设" value={(RATIOS as readonly string[]).includes(ratio) ? ratio : ""} onChange={(e) => { if (e.target.value) { setCustomRatioOpen(false); setMeta({ ratio: e.target.value }); } }}>
+              <option value="">自定义（{ratio}）</option>
+              {RATIOS.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </div> : <select className="tle-sel tle-sr-ratio" data-tl="ratio" aria-label="全部画幅比例" value={ratio} onChange={(e) => setMeta({ ratio: e.target.value })}>
+            {RATIOS.map((r) => <option key={r} value={r}>{r}</option>)}
+          </select>}
+        </>)}
+        {sec("项目", <>
+          {row("名称", <input className="tle-input" data-tl="project-name-input" value={node.text || ""} placeholder="剪辑预览"
+            onFocus={() => store.snapshot()} onChange={(e) => store.updateNode(node.id, (n) => ({ ...n, text: e.target.value }))} />)}
+          {row("分辨率", <select className="tle-sel" data-tl="res" value={explicitRes || "auto"} onChange={(e) => setMeta({ tlRes: e.target.value === "auto" ? undefined : e.target.value })}><option value="auto">跟随素材</option>{RESES.map((r) => <option key={r} value={r}>{r}</option>)}</select>)}
+          {row("帧率", <select className="tle-sel" data-tl="fps" value={String(fps)} onChange={(e) => setMeta({ tlFps: normalizeFps(e.target.value) })}>{FPS_OPTIONS.map((f) => <option key={f} value={String(f)}>{f} fps</option>)}</select>)}
+          {row("预览适配", seg(fit, [["contain", "留黑边"], ["cover", "铺满裁切"]], (v) => setMeta({ tlFit: v }), "fit"))}
+        </>)}
+        {sec("输出", <>
+          <p className="tle-note">成片 {out.width}×{out.height} · {fps} fps{explicitRes ? "" : "（跟随素材）"} · 共 {visualCount} 段</p>
+          <div className="tle-side-acts">
+            <button className="pill strong" data-tl="settings-export" disabled={!total || !!busy} onClick={(e) => exportMenu(e)}><Icon name="download" size="xs" />导出成片</button>
+            <button className="pill" data-tl="settings-canvas" disabled={!total || !!busy} onClick={() => void exportToCanvas()}><Icon name="upload" size="xs" />导出到画布</button>
+          </div>
+        </>)}
+        {sec("保存", <p className="tle-note">{saving === "saving" ? "正在保存…" : saving === "error" ? "保存失败：检查网络后重试" : saving === "conflict" ? "版本冲突：请回画布合并保存" : "已保存到画布，所有编辑自动保存"}</p>)}
+        {annots.length ? sec("画面标注", <div className="tle-annot-list">{annots.map((a, i) => <div key={a.id} className="tle-annot-row">
+          <button className="tle-sub-row" onClick={() => seekNow(a.t)}><time>{fmtTC(a.t, fps)}</time>#{i + 1} {a.text || "（无文字）"}</button>
+          <button className="tle-mini" aria-label="删除标注" onClick={() => delAnnot(a.id)}><Icon name="x" size="xs" /></button>
+        </div>)}</div>) : null}
+      </>;
+    }
     if (panel === "smart") return <>
       <div className="tle-panel-actions">
         <button className="pill" data-tl="ai" onClick={aiMenu}><Icon name="sparkle" size="xs" />全部智能工具（拆镜头 / 去静音 / 自动字幕等）</button>
@@ -2537,6 +2974,17 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       <button className="tle-feature" disabled={!total || !!busy} onClick={() => openSmart("speech")}><Icon name="mic" />口播自动处理<small>转写字幕，筛选语气词和重复句</small></button>
       <button className="tle-feature" disabled={selOne?.mediaKind !== "video" || !canRetake(selOne)} onClick={() => selOne && openRetake(selOne)}><Icon name="camera" />多片段重拍<small>选中一条视频，分别描述最多五段改法</small></button>
     </>;
+    if (panel === "color") {
+      const colorEditable = !!(selOne && (isVisual(selOne) || selOne.type === "color") && !isLocked(selOne));
+      return <TimelineColorPanel
+        clip={selOne && (isVisual(selOne) || selOne.type === "color") ? selOne : null}
+        available={colorEditable}
+        canAddTrack={!locked.color && !hidden.color}
+        onApply={(grade) => patchSel({ color: grade, ...(selOne?.type === "color" && grade?.presetName ? { title: grade.presetName } : {}) }, true)}
+        onAddColorClip={(name, grade) => addColorClip(name, grade)}
+        onToast={(msg) => store.toast(msg)}
+      />;
+    }
     const trans = panel === "transition";
     const available = editableVisual && (!trans || trackOf(selOne!) === "video");
     return <>
@@ -2559,7 +3007,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const timelineLanes = <div className={"tle-lanes" + (!sugLayout.h && trackRows.length === 1 ? " tle-single" : "")} ref={lanes} data-tl="lanes" data-wheel="own" onWheel={onLanesWheel} onScroll={(e) => setLanesX(e.currentTarget.scrollLeft)} onPointerDown={(e) => { if (e.altKey || e.button === 1) startPan(e); }}>
       <div className="tle-inner" style={{ width: width + LAB }}>
         <div className="tle-ruler" data-tl="ruler" onPointerDown={scrub}>
-          <span className="tle-ruler-lab tnum">30 FPS</span>
+          <span className="tle-ruler-lab tnum">{fps} FPS</span>
           {io ? <span className="tle-io" style={{ left: LAB + io.a * pps, width: Math.max(2, (io.b - io.a) * pps) }} /> : null}
           {marks.map((m) => <span key={m.t} className="tle-mark" data-mark={m.t} title={"标记 " + fmtTC(m.t) + "（点击跳到这里，右键删除）"} style={{ left: LAB + m.t * pps }} onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); seekNow(m.t); }} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); delMark(m.t); }} />)}
           <span className="tle-minor" style={{ backgroundSize: (step * pps / 5) + "px 100%" }} />
@@ -2717,6 +3165,24 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           </div>
         </div> : null}
       </div>
+      {studio && agentOpen ? <TimelineAgentPanel
+        projectName={node.text || "剪辑预览"}
+        clips={clips}
+        ratio={ratio}
+        fps={fps}
+        selectedClip={selOne}
+        onClose={() => setAgentOpen(false)}
+        onExecute={executeAgentActions}
+        onOpenSmart={(m) => openSmart(m)}
+        onOpenRetake={() => {
+          const target = (selOne && canRetake(selOne) ? selOne : clips.find((c) => c.mediaKind === "video" && canRetake(c))) || null;
+          if (target) openRetake(target);
+          else store.toast("请先选中一条来源于画布的视频片段再重拍");
+        }}
+        onOpenMusic={() => { pickPanel("sound"); setAudioTab("music"); }}
+        onRunSubs={() => void aiSubs()}
+        onRunSmartSplit={() => void smartSplit()}
+      /> : null}
     </div>
 
     {full ? <div className="tle-bottom" style={timelineH ? { height: timelineH } : undefined}>
@@ -2728,7 +3194,10 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           <span className="tle-sep" />
           <button className="ib tipT" data-tl="split" data-tip="在播放头处分割（C）" aria-label="在播放头处分割" title="在播放头处分割（C）" disabled={!clips.length} onClick={split}><Icon name="scissors" size="s" /></button>
           <button className="tle-tbtn tipT" data-tl="smart-split" data-tip="智能分割：按镜头切换点自动切开（选中片段 / 全部视频）" title="智能分割" disabled={!clips.length || !!busy} onClick={() => void smartSplit()}><Icon name="split" size="s" /><span>智能分割</span></button>
-          <button className="tle-tbtn tipT" data-tl="sound-sep" data-tip="声音分离即将上线" title="声音分离（即将上线）" aria-label="声音分离（即将上线）" disabled><Icon name="mute" size="s" /><span>声音分离</span></button>
+          <span className="tle-sep-group">
+            <button className="tle-tbtn tipT" data-tl="sound-sep" data-tip={canSeparateVideo ? (selOne?.audioSeparated ? "已分离原声，可点右侧箭头拆分人声与伴奏" : "声音分离：提取视频原声为独立音频轨并静音原画面") : "请选择尚未锁定的真实视频片段"} title="声音分离" aria-label="声音分离" disabled={!canSeparateVideo || !!busy} onClick={() => void separateAudio("extract")}><Icon name="audio" size="s" /><span>声音分离</span></button>
+            <button className="ib tle-sep-caret tipT" data-tl="sound-sep-opt" aria-label="声音分离高级选项" data-tip="声音分离高级选项（原声 / 人声与伴奏 / 仅人声 / 仅伴奏）" title="声音分离高级选项" disabled={!canSeparateVideo || !!busy} onClick={openSoundSepMenu}><Icon name="down" size="xs" /></button>
+          </span>
           <button className="tle-tbtn tipT" data-tl="quickcut" data-tip="智能粗剪：识别切镜和停顿，先给建议再确认" title="智能粗剪" disabled={!total || !!busy} onClick={() => openSmart("rough")}><Icon name="sparkle" size="s" /><span>智能粗剪</span></button>
           <button className="ib tipT" data-tl="tb-more" aria-label="更多编辑操作" data-tip="更多编辑操作（工具 / 复制 / 删除 / 标记 / 跳转）" title="更多编辑操作" onClick={openMoreTools}><Icon name="more" size="s" /></button>
         </div>
@@ -2762,7 +3231,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         </div>
       </div>
       {timelineLanes}
-      {studio ? <button className="tle-assistant-fab tipT" data-tl="assistant" aria-label="智能剪辑助手" data-tip="智能剪辑助手" title="智能剪辑助手" onPointerDown={stopOnControl} onClick={assistantMenu}><Icon name="sparkle" size="s" /><span>智能助手</span></button> : null}
+      {studio && !agentOpen ? <button className="tle-assistant-fab tipT" data-tl="assistant" aria-label="告诉我你想怎么剪？" data-tip="打开剪辑创作 Agent" title="告诉我你想怎么剪？" onPointerDown={stopOnControl} onClick={() => setAgentOpen(true)}><span>告诉我你想怎么剪？</span><i className="tle-agent-orb sm" aria-hidden="true" /></button> : null}
     </div> : null}
 
     {quick ? createPortal(<div className={"tle tle-float" + (!clips.length ? " tle-blank" : "")} data-timeline-dock={node.id}
@@ -2836,7 +3305,7 @@ type ClipBlockProps = { p: Placed; prev?: Clip; pps: number; selected: boolean; 
 const ClipBlock = memo(function ClipBlock({ p, prev, pps, selected, dx, wave, paused, onDown, onMenu }: ClipBlockProps) {
   const store = useCtl().store;
   const c = p.clip; const t = trackOf(c); const isImg = c.mediaKind === "image";
-  const textTrack = t === "subtitle" || t === "text";
+  const textTrack = t === "subtitle" || t === "text" || t === "color";
   // 时间线上一排小封面只有几十像素高：用缩略图，别为一条时间线拉几十张 4K 原图（失败自动退回原图）
   const cover = useThumbBg(useAssetUrl(t === "video" || t === "overlay" ? c.thumb || (isImg ? c.url : "") : ""), 160);
   // 没有封面就从视频入点处现取一帧
@@ -2860,7 +3329,7 @@ const ClipBlock = memo(function ClipBlock({ p, prev, pps, selected, dx, wave, pa
     {tr && tr.kind !== "none" ? <span className="tle-tr" title={tr.kind === "fade" ? "黑场淡入" : "交叉溶解"} style={{ width: Math.max(6, tr.sec * pps) }} /> : null}
     {!textTrack && fd.in > 0 ? <span className="tle-fade l" style={{ width: Math.min(width / 2, fd.in * pps) }} /> : null}
     {!textTrack && fd.out > 0 ? <span className="tle-fade r" style={{ width: Math.min(width / 2, fd.out * pps) }} /> : null}
-    <span className="tle-cl">{textTrack ? c.text : c.title || MEDIA_LABEL[c.mediaKind]}</span>
+    <span className="tle-cl">{t === "color" ? (c.title || c.color?.presetName || "调色") : textTrack ? c.text : c.title || MEDIA_LABEL[c.mediaKind]}</span>
     {(c.kf || []).map((k, i) => <i key={i} className="tle-kfd" style={{ left: Math.max(0, Math.min(width, k.t * pps)) }} />)}
     {orphan && !textTrack ? <span className="tle-badge dis">已断开</span> : null}
     {!textTrack && (volOf(c) !== 1 || k !== 1) ? <span className="tle-badge tnum">{k !== 1 ? k + "×" : ""}{k !== 1 && volOf(c) !== 1 ? " · " : ""}{volOf(c) !== 1 ? (volOf(c) === 0 ? "静音" : Math.round(volOf(c) * 100) + "%") : ""}</span> : null}
