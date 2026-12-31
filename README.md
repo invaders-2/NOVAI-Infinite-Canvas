@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片、视频、音频与文本，用节点串联工作流；AI 画布助手一句话就能自己规划、动手，把整条创作流程跑完。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.42" alt="release: v2.0.42" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg?v=2.0.43" alt="release: v2.0.43" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://www.novai.club">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://www.novai.club/docs.html">帮助文档</a></p>
 
@@ -17,7 +17,7 @@
 
 </div>
 
-**NOVAI 2.0.42** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，图片、视频、音频、文本自由组合。
+**NOVAI 2.0.43** 把生成、编辑、批量生产与素材管理收进同一张无限画布：节点即工作流，助手即执行者，图片、视频、音频、文本自由组合。
 
 ---
 
@@ -25,17 +25,17 @@
 
 | 首页 | 无限画布 · 节点工作流 |
 |:---:|:---:|
-| <img src="static/images/screenshots/home.png?v=2.0.42" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.42" width="440" alt="无限画布 · 节点工作流" /> |
+| <img src="static/images/screenshots/home.png?v=2.0.43" width="440" alt="首页" /> | <img src="static/images/screenshots/canvas.png?v=2.0.43" width="440" alt="无限画布 · 节点工作流" /> |
 | 一句话开干，最近画布与精选模板 | 参考图、生图与视频节点连成一条流水线 |
 
 | AI 画布助手 | 素材库与网盘 |
 |:---:|:---:|
-| <img src="static/images/screenshots/agent.png?v=2.0.42" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.42" width="440" alt="素材库与网盘" /> |
+| <img src="static/images/screenshots/agent.png?v=2.0.43" width="440" alt="AI 画布助手" /> | <img src="static/images/screenshots/assets.png?v=2.0.43" width="440" alt="素材库与网盘" /> |
 | 自己规划、逐步执行，每一步都在画布上可见 | 个人素材、分类筛选与 WebDAV / NAS 网盘 |
 
 | 应用市场 | 暗色主题 |
 |:---:|:---:|
-| <img src="static/images/screenshots/market.png?v=2.0.42" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.42" width="440" alt="暗色主题" /> |
+| <img src="static/images/screenshots/market.png?v=2.0.43" width="440" alt="应用市场" /> | <img src="static/images/screenshots/dark.png?v=2.0.43" width="440" alt="暗色主题" /> |
 | 创作技能与 Photoshop 联动，一键加到助手 | 深色磨砂玻璃下的同一张画布 |
 
 ---
@@ -123,6 +123,13 @@ NOVAI 把 AI 生成能力收进同一张无限画布。图片、视频、音频�
 ---
 
 ## 最近更新
+
+**v2.0.43**
+
+- **自研内置画布助手升级**：移除外部组件依赖，新增 200% 局部放大看图与热点对比质检、像素差零改动拦截、自动止损换模、多步 DAG 编排与 4K/画幅自动继承，上游临时 5xx/429 自动重试。
+- **时间剪辑器全量升级**：支持全屏/半屏/轻剪工作台与桌面端标题栏安全区，新增 16 套字幕与双语字幕、9 套花字、25 种转场、独立调色轨（47 预设 + `.cube` LUT + 参考图迁移 + HSL）、智能配乐、本机零积分声音分离与内嵌剪辑助手。
+- **独立「脚本生成器」与多维表格升级**：新增剧本/角色/手写三入口与三阶段分镜编辑、资产提取、中英互译与一键送入剪辑器；多维表格升级五态批量面板、画册审图、2K/4K 与商业强模型透传及稳定行身份保护。
+- **新模型与 Shotpad 品牌统一**：接入 FLUX 3.1、Hy-Image 3.5、Seedance 2.6 Flash、Midjourney V9、Bach 1.0 Pro、MAGI-2.5、H3-Highspeed、Muse 2.0 等模型能力；客户端安装、CLI 与 MCP 统一为 Shotpad，内容复核提示改为清晰中文。
 
 **v2.0.42**
 
