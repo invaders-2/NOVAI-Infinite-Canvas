@@ -217,6 +217,85 @@ function check(name, ok, detail) {
     check('脚本全屏三步顶栏显示实时阻塞原因与批量生视频进度门槛', readiness.includes('批量生视频') && step1Sub.includes('缺少画面描述'), { readiness, step1Sub });
     await page.screenshot({ path: path.join(OUT, '08-script-editor-readiness.png') });
 
+    // 10. 桌面端标题栏安全区验证（macOS 红绿灯 y=20..32/x=20..72 & Windows 右上三键 y=16..56/right=16..120）
+    const applyChrome = async (mode) => {
+      await page.evaluate((m) => {
+        const root = document.querySelector('.cn-root');
+        if (!root) return;
+        root.classList.remove('has-topfx', 'has-win-controls', 'in-win');
+        root.style.removeProperty('--cn-chrome-left');
+        root.style.removeProperty('--cn-chrome-right');
+        root.style.removeProperty('--cn-chrome-top');
+        if (m === 'mac') {
+          root.classList.add('has-topfx');
+          root.style.setProperty('--cn-chrome-left', '84px');
+          root.style.setProperty('--cn-chrome-right', '0px');
+          root.style.setProperty('--cn-chrome-top', '12px');
+        } else if (m === 'win') {
+          root.classList.add('has-topfx', 'has-win-controls');
+          root.style.setProperty('--cn-chrome-left', '0px');
+          root.style.setProperty('--cn-chrome-right', '112px');
+          root.style.setProperty('--cn-chrome-top', '16px');
+        }
+      }, mode);
+      await sleep(160);
+    };
+    const measureSafe = async (topSel, footSel) => page.evaluate(({ tSel, fSel }) => {
+      const top = document.querySelector(tSel);
+      const foot = document.querySelector(fSel);
+      const tr = top ? top.getBoundingClientRect() : null;
+      const fr = foot ? foot.getBoundingClientRect() : null;
+      const btns = top ? [...top.querySelectorAll('button, input')].map((b) => {
+        const r = b.getBoundingClientRect();
+        return { l: Math.round(r.left), t: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom) };
+      }) : [];
+      return {
+        vw: innerWidth, vh: innerHeight,
+        topRect: tr ? { t: Math.round(tr.top), b: Math.round(tr.bottom), l: Math.round(tr.left), r: Math.round(tr.right) } : null,
+        footBottom: fr ? Math.round(fr.bottom) : null,
+        minBtnTop: btns.length ? Math.min(...btns.map((x) => x.t)) : null,
+      };
+    }, { tSel: topSel, fSel: footSel });
+
+    await applyChrome('mac');
+    const scMac = await measureSafe('[data-scriptdoc] .sc-top', '[data-scriptdoc] .sc-foot');
+    check('脚本全屏在 macOS 桌面壳下顶部留出 52px 标题栏安全区且底栏不越界', scMac.topRect && scMac.topRect.t >= 52 && scMac.minBtnTop >= 52 && scMac.footBottom <= scMac.vh + 1, scMac);
+    await page.screenshot({ path: path.join(OUT, '09-script-mac-titlebar.png') });
+
+    await applyChrome('win');
+    const scWin = await measureSafe('[data-scriptdoc] .sc-top', '[data-scriptdoc] .sc-foot');
+    check('脚本全屏在 Windows 桌面壳下顶部留出 60px 安全区避开右上三键且底栏不越界', scWin.topRect && scWin.topRect.t >= 60 && scWin.minBtnTop >= 60 && scWin.footBottom <= scWin.vh + 1, scWin);
+    await page.screenshot({ path: path.join(OUT, '10-script-win-titlebar.png') });
+
+    await applyChrome('web');
+    await page.locator('[data-script-back]').click();
+    await sleep(300);
+
+    // 重新打开时间剪辑器全屏，验证 macOS 与 Windows 标题栏安全区
+    await page.evaluate((tlId) => {
+      const store = window.__cn;
+      const n = store.state.doc.nodes.find((x) => x.id === tlId);
+      if (n) store.setView({ x: 320 - n.x * 0.7, y: 120 - n.y * 0.7, k: 0.7 });
+      store.setUI({ sel: new Set([tlId]) });
+    }, ids.tlId);
+    await sleep(250);
+    await page.locator('.tle-open-inline').first().click({ force: true });
+    await page.waitForSelector('.tle-float', { timeout: 6000 });
+    await page.locator('[data-tl="quick-more"]').click();
+    await page.waitForSelector('.tle-studio', { timeout: 8000 });
+    await sleep(300);
+
+    await applyChrome('mac');
+    const tlMac = await measureSafe('.tle-studio .tle-top', '.tle-studio .tle-bottom');
+    check('时间剪辑器全屏在 macOS 桌面壳下顶部留出 52px 安全区避开红绿灯且时间线底边不越界', tlMac.topRect && tlMac.topRect.t >= 52 && tlMac.minBtnTop >= 52 && tlMac.footBottom <= tlMac.vh + 1, tlMac);
+    await page.screenshot({ path: path.join(OUT, '11-timeline-mac-titlebar.png') });
+
+    await applyChrome('win');
+    const tlWin = await measureSafe('.tle-studio .tle-top', '.tle-studio .tle-bottom');
+    check('时间剪辑器全屏在 Windows 桌面壳下顶部留出 60px 安全区避开右上三键且时间线底边不越界', tlWin.topRect && tlWin.topRect.t >= 60 && tlWin.minBtnTop >= 60 && tlWin.footBottom <= tlWin.vh + 1, tlWin);
+    await page.screenshot({ path: path.join(OUT, '12-timeline-win-titlebar.png') });
+    await applyChrome('web');
+
     check('全程无未捕获页面报错', pageErrors.length === 0, pageErrors);
 
     const passedCount = checks.filter((c) => c.ok).length;

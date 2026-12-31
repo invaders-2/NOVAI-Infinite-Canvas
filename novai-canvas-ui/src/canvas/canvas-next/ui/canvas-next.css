@@ -5352,3 +5352,20 @@ body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 .cn-root .tle-music-audio{width:100%;height:30px}
 .cn-root .tle-sep-group{display:inline-flex;align-items:center;gap:1px}
 .cn-root .tle-sep-caret{width:20px!important;padding:0!important}
+
+/* 11) 桌面端全屏标题栏安全区（时间剪辑器全屏 / 脚本编辑器全屏 / 全屏预览）：
+   macOS 桌面壳（has-topfx / in-win）顶部留出 52px，完全避开左上角红绿灯（x=20..72, y=20..32）；
+   Windows 桌面壳（has-win-controls）顶部留出 60px，完全避开右上角最小化/最大化/关闭三键（right=16..120, y=16..56）；
+   顶部留白保持与编辑器同底色无缝衔接，中间安全带支持拖窗且绝不挤压或遮挡顶栏控件。 */
+.cn-root.has-topfx .tle-full:not(.tle-dock),
+.cn-root.in-win .tle-full:not(.tle-dock),
+.cn-root.has-topfx .scriptdoc,
+.cn-root.in-win .scriptdoc{--sp-fs-titlebar:calc(var(--cn-chrome-top,12px) + 40px + env(safe-area-inset-top,0px));padding-top:var(--sp-fs-titlebar);box-sizing:border-box}
+.cn-root.has-win-controls .tle-full:not(.tle-dock),
+.cn-root.has-win-controls .scriptdoc{--sp-fs-titlebar:calc(var(--cn-chrome-top,16px) + 44px + env(safe-area-inset-top,0px));padding-top:var(--sp-fs-titlebar);box-sizing:border-box}
+.cn-root.has-topfx .tle-full:not(.tle-dock)::before,
+.cn-root.in-win .tle-full:not(.tle-dock)::before,
+.cn-root.has-topfx .scriptdoc::before,
+.cn-root.in-win .scriptdoc::before{content:"";position:absolute;top:0;left:max(var(--cn-chrome-left,0px),var(--win-inset,0px));right:calc(var(--cn-chrome-right,0px) + 16px);height:var(--sp-fs-titlebar,52px);z-index:5;-webkit-app-region:drag;pointer-events:auto}
+.cn-root .scriptdoc .sc-panel{flex:1 1 auto;min-height:0}
+.cn-root.has-win-controls .tle-fspreview-close{right:calc(18px + var(--cn-chrome-right,0px))}
