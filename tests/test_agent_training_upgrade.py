@@ -448,6 +448,36 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
         self.assertLess(dud["core_diff"], 1.0, "只擦红框不动内部瑕疵必须测出极低 core_diff")
         self.assertGreater(good["core_diff"], 20.0, "真正修改内部结构后 core_diff 应显著升高")
 
+    def test_vision_crop_magnifies_200pct_and_detects_change_hotspot(self):
+        import base64
+        import io
+        import main
+        tmp = Path(tempfile.mkdtemp(prefix="shotpad-zoom200-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        src_p = tmp / "src.png"
+        res_p = tmp / "res.png"
+        # 1000x1000 原图，右下角 (700..900, 700..900) 发生明显修改（模拟地板/鞋子修补区）
+        img_s = Image.new("RGB", (1000, 1000), (200, 200, 200))
+        img_r = img_s.copy()
+        ImageDraw.Draw(img_r).rectangle([700, 700, 900, 900], fill=(40, 40, 40))
+        img_s.save(src_p)
+        img_r.save(res_p)
+
+        # 1) 100x100 微小裁片经 _agent_image_payload_url 默认 200% 放大应输出 200x200
+        with mock.patch.object(main, "_agent_local_image_path", return_value=str(src_p)):
+            data_url = main._agent_image_payload_url("/output/src.png", crop={"x": 0.7, "y": 0.7, "w": 0.1, "h": 0.1})
+        self.assertTrue(data_url.startswith("data:image/png;base64,"))
+        raw = base64.b64decode(data_url.split(",", 1)[1])
+        out_im = Image.open(io.BytesIO(raw))
+        self.assertEqual(out_im.size, (200, 200), "微小瑕疵区应按 200% (2x) 放大送审")
+
+        # 2) 自动热点定位应锁定右下角改动区域（覆盖 [0.7, 0.9]）
+        with mock.patch.object(main, "_agent_local_image_path", side_effect=lambda u: u):
+            hotspot = main._agent_detect_change_hotspot(str(src_p), str(res_p))
+        self.assertIsNotNone(hotspot)
+        self.assertGreater(hotspot["x"], 0.55)
+        self.assertGreater(hotspot["y"], 0.55)
+
 
 class GoldenBenchmarkTests(unittest.TestCase):
 

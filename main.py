@@ -54748,7 +54748,7 @@ AGENT_BEAT_REVIEW_MAX_ITEMS = 8
 AGENT_BEAT_REVIEW_PER_NODE = 2          # 同一个节点最多审两次（第一次 + 重做后复查）
 _AGENT_BEAT_REVIEW_PROMPT = (
     "你是严格且专业的商业级出片质检总监。用户的要求：「{instruction}」。{plan}\n"
-    "下面每个结果都标了名字、种类、提示词与客观像素/锐度体检数据；若提供了【原图】或【原图 vs 成片修改区 100% 局部放大】，务必对照 100% 放大图逐项严检：\n"
+    "下面每个结果都标了名字、种类、提示词与客观像素/锐度体检数据；若提供了【原图】或【原图 vs 成片改动区 200% 局部放大特写】，务必对照 200% 放大图逐项严检：\n"
     "1. 改动目标是否真正修对（如红圈瑕疵是否彻底消除、换品款式/鞋底纹理/鞋带结构是否严格还原实拍参考）；\n"
     "2. 锁定区域是否漂移（人脸、穿搭、品牌 Logo/字样、未提及部位与背景是否保持一致）；\n"
     "3. 局部边缘衔接与画质清晰度（结合客观像素与锐度体检，检查是否出现分辨率降档、叠加发糊、毛躁过锐、拼接痕迹或畸形乱码）；视频还需检查前后帧连贯。\n"
@@ -54919,8 +54919,69 @@ def _agent_video_frame_urls(url, count=3, max_side=768):
     return frames
 
 
+def _agent_detect_change_hotspot(src_url, res_url, grid=8):
+    """在没有显式 redraw 遮罩时，自动定位原图与成片之间像素变化最集中的核心区域（归一化 crop）。
+
+    这样普通 generate_image（换鞋、墙地去脏、红圈微修等）也能自动切出 200% 局部放大前后对比送审，
+    不再只看整图缩略图。若整图几乎无变化或读图失败返回 None。
+    """
+    src_path = _agent_local_image_path(src_url)
+    res_path = _agent_local_image_path(res_url)
+    if not src_path or not res_path or not os.path.isfile(src_path) or not os.path.isfile(res_path):
+        return None
+    try:
+        from PIL import ImageChops as _PILChops, ImageOps as _PILImageOps, ImageStat as _PILStat
+        with Image.open(src_path) as s_raw, Image.open(res_path) as r_raw:
+            s_img = _PILImageOps.exif_transpose(s_raw).convert("RGB")
+            r_img = _PILImageOps.exif_transpose(r_raw).convert("RGB")
+            if max(s_img.size) > 512:
+                s_img.thumbnail((512, 512), Image.LANCZOS)
+            r_img = r_img.resize(s_img.size, Image.LANCZOS)
+            diff_img = _PILChops.difference(s_img, r_img)
+            w, h = diff_img.size
+            cells = []
+            max_val = 0.0
+            for gy in range(grid):
+                for gx in range(grid):
+                    x0 = int(gx * w / grid)
+                    y0 = int(gy * h / grid)
+                    x1 = max(x0 + 1, int((gx + 1) * w / grid))
+                    y1 = max(y0 + 1, int((gy + 1) * h / grid))
+                    val = sum(_PILStat.Stat(diff_img.crop((x0, y0, x1, y1))).mean) / 3.0
+                    cells.append((val, gx, gy))
+                    if val > max_val:
+                        max_val = val
+            if max_val < 3.0:
+                return None
+            # 取峰值格子及相邻高变化格子（>= 55% 峰值）组成聚焦热点窗
+            cells.sort(reverse=True)
+            _, peak_x, peak_y = cells[0]
+            thresh = max(4.0, max_val * 0.55)
+            hot = [(gx, gy) for val, gx, gy in cells
+                   if val >= thresh and abs(gx - peak_x) <= 2 and abs(gy - peak_y) <= 2]
+            if not hot:
+                hot = [(peak_x, peak_y)]
+            min_gx = min(x for x, _ in hot)
+            max_gx = max(x for x, _ in hot)
+            min_gy = min(y for _, y in hot)
+            max_gy = max(y for _, y in hot)
+            x0 = max(0.0, min_gx / float(grid) - 0.03)
+            y0 = max(0.0, min_gy / float(grid) - 0.03)
+            x1 = min(1.0, (max_gx + 1) / float(grid) + 0.03)
+            y1 = min(1.0, (max_gy + 1) / float(grid) + 0.03)
+            cw = max(0.16, min(0.55, x1 - x0))
+            ch = max(0.16, min(0.55, y1 - y0))
+            cx = (x0 + x1) * 0.5
+            cy = (y0 + y1) * 0.5
+            fx0 = max(0.0, min(1.0 - cw, cx - cw * 0.5))
+            fy0 = max(0.0, min(1.0 - ch, cy - ch * 0.5))
+            return {"x": round(fx0, 4), "y": round(fy0, 4), "w": round(cw, 4), "h": round(ch, 4)}
+    except Exception:
+        return None
+
+
 async def _agent_beat_review(chat, instruction, roadmap, outcomes, canvas_id=""):
-    """审查一批 BEAT 生成结果（含客观像素/锐度体检与局部重绘 100% crop 前后对比）。
+    """审查一批 BEAT 生成结果（含客观像素/锐度体检与 200% 局部放大前后对比）。
 
     返回 {summary, model, items:[{label,node_id,url,kind,ok,issues,revised_prompt}]}；
     没有能看图的模型 / 没东西可审 / 模型没回应时返回 None（不挡流程）。"""
@@ -54973,18 +55034,19 @@ async def _agent_beat_review(chat, instruction, roadmap, outcomes, canvas_id="")
         for pic in pics:
             parts.append({"type": "image_url", "image_url": {"url": pic}})
         if not is_video and src_url:
-            if crop_region:
-                src_crop = _agent_image_payload_url(src_url, crop=crop_region)
-                res_crop = _agent_image_payload_url(o["url"], crop=crop_region)
+            review_crop = crop_region or _agent_detect_change_hotspot(src_url, o["url"])
+            if review_crop:
+                src_crop = _agent_image_payload_url(src_url, crop=review_crop, zoom=AGENT_VISION_CROP_ZOOM)
+                res_crop = _agent_image_payload_url(o["url"], crop=review_crop, zoom=AGENT_VISION_CROP_ZOOM)
                 if src_crop and res_crop:
-                    parts.append({"type": "text", "text": f"【{label} · 改动区 100% 局部放大对比（第1张=原图修改前，第2张=成片修改后，坐标 {crop_region}）】"})
+                    tag = "局部重绘区" if crop_region else "自动检测改动热点区"
+                    parts.append({"type": "text", "text": f"【{label} · {tag} 200% 局部放大特写对比（第1张=原图修改前，第2张=成片修改后，坐标 {review_crop}）】"})
                     parts.append({"type": "image_url", "image_url": {"url": src_crop}})
                     parts.append({"type": "image_url", "image_url": {"url": res_crop}})
-            else:
-                src_full = _agent_image_payload_url(src_url)
-                if src_full:
-                    parts.append({"type": "text", "text": f"【{label} · 对应的源图/参考底图（对照检查主体、穿搭、背景与构图锁定）】"})
-                    parts.append({"type": "image_url", "image_url": {"url": src_full}})
+            src_full = _agent_image_payload_url(src_url)
+            if src_full:
+                parts.append({"type": "text", "text": f"【{label} · 对应的源图/参考底图（对照检查主体、穿搭、背景与构图锁定）】"})
+                parts.append({"type": "image_url", "image_url": {"url": src_full}})
         sent.append(dict(o, label=label, _change_info=change_info, _has_region=bool(raw_region)))
     if not sent:
         return None
@@ -67446,6 +67508,8 @@ async def agent_thread_clear(canvas_id: str):
 
 AGENT_VISION_MAX_IMAGES = 12
 AGENT_VISION_MAX_SIDE = 1024
+AGENT_VISION_CROP_MAX_SIDE = 1536
+AGENT_VISION_CROP_ZOOM = 2.0
 AGENT_CAPTIONS_FILE = os.path.join(DATA_DIR, "agent_image_captions.json")
 AGENT_CAPTIONS_LIMIT = 3000
 # 名字兜底表统一收在 server/model_capabilities.py；这里只保留旧名字供外部引用
@@ -67709,12 +67773,11 @@ def _agent_run_collect_images(focus, canvas):
     return picked[:AGENT_VISION_MAX_IMAGES]
 
 
-def _agent_image_payload_url(url, crop=None):
-    """本地图转成缩到 1024px 的 data URL；带 crop={x,y,w,h} 时先在原图全分辨率裁出局部再缩放。"""
+def _agent_image_payload_url(url, crop=None, zoom=None):
+    """本地图转成缩到 1024px 的 data URL；带 crop={x,y,w,h} 时先在原图全分辨率裁出局部，再按 200%（2x）高清放大（上限 1536px），让细微瑕疵清晰可见。"""
     try:
         if isinstance(crop, dict):
-            path = _resolve_local_asset_file(url) if "_resolve_local_asset_file" in globals() else ""
-            raw_b64 = ""
+            path = _agent_local_image_path(url) if "_agent_local_image_path" in globals() else ""
             if path and os.path.isfile(path):
                 with open(path, "rb") as _f:
                     raw_bytes = _f.read()
@@ -67724,7 +67787,8 @@ def _agent_image_payload_url(url, crop=None):
                     raw_bytes = base64.b64decode(full_url.split(",", 1)[1])
                 else:
                     return full_url
-            im = Image.open(io.BytesIO(raw_bytes))
+            from PIL import ImageOps as _PILImageOps
+            im = _PILImageOps.exif_transpose(Image.open(io.BytesIO(raw_bytes)))
             im.load()
             nw, nh = im.size
             x0 = max(0.0, min(0.99, float(crop.get("x", 0.0))))
@@ -67736,10 +67800,16 @@ def _agent_image_payload_url(url, crop=None):
             right = max(left + 1, min(nw, int(round(x1 * nw))))
             bottom = max(top + 1, min(nh, int(round(y1 * nh))))
             im = im.crop((left, top, right, bottom))
-            if max(im.size) > AGENT_VISION_MAX_SIDE:
-                scale = float(AGENT_VISION_MAX_SIDE) / float(max(im.size))
-                im = im.resize((max(1, int(round(im.size[0] * scale))),
-                                max(1, int(round(im.size[1] * scale)))), Image.LANCZOS)
+            z = float(AGENT_VISION_CROP_ZOOM if zoom is None else zoom)
+            z = max(1.0, min(3.0, z))
+            target_w = max(1, int(round(im.size[0] * z)))
+            target_h = max(1, int(round(im.size[1] * z)))
+            if max(target_w, target_h) > AGENT_VISION_CROP_MAX_SIDE:
+                scale = float(AGENT_VISION_CROP_MAX_SIDE) / float(max(target_w, target_h))
+                target_w = max(1, int(round(target_w * scale)))
+                target_h = max(1, int(round(target_h * scale)))
+            if (target_w, target_h) != im.size:
+                im = im.resize((target_w, target_h), Image.LANCZOS)
             if im.mode not in ("RGB", "RGBA"):
                 im = im.convert("RGB")
             buf = io.BytesIO()
@@ -70049,7 +70119,7 @@ _AGENT_BEAT_SYSTEM_PROMPT = (
     '   - 其它信息不全的小事（比例、张数等）自己按最合理的默认定，写进 assumptions，不要为小事提问。\n'
     '6. **场景对口选模与止损换模**：系统会按任务专长在待生成卡片里自动预选最对口的商业模型（用户仍可在卡片里自由改选），不再把局部去瑕疵或墙地去脏落回保守模型；同一模型修 1 次仍改不动时及时止损换模。你在回复里说明选模理由即可；比例、分辨率（原图 4K 商业图默认保 4K 不降档）、张数、时长按用户要求或源图真实画幅写清。\n'
     '7. **视觉验收闭环 + 防锁死提示词 + 防红圈只擦线 + 非破坏性节点工作流**：\n'
-    '   - **并行看图提速**：需要对比待修图与参考图细节时，在同一轮**并行调用多个 view_image(crop={{x,y,w,h}})** 同时 100% 放大关键区，1～2 轮看清立刻动手，不要串行拖 4～6 轮。\n'
+    '   - **并行看图提速（200% 局部特写）**：需要对比待修图与参考图微细瑕疵（鞋带扣、鞋底锯齿、墙面针孔、地板污渍）时，在同一轮**并行调用多个 view_image(crop={{x,y,w,h}})** 做 200% 高清局部放大核对，1～2 轮看清立刻动手，不要串行拖 4～6 轮。\n'
     '   - **改动动作放最前、严禁把模型锁死成原图复印机**：提示词采用「先强改、后精锁、再禁止」三段式，**第 1 句必须直奔具体视觉结构重构**（例如彻底删除多余竖向皮环并重绘交叉棉质鞋带；或将墙面全部孔洞、黑黄水渍、墙角枯叶及地砖深色油污彻底清理重绘为均匀干净的浅灰微水泥与浅灰石板地）；锁定不变项精简压缩在后半段（不超过总字数 30%），严禁开头连写长段「完全不变」把生图模型锁死。商品描述用纯视觉材质/款式词替代易触发审核的简称（如把「德训鞋」写成「复古T头麂皮拼接低帮休闲板鞋」+ @{{参考节点}}）。\n'
     '   - **局部去瑕疵避坑（不乱给小遮罩 `redraw` 塞整品 `ref_node_id`）**：`canvas_action(redraw)` 一旦传 `ref_node_id` 会触发整品替换模板，只适合「遮罩内整件换品」；若要**去掉红圈里的某个多余小部件/瑕疵（如多余鞋带皮环、鼓包）**并对照实拍图修正，**直接用 `generate_image`（把待修图与实拍图都连进 `inputs`/`reference_urls`）**，并在提示词开头明确写清「同时抹除红框标线与红框内部的多余部件，在原位重绘正确的目标结构，不能只擦红线不动内部瑕疵」。\n'
     '   - **连续返工最多 2 代 + 完整连线**：优先从高清 1 代底图或用户原图分叉重出，避免第 3/4 代叠加模糊；每轮迭代新建下游节点（如 Step1 → Step2 → 【推荐】/【备选】）并连好上游线，绝不静默覆盖旧节点。\n'
