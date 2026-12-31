@@ -48,6 +48,26 @@ function frameGray(file, t) {
   let m = 0; for (let i = 0; i < buf.length; i += 1) if (buf[i] > m) m = buf[i];
   return m;
 }
+function writeWav(file, dur, bursts) {
+  const rate = 48000; const n = Math.floor(rate * dur); const dataSize = n * 4; const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0); buf.writeUInt32LE(36 + dataSize, 4); buf.write('WAVE', 8); buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(2, 22); buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 4, 28); buf.writeUInt16LE(4, 32); buf.writeUInt16LE(16, 34); buf.write('data', 36); buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < n; i += 1) {
+    const t = i / rate; let v = 0;
+    for (const [a, b, freq, amp] of bursts) { if (t >= a && t < b) { v = amp * Math.sin(2 * Math.PI * freq * t); break; } }
+    const s = Math.max(-32767, Math.min(32767, Math.round(v * 32767)));
+    buf.writeInt16LE(s, 44 + i * 4); buf.writeInt16LE(s, 46 + i * 4);
+  }
+  fs.writeFileSync(file, buf);
+}
+function ensureAssets() {
+  fs.mkdirSync(ASSETS, { recursive: true });
+  const main = path.join(ASSETS, 'main.mp4'); const marker = path.join(ASSETS, 'marker.wav'); const cut = path.join(ASSETS, 'cut.wav');
+  if (!fs.existsSync(main)) execFileSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:size=1280x720:rate=30:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', main], { stdio: 'pipe' });
+  if (!fs.existsSync(marker)) writeWav(marker, 2, [[1, 2, 890, 0.45]]);
+  if (!fs.existsSync(cut)) writeWav(cut, 1, [[0.06, 0.10, 890, 0.20], [0.60, 0.80, 1200, 0.35]]);
+}
 function stable(v) {
   if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
   if (v && typeof v === 'object') return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
@@ -58,7 +78,7 @@ function stable(v) {
   fs.mkdirSync(OUT, { recursive: true });
   let browser = null; let api = null; let canvasId = null;
   try {
-    if (!fs.existsSync(path.join(ASSETS, 'main.mp4')) || !fs.existsSync(path.join(ASSETS, 'marker.wav')) || !fs.existsSync(path.join(ASSETS, 'cut.wav'))) throw new Error('缺少测试素材 ' + ASSETS);
+    ensureAssets();
     api = await request.newContext({ baseURL: BASE });
     const created = await api.post('/api/canvases', { data: { title: 'P0R6-EXPORT-' + Date.now(), kind: 'classic' } });
     if (created.status() !== 200) throw new Error('创建临时画布失败 status=' + created.status());

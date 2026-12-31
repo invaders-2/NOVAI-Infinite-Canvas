@@ -3,6 +3,7 @@
 /* 第六轮 P1 视觉收尾验收：单轨留白 / 竖屏素材画幅适配不改工程画幅 / 属性面板精简 / 输入统一 / 无蓝色 */
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 const { chromium, request } = require('playwright');
 const BASE = (process.env.NOVAI_BASE || 'http://127.0.0.1:3951').replace(/\/$/, '');
 if (/:3000(\D|$)/.test(BASE)) { console.error('拒绝使用 3000 正式端口'); process.exit(2); }
@@ -16,7 +17,8 @@ function parseRgb(s) { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(s || '');
   fs.mkdirSync(OUT, { recursive: true });
   let browser = null; let api = null; let canvasId = null;
   try {
-    if (!fs.existsSync(path.join(ASSETS, 'vert.mp4'))) throw new Error('缺少竖屏素材 ' + path.join(ASSETS, 'vert.mp4'));
+    fs.mkdirSync(ASSETS, { recursive: true });
+    if (!fs.existsSync(path.join(ASSETS, 'vert.mp4'))) execFileSync('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=720x1280:rate=30:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=48000:duration=4', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', path.join(ASSETS, 'vert.mp4')], { stdio: 'pipe' });
     api = await request.newContext({ baseURL: BASE });
     const created = await api.post('/api/canvases', { data: { title: 'P1R6-VISUAL-' + Date.now(), kind: 'classic' } });
     if (created.status() !== 200) throw new Error('创建临时画布失败 status=' + created.status());
