@@ -47603,17 +47603,85 @@ def _agent_reference_seconds(urls):
     return 0.0
 
 
+def _agent_beat_infer_ratio_and_size(source=None, url="", req_ratio="", req_size="",
+                                     req_resolution="", user_text=""):
+    """推断 BEAT 图片节点最合理的画幅比例与分辨率档位（不让 3:4 / 4K 商业图掉回 1:1 / 2K）。
+
+    优先级：
+    - ratio：显式参数 > 源节点声明比例 > 源图真实像素宽高比匹配最近标准比例 > 空串（由调用方决定兜底）；
+    - size：显式 resolution/size > 用户本轮原话里点名的 8K/4K/2K > 源图长边 >= 3000px 自动继承 4K > 2K。
+    """
+    ratio = _agent_beat_ratio(req_ratio, req_size)
+    if not ratio and isinstance(source, dict):
+        gen = ((source.get("data") or {}).get("gen") or {}) if isinstance(source.get("data"), dict) else {}
+        src_ratio = (gen.get("params") or {}).get("ratio") or source.get("ratio") or ""
+        if src_ratio and not _agent_auto_ratio(str(src_ratio)):
+            ratio = _agent_beat_ratio(src_ratio)
+    w, h = 0, 0
+    if url:
+        w, h = _agent_beat_source_size(url)
+    if (not w or not h) and isinstance(source, dict):
+        gen = ((source.get("data") or {}).get("gen") or {}) if isinstance(source.get("data"), dict) else {}
+        hist = gen.get("hist") if isinstance(gen.get("hist"), list) else []
+        hi = int(gen.get("hi") or 0) if hist else 0
+        cur = hist[max(0, min(hi, len(hist) - 1))] if hist and isinstance(hist[0], dict) else {}
+        w = int(cur.get("w") or source.get("w") or 0)
+        h = int(cur.get("h") or source.get("h") or 0)
+    if not ratio and w > 0 and h > 0:
+        want = float(w) / float(h)
+        ratio = min(_AGENT_BEAT_RATIOS,
+                    key=lambda r: abs(int(r.split(":")[0]) / int(r.split(":")[1]) - want))
+
+    explicit_tier = ""
+    for raw in (req_resolution, req_size):
+        text = str(raw or "").strip().upper()
+        if text in MODEL_CAPS_TIER_RANK:
+            explicit_tier = text
+            break
+    if not explicit_tier and str(req_size or "").strip():
+        m_px = re.match(r"^(\d+)\s*[x×*]\s*(\d+)$", str(req_size or "").strip())
+        if m_px:
+            explicit_tier = _agent_beat_size_tier(req_size, "")
+    if explicit_tier:
+        size_tier = explicit_tier
+    else:
+        u_text = str(user_text or "").upper()
+        if re.search(r"\b8K\b|超清\s*8K", u_text):
+            size_tier = "8K"
+        elif re.search(r"\b4K\b|高清\s*4K", u_text):
+            size_tier = "4K"
+        elif max(w, h) >= 3000:
+            size_tier = "4K"
+        else:
+            size_tier = "2K"
+    return ratio, size_tier
+
+
 def _agent_beat_generate(args, kind):
     """generate_image / generate_video 在 BEAT 画布上：建好带提示词和参数的节点、接上参考素材，交给画布开跑。"""
     canvas_id = args["canvas_id"]
     count = int(args.get("count") or 1)
+    user_text_now = ""
+    try:
+        user_text_now = str(_AGENT_USER_TEXT.get() or "")
+    except Exception:
+        user_text_now = ""
     if kind == "image":
+        explicit_ratio = _agent_beat_ratio(args.get("ratio"), args.get("size"))
+        _, size_tier = _agent_beat_infer_ratio_and_size(
+            source=None, url="", req_ratio=args.get("ratio") or "",
+            req_size=args.get("size") or "", req_resolution=args.get("resolution") or "",
+            user_text=user_text_now,
+        )
         params = {"model": _agent_beat_model_id(args.get("provider"), args.get("model"), "image_models"),
-                  "ratio": _agent_beat_ratio(args.get("ratio"), args.get("size")) or "1:1",
-                  "size": _agent_beat_size_tier(args.get("size"), args.get("resolution")),
+                  "ratio": explicit_ratio or "1:1",
+                  "size": size_tier,
                   "count": max(1, min(count, 4))}
         if _agent_auto_ratio(str(args.get("ratio") or "")) and args.get("reference_urls") and not _agent_beat_ratio("", args.get("size")):
             params["ratio"] = "自适应"
+        # 记录调用方有没有显式给比例/分辨率：没给时在 _mutate 里自动继承首个参考源图的真实比例与 4K 规格
+        params_explicit_ratio = bool(explicit_ratio) or _agent_auto_ratio(str(args.get("ratio") or ""))
+        params_explicit_size = bool(str(args.get("resolution") or "").strip() or str(args.get("size") or "").strip())
     else:
         ratio = _agent_classic_ratio(args.get("ratio"))
         refs_n = len(args.get("reference_urls") or []) + len([i for i in (args.get("inputs") or [])])
@@ -47665,6 +47733,30 @@ def _agent_beat_generate(args, kind):
         vid_ids, vid_nodes = _agent_beat_ref_nodes(canvas, vid_urls, "video", x, y + 300)
         # 按真实连线把 @ 引用补进提示词：文本 / 图片 / 视频 → @{id}，分组 / 堆叠 → @{分组id}
         final_prompt = _agent_beat_prompt_with_mentions(prompt, canvas, explicit_inputs + ref_ids + vid_ids)
+        if kind == "image" and (not params_explicit_ratio or not params_explicit_size):
+            primary_src = None
+            primary_url = ""
+            by_id = _agent_nodes_by_id(canvas)
+            for sid in explicit_inputs + ref_ids:
+                cand = by_id.get(sid)
+                if cand and str(cand.get("kind") or "") == "image":
+                    primary_src = cand
+                    primary_url = _agent_beat_url(cand)
+                    break
+            if not primary_url and img_urls:
+                primary_url = img_urls[0]
+            if primary_src is not None or primary_url:
+                inf_ratio, inf_size = _agent_beat_infer_ratio_and_size(
+                    source=primary_src, url=primary_url,
+                    req_ratio=args.get("ratio") or "" if params_explicit_ratio else "",
+                    req_size=args.get("size") or "" if params_explicit_size else "",
+                    req_resolution=args.get("resolution") or "" if params_explicit_size else "",
+                    user_text=user_text_now,
+                )
+                if not params_explicit_ratio and inf_ratio:
+                    params["ratio"] = inf_ratio
+                if not params_explicit_size and inf_size:
+                    params["size"] = inf_size
         node = _agent_beat_new_node(kind, x, y, title=title, prompt=final_prompt, params=params, autorun=not deferred)
         if deferred:
             node.setdefault("data", {})["agentPending"] = True   # 等用户在待生成卡片里选模型：画布别补默认模型
@@ -49853,10 +49945,15 @@ def _agent_tool_create_node_validate_classic(args):
     if not canvas_id:
         raise AgentToolError("canvas_id 不能为空", code="invalid_args")
     node_type = str(args.get("type") or "").strip().lower()
-    # BEAT（classic）画布没有独立的 text 节点：文本一律落成 prompt 节点（前端把它渲染成文本节点），
-    # 否则模型按工具目录里的 enum 选 text 会被这里拒掉，用户说「建个文字节点」就永远失败。
-    if node_type == "text":
-        node_type = "prompt"
+    # 同义类型自动归一化：模型常顺手用 note / markdown / doc 建说明卡片，统一落成 prompt（前端渲染为文本节点）
+    _node_type_aliases = {
+        "text": "prompt", "note": "prompt", "notes": "prompt", "markdown": "prompt",
+        "md": "prompt", "doc": "prompt", "memo": "prompt", "card": "prompt",
+        "comment": "prompt", "instruction": "prompt", "brief": "prompt",
+        "img": "image", "photo": "image", "picture": "image",
+        "vid": "video", "clip": "video",
+    }
+    node_type = _node_type_aliases.get(node_type, node_type)
     if node_type in ("table", "batch"):
         canvas = load_canvas(canvas_id)
         if not _agent_is_beat_canvas(canvas):
@@ -54603,15 +54700,102 @@ AGENT_BEAT_REVIEW_ENABLED = str(os.environ.get("NOVAI_AGENT_BEAT_REVIEW", "1")).
 AGENT_BEAT_REVIEW_MAX_ITEMS = 8
 AGENT_BEAT_REVIEW_PER_NODE = 2          # 同一个节点最多审两次（第一次 + 重做后复查）
 _AGENT_BEAT_REVIEW_PROMPT = (
-    "你是严格但讲道理的出片质检员。用户的要求：「{instruction}」。{plan}\n"
-    "下面每个结果都标了名字、种类和生成它用的提示词；视频给的是开头 / 中间 / 结尾 3 帧。逐个对照用户要求和提示词检查："
-    "主体 / 产品对不对、外观是否和参考一致、数量、画幅比例与构图、风格与色调、用户点名的文字和元素有没有做到、"
-    "有没有明显的画面错误（畸形肢体、乱码文字、主体被裁掉、产品变形、画面崩坏）；视频还要看内容是否符合这个镜头该拍的、前后帧是否连贯。\n"
-    "只指出明显问题，拿不准就算合格。每条问题用一句中文大白话说清哪里不对。不合格的给 revised_prompt"
-    "（在原提示词基础上改，保留用户要的东西，只改出问题的部分）；合格的留空。\n"
+    "你是严格且专业的商业级出片质检总监。用户的要求：「{instruction}」。{plan}\n"
+    "下面每个结果都标了名字、种类、提示词与客观像素/锐度体检数据；若提供了【原图】或【原图 vs 成片修改区 100% 局部放大】，务必对照 100% 放大图逐项严检：\n"
+    "1. 改动目标是否真正修对（如红圈瑕疵是否彻底消除、换品款式/鞋底纹理/鞋带结构是否严格还原实拍参考）；\n"
+    "2. 锁定区域是否漂移（人脸、穿搭、品牌 Logo/字样、未提及部位与背景是否保持一致）；\n"
+    "3. 局部边缘衔接与画质清晰度（结合客观像素与锐度体检，检查是否出现分辨率降档、叠加发糊、毛躁过锐、拼接痕迹或畸形乱码）；视频还需检查前后帧连贯。\n"
+    "只指出真实可见的问题，不要吹毛求疵。每条问题用一句中文大白话说清具体位置和哪里不对；不合格的给 revised_prompt（保留正确部分，只修正问题点，且避开易触发审核的敏感词）；合格的留空。\n"
     "只返回 JSON，不要代码围栏，不要别的文字："
     "{{\"summary\": \"一句话总评\", \"items\": [{{\"label\": \"名字\", \"ok\": true, \"issues\": [], \"revised_prompt\": \"\"}}]}}"
 )
+
+
+def _agent_image_quality_metrics(url):
+    """客观图片体检：返回 (width, height, sharpness_score)，读不到返回 (0, 0, None)。
+
+    sharpness_score 用灰度 4 邻域拉普拉斯能量均值估算（越低越糊，商业高清图通常 >= 15）。
+    """
+    path = _agent_local_image_path(url)
+    if not path or not os.path.isfile(path):
+        return 0, 0, None
+    try:
+        from PIL import ImageOps as _PILImageOps
+        with Image.open(path) as raw:
+            img = _PILImageOps.exif_transpose(raw)
+            w, h = int(img.size[0] or 0), int(img.size[1] or 0)
+            gray = img.convert("L")
+            if max(w, h) > 512:
+                gray.thumbnail((512, 512), Image.LANCZOS)
+            gw, gh = gray.size
+            if gw < 4 or gh < 4:
+                return w, h, None
+            px = gray.tobytes()
+            total = 0.0
+            count = 0
+            for y in range(1, gh - 1):
+                row = y * gw
+                up = row - gw
+                down = row + gw
+                for x in range(1, gw - 1):
+                    c = px[row + x]
+                    lap = abs(4 * c - px[up + x] - px[down + x] - px[row + x - 1] - px[row + x + 1])
+                    total += lap
+                    count += 1
+            score = round(total / max(1, count), 2)
+            return w, h, score
+    except Exception:
+        return 0, 0, None
+
+
+def _agent_review_crop_region(region, pad=0.06):
+    """把 redraw 区域四周适度外扩 pad（留出边缘衔接上下文），归一化到合法 [0, 1] crop。"""
+    if not isinstance(region, dict):
+        return None
+    try:
+        x = float(region.get("x", 0.0))
+        y = float(region.get("y", 0.0))
+        w = float(region.get("w", 0.0))
+        h = float(region.get("h", 0.0))
+    except (TypeError, ValueError):
+        return None
+    if w <= 0.0 or h <= 0.0:
+        return None
+    x0 = max(0.0, x - pad)
+    y0 = max(0.0, y - pad)
+    x1 = min(1.0, x + w + pad)
+    y1 = min(1.0, y + h + pad)
+    return {"x": round(x0, 4), "y": round(y0, 4),
+            "w": round(max(0.05, x1 - x0), 4), "h": round(max(0.05, y1 - y0), 4)}
+
+
+def _agent_review_node_compare_context(canvas_id, node_id):
+    """为视觉审查查找该生成节点的源图 URL 与局部重绘区域（读不到静默返回空）。"""
+    if not canvas_id or not node_id:
+        return "", None
+    try:
+        canvas = load_canvas(canvas_id)
+    except Exception:
+        return "", None
+    node = _agent_find_node(canvas, node_id)
+    if not isinstance(node, dict):
+        return "", None
+    data = node.get("data") if isinstance(node.get("data"), dict) else {}
+    action = data.get("agentAction") if isinstance(data.get("agentAction"), dict) else {}
+    src_url = str(action.get("source_url") or "").strip()
+    region = None
+    if str(action.get("op") or "").strip().lower() == "redraw":
+        params = action.get("params") if isinstance(action.get("params"), dict) else {}
+        region = _agent_review_crop_region(params.get("region"))
+    if not src_url:
+        by_id = _agent_nodes_by_id(canvas)
+        for uid in _agent_upstream_ids(canvas, node_id):
+            up = by_id.get(uid)
+            if up and str(up.get("kind") or "") == "image":
+                src_url = _agent_beat_url(up)
+                if src_url:
+                    break
+    return src_url, region
 
 
 def _agent_video_frame_urls(url, count=3, max_side=768):
@@ -54643,8 +54827,10 @@ def _agent_video_frame_urls(url, count=3, max_side=768):
     return frames
 
 
-async def _agent_beat_review(chat, instruction, roadmap, outcomes):
-    """审查一批 BEAT 生成结果。返回 {summary, model, items:[{label,node_id,url,kind,ok,issues,revised_prompt}]}；
+async def _agent_beat_review(chat, instruction, roadmap, outcomes, canvas_id=""):
+    """审查一批 BEAT 生成结果（含客观像素/锐度体检与局部重绘 100% crop 前后对比）。
+
+    返回 {summary, model, items:[{label,node_id,url,kind,ok,issues,revised_prompt}]}；
     没有能看图的模型 / 没东西可审 / 模型没回应时返回 None（不挡流程）。"""
     items = [o for o in outcomes if o.get("ok") and o.get("url") and o.get("kind") in ("image", "video", "timeline")]
     items = items[:AGENT_BEAT_REVIEW_MAX_ITEMS]
@@ -54665,9 +54851,37 @@ async def _agent_beat_review(chat, instruction, roadmap, outcomes):
         if not pics:
             continue
         label = str(o.get("name") or o["node_id"])[:30]
-        parts.append({"type": "text", "text": f"【{label}】（{'视频，3 帧' if is_video else '图片'}）提示词：{o.get('prompt') or '（无）'}"})
+        quality_note = ""
+        src_url, crop_region = "", None
+        if not is_video:
+            src_url, crop_region = _agent_review_node_compare_context(canvas_id, str(o.get("node_id") or ""))
+            rw, rh, rsharp = _agent_image_quality_metrics(o["url"])
+            sw, sh, ssharp = _agent_image_quality_metrics(src_url) if src_url else (0, 0, None)
+            if rw and rh:
+                q_bits = [f"成片 {rw}×{rh}" + (f"（锐度 {rsharp}）" if rsharp is not None else "")]
+                if sw and sh:
+                    q_bits.append(f"原图 {sw}×{sh}" + (f"（锐度 {ssharp}）" if ssharp is not None else ""))
+                    if max(rw, rh) < max(sw, sh) * 0.7:
+                        q_bits.append("⚠️ 成片分辨率明显低于原图（降档风险）")
+                    if rsharp is not None and ssharp and rsharp < ssharp * 0.6:
+                        q_bits.append("⚠️ 成片锐度明显低于原图（疑似叠损发糊）")
+                quality_note = "\n【客观像素体检】" + "；".join(q_bits)
+        parts.append({"type": "text", "text": f"【{label}】（{'视频，3 帧' if is_video else '图片'}）提示词：{o.get('prompt') or '（无）'}{quality_note}"})
         for pic in pics:
             parts.append({"type": "image_url", "image_url": {"url": pic}})
+        if not is_video and src_url:
+            if crop_region:
+                src_crop = _agent_image_payload_url(src_url, crop=crop_region)
+                res_crop = _agent_image_payload_url(o["url"], crop=crop_region)
+                if src_crop and res_crop:
+                    parts.append({"type": "text", "text": f"【{label} · 改动区 100% 局部放大对比（第1张=原图修改前，第2张=成片修改后，坐标 {crop_region}）】"})
+                    parts.append({"type": "image_url", "image_url": {"url": src_crop}})
+                    parts.append({"type": "image_url", "image_url": {"url": res_crop}})
+            else:
+                src_full = _agent_image_payload_url(src_url)
+                if src_full:
+                    parts.append({"type": "text", "text": f"【{label} · 对应的源图/参考底图（对照检查主体、穿搭、背景与构图锁定）】"})
+                    parts.append({"type": "image_url", "image_url": {"url": src_full}})
         sent.append(dict(o, label=label))
     if not sent:
         return None
@@ -59556,9 +59770,22 @@ def _canvas_action_model(args):
     def _mutate(canvas):
         source, url = _canvas_action_source(canvas, args["node_id"])
         title = _agent_beat_title(source) or args["node_id"]
+        user_text_now = ""
+        try:
+            user_text_now = str(_AGENT_USER_TEXT.get() or "")
+        except Exception:
+            user_text_now = ""
+        inf_ratio, inf_size = _agent_beat_infer_ratio_and_size(
+            source=source, url=url,
+            req_ratio=str(params.get("ratio") or ""),
+            req_size=str(params.get("size") or ""),
+            req_resolution=str(params.get("resolution") or ""),
+            user_text=user_text_now,
+        )
+        node_params = {"model": "", "ratio": inf_ratio or "1:1", "size": inf_size or "2K"}
         # manual：这个节点的结果只能由组件编辑产生，「运行下游」之类的链式重跑不能把它当普通生图节点跑
         node = _agent_beat_new_node("image", 0, 0, title=args.get("title") or _canvas_action_model_title(action, params, title),
-                                    url=url, manual=True, autorun=False)
+                                    url=url, params=node_params, manual=True, autorun=False)
         x, y = _agent_beat_place(canvas, [args["node_id"]], int(node.get("w") or 240), int(node.get("h") or 240))
         node["x"], node["y"] = x, y
         data = node.setdefault("data", {})
@@ -68498,6 +68725,84 @@ def _agent_timing_log(stage, run_id="", round_no=0, elapsed_ms=0.0, model=""):
 _AGENT_RUN_DETERMINISTIC_FAILURE_KINDS = ("gateway_prompt_too_long", "context_too_long", "platform")
 
 
+def _agent_is_model_unavailable_error(exc):
+    """上游明确报模型待审核 / 未上架 / 不存在 / 无权限（换一个同档可用模型即可立刻恢复）。"""
+    text = str(getattr(exc, "message", exc) or "").lower()
+    markers = ("model_pending", "模型待审核", "model_not_found", "model_price_unavailable",
+               "does not exist", "not_found_error", "no_access", "unsupported_model",
+               "model is not available", "unavailable_model")
+    return any(m in text for m in markers)
+
+
+def _agent_try_failover_auto_model(chat, req, exc, tried_models, need_vision=False):
+    """自动档热切换：当前模型报 model_pending / 不可用时，立刻切到清单里下一个可用模型。"""
+    if not isinstance(req, dict) or not (req.get("model_route") or {}).get("enabled"):
+        return None
+    if not _agent_is_model_unavailable_error(exc):
+        return None
+    from server.agent_engine import model_health, model_profile
+    from server.routes.agent_engine import _model_route_models
+
+    cur_provider = str((chat or {}).get("provider") or "").strip()
+    cur_model = str((chat or {}).get("model") or "").strip()
+    cur_ident = f"{cur_provider}::{cur_model}" if cur_provider and cur_model else cur_model
+    if cur_ident:
+        tried_models.add(cur_ident.lower())
+        try:
+            model_health.record_failure(cur_ident, str(getattr(exc, "message", exc) or "")[:240])
+        except Exception:
+            pass
+    try:
+        catalog = _model_route_models()
+    except Exception:
+        catalog = []
+    if not catalog:
+        return None
+    tier = str((req.get("model_route") or {}).get("tier") or "strong").strip().lower()
+    health_rank = model_health.rank_map()
+    candidates = []
+    for row in catalog:
+        ident = str(row.get("id") or "").strip()
+        if not ident or ident.lower() in tried_models:
+            continue
+        if need_vision and not row.get("supports_vision"):
+            continue
+        if row.get("provider_unfit"):
+            continue
+        candidates.append(row)
+    if not candidates:
+        return None
+    picked = model_profile.pick_models(candidates, {}, health=health_rank)
+    want_id = str(picked.get("strong" if tier == "strong" else "light") or "").strip()
+    ordered_ids = ([want_id] if want_id else []) + [str(r.get("id") or "") for r in candidates if str(r.get("id") or "") != want_id]
+    for ident in ordered_ids:
+        if not ident or "::" not in ident or ident.lower() in tried_models:
+            continue
+        pid, mdl = ident.split("::", 1)
+        try:
+            resolved = _agent_run_resolve_chat(pid.strip(), mdl.strip(), "")
+        except Exception:
+            tried_models.add(ident.lower())
+            continue
+        if isinstance(resolved, dict) and resolved.get("model"):
+            resolved["think_level"] = str((chat or {}).get("think_level") or "")
+            tried_models.add(ident.lower())
+            return resolved
+    return None
+
+
+def _agent_prompt_review_block_hint(error_text):
+    """上游返回内容复核拦截（prompt_needs_review）时给助手一条可执行的脱敏改写指引。"""
+    text = str(error_text or "").lower()
+    if any(k in text for k in ("prompt_needs_review", "内容需要复核", "content_policy", "safety_block", "敏感")):
+        return (
+            "【审核拦截自救指引】上游返回内容复核拦截（未扣费），通常是提示词里的品牌字面词或军事/敏感简称触发误杀"
+            "（例如「德训鞋」含军事联想字样）。请立刻把敏感词改写成纯视觉外观描述（如「复古T头浅灰麂皮拼接米白皮革低帮休闲板鞋」+ @{实拍参考}），"
+            "不要再把原词原样重发；先改写提示词并告知用户已脱敏处理可直接重试。"
+        )
+    return ""
+
+
 def _agent_run_deterministic_failure(exc):
     """确定性失败（网关送审超限 / 模型上下文超限 / 平台额度不足或欠费）返回 (类别, 人话)；不是这类就返回 ("", "")。
 
@@ -69457,10 +69762,10 @@ _AGENT_BEAT_SYSTEM_PROMPT = (
     '   - 用户发口语纠偏或带截图指毛病（如「细节没处理好」「这里脏」「地板再干净点」「不要那个皮环」）时，**听懂人话、少反问**：先用 view_image(..., crop={{x,y,w,h}}) 局部放大看清瑕疵与参考图差异，推理根因并按行业最优默认直接动手；只在方向完全未定或即将触发大额批量扣费时才停下来问 1 个最关键问题。\n'
     '   - 其它信息不全的小事（比例、张数等）自己按最合理的默认定，写进 assumptions，不要为小事提问。\n'
     '6. **双轨模型选型**：协作档（collab）不要替用户选生图 / 生视频 / 配音模型——generate_image / generate_video 的 provider 和 model 留空（在回复里附一句对口模型推荐即可，用户可在卡片里改）；托管 / 自动推进档（managed / auto）可按场景手册里的模型专长主动预选最对口的模型，同一模型修不动时及时止损换模或并列双模型【推荐】/【备选】对比择优。比例、分辨率（原图 4K 商业图默认保 4K 不降档）、张数、时长按用户要求或合理默认写上。\n'
-    '7. **视觉验收闭环 + 防越改越糊 + 非破坏性节点工作流**：\n'
-    '   - 局部精修、换品、海报文字或返工任务，改动前与出图后都必须用 view_image(crop={{x,y,w,h}}) 从原图 100% 局部放大核验改动区和锁定不变区，绝不看缩略图就报完成。\n'
-    '   - 连续返工最多 2 代：优先从高清 1 代底图或用户原图/调色图分叉重出，避免第 3/4 代叠加模糊。\n'
-    '   - 写提示词采用三段式结构（① 精准改动目标 ② 严格锁定不变项 ③ 明确禁止项），在对应句子里用 @{{节点id}} 引用上游；每轮迭代新建下游节点（如 Step1 → Step2 → 【推荐】/【备选】）并连好上游线，绝不静默覆盖旧节点（仅当用户明说「只改这个节点的提示词/参数」时才改原节点）。\n'
+    '7. **视觉验收闭环 + 并行放大提速 + 防越改越糊 + 非破坏性节点工作流**：\n'
+    '   - **并行看图提速**：需要对比待修图与参考图细节时，在同一轮**并行调用多个 view_image(crop={{x,y,w,h}})** 同时 100% 放大关键区，1～2 轮看清立刻动手，不要串行拖 4～6 轮。\n'
+    '   - **防审核误杀 + 三段式提示词**：提示词采用三段式结构（① 精准改动目标 ② 严格锁定不变项 ③ 明确禁止项），在对应句子里用 @{{节点id}} 引用上游；描述商品外观时用纯视觉材质/款式词替代易触发上游审核复核的简称/军事/敏感词（如「德训鞋」改写为「复古T头麂皮拼接低帮休闲板鞋」+ @{{参考节点}}）；若上游返回 prompt_needs_review，立刻脱敏改写，绝不在失败时说已改好。\n'
+    '   - **连续返工最多 2 代 + 完整连线**：优先从高清 1 代底图或用户原图分叉重出，避免第 3/4 代叠加模糊；每轮迭代新建下游节点（如 Step1 → Step2 → 【推荐】/【备选】）并连好上游线，绝不静默覆盖旧节点（仅当用户明说「只改这个节点的提示词/参数」时才改原节点）。\n'
     '8. 如实汇报：done 的 message 只写真实成功的事；失败就说失败了什么、为什么、下一步怎么办。\n'
     '\n'
     '# 理解用户在说哪个节点（指代）\n'
@@ -72354,7 +72659,7 @@ async def _agent_review_background(chat, instruction, roadmap, to_review, transc
     started = time.monotonic()
     review = None
     try:
-        review = await _agent_beat_review(chat, instruction, roadmap, to_review)
+        review = await _agent_beat_review(chat, instruction, roadmap, to_review, canvas_id=context_id)
     except Exception as exc:
         print(f"[Agent] BEAT 结果审查出错（后台）: {type(exc).__name__}: {exc}", flush=True)
     _agent_timing_log("review", run_id, round_no, (time.monotonic() - started) * 1000.0,
@@ -72524,6 +72829,8 @@ async def _agent_run_producer(req, queue, bus=None):
     # 整体路线图：用户批准的是整套方案（不只是第一阶段的步骤），后续阶段的生成次数按路线图预估放行
     roadmap = _agent_roadmap_clean(req.get("roadmap")) or _agent_thread_roadmap_get(req)
     done_targets, repeat_rounds = set(), 0      # 本次运行里已成功改过的（工具, 节点）——防原地打转
+    tried_auto_models = set()                 # 自动档热切备用记录（避免在同一个待审核模型上反复撞墙）
+    auto_failover_count = 0
     # C：只读工具同一 tool+参数的首次成功（index / 摘要 / 画布指纹），以及连续只读轮计数
     read_cache = {}
     read_only_streak, read_only_reflected = 0, False
@@ -72761,6 +73068,13 @@ async def _agent_run_producer(req, queue, bus=None):
                 if not o["ok"] and not o.get("timeout"):
                     fail_notes.append(o["text"])
                     last_error = o["text"]
+                    failed_nid = str(o.get("node_id") or "").strip()
+                    if failed_nid:
+                        done_targets = {k for k in done_targets if not str(k).endswith(":" + failed_nid)}
+                    review_hint = _agent_prompt_review_block_hint(o["text"])
+                    if review_hint:
+                        pending_reflect = (pending_reflect + "\n" + review_hint).strip()
+                        _v2_note("system", review_hint)
             # 和正常生成结果回流一样：审查丢后台并发跑，不挡用户先看到结果；协作档先收尾。
             resume_review_ask = None
             settled_outcomes = [o for o in resume_outcomes if not o.get("timeout")]
@@ -73040,6 +73354,24 @@ async def _agent_run_producer(req, queue, bus=None):
                                                   tools_json_text, model_tools_map),
                                 emit, run_id, rounds, heartbeat_kind)
                 except AgentRunError as exc:
+                    if auto_failover_count < 2:
+                        fallback_chat = _agent_try_failover_auto_model(
+                            chat, req, exc, tried_auto_models,
+                            need_vision=bool(vision_images or round_view_images),
+                        )
+                        if fallback_chat is not None:
+                            old_model = str((chat or {}).get("model") or "")
+                            auto_failover_count += 1
+                            chat = fallback_chat
+                            req["chat"] = chat
+                            _AGENT_RUN_CHAT.set(chat)
+                            if bus is not None:
+                                bus["model_config_id"] = f"{chat.get('provider')}::{chat.get('model')}"
+                            swap_note = f"当前模型 {old_model} 暂不可用（待审核或下架），已自动切换到备用模型 {chat.get('model')} 继续执行。"
+                            print(f"[Agent] run {run_id} {swap_note}", flush=True)
+                            _v2_note("system", swap_note)
+                            emit("thought", {"round": rounds, "kind": "model_failover", "text": swap_note})
+                            continue
                     last_error = exc.message
                     fail_notes.append(f"第 {rounds} 轮模型调用失败：{exc.message}")
                     stop_kind, stop_sentence = _agent_run_deterministic_failure(exc)
@@ -73241,13 +73573,21 @@ async def _agent_run_producer(req, queue, bus=None):
             if not (rounds == 1 and approved_steps) and repeat_keys and all(k and k in done_targets for k in repeat_keys):
                 repeat_rounds += 1
                 if repeat_rounds >= 2:
-                    status = "ok"
-                    message = (str(decision.get("message") or "").strip()
-                               or "已按你的要求改好了（同一个节点没有再重复改写）。")
+                    if fail_notes:
+                        status = "failed"
+                        message = (str(decision.get("message") or "").strip()
+                                   or ("前面的步骤执行失败，已停止重复操作：" + fail_notes[-1]))
+                    else:
+                        status = "ok"
+                        message = (str(decision.get("message") or "").strip()
+                                   or "已按你的要求改好了（同一个节点没有再重复改写）。")
                     emit("message", {"text": message})
                     break
-                last_error = ("这些节点在本次运行里已经按用户要求改过并成功了；用户这次的要求已经做到，"
-                              "请直接返回 done=true，用 message 告诉用户改了什么，不要再重复修改同一个节点")
+                if fail_notes:
+                    last_error = ("前面的生成步骤失败了，请先阅读失败原因并修改提示词或直接向用户说明失败原因与建议，不要重复原样提交。")
+                else:
+                    last_error = ("这些节点在本次运行里已经按用户要求改过并成功了；用户这次的要求已经做到，"
+                                  "请直接返回 done=true，用 message 告诉用户改了什么，不要再重复修改同一个节点")
                 continue
             emit("heartbeat", {"run_id": run_id, "round": rounds, "stage": "tools",
                                "elapsed_ms": 0, "kind": "tools"})
@@ -73605,6 +73945,13 @@ async def _agent_run_producer(req, queue, bus=None):
                     if not o["ok"] and not o.get("timeout"):
                         fail_notes.append(o["text"])
                         last_error = o["text"]
+                        failed_nid = str(o.get("node_id") or "").strip()
+                        if failed_nid:
+                            done_targets = {k for k in done_targets if not str(k).endswith(":" + failed_nid)}
+                        review_hint = _agent_prompt_review_block_hint(o["text"])
+                        if review_hint:
+                            pending_reflect = (pending_reflect + "\n" + review_hint).strip()
+                            _v2_note("system", review_hint)
                 # 自动审查：结论不再挡回复——先回给用户，review 丢后台并发跑，结论写转录供下一轮/下次运行。
                 settled_outcomes = [o for o in outcomes if not o.get("timeout")]
                 to_review = [o for o in outcomes if o.get("ok") and o.get("node_id")

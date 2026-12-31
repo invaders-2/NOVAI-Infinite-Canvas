@@ -8,11 +8,14 @@
 import base64
 import io
 import json
+import shutil
 import sys
+import tempfile
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Thread
+from unittest import mock
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -199,6 +202,99 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
         self.assertEqual(decision.get("steps"), [])
         self.assertEqual(len(decision.get("roadmap") or []), 2)
         self.assertIn("局部精修", decision.get("thought") or "")
+
+    def test_create_node_type_aliases_normalize_to_prompt_image_video(self):
+        import main
+        cid = "c-alias-test"
+        with mock.patch.object(main, "load_canvas", return_value={"id": cid, "kind": "classic", "nodes": []}):
+            for alias in ("note", "markdown", "doc", "memo", "card", "comment", "brief"):
+                norm = main._agent_tool_create_node_validate_classic(
+                    {"canvas_id": cid, "type": alias, "title": "施工说明", "text": "第一步换鞋"}
+                )
+                self.assertEqual(norm["type"], "prompt", alias)
+                self.assertEqual(norm["prompt"], "第一步换鞋")
+            img_norm = main._agent_tool_create_node_validate_classic({"canvas_id": cid, "type": "photo"})
+            self.assertEqual(img_norm["type"], "image")
+
+    def test_infer_source_ratio_and_4k_resolution(self):
+        import main
+        src = {
+            "id": "n1",
+            "kind": "image",
+            "ratio": "3:4",
+            "w": 300,
+            "h": 400,
+            "data": {"gen": {"hist": [{"url": "", "w": 3504, "h": 4672}], "hi": 0, "params": {"ratio": "3:4"}}},
+        }
+        ratio, size = main._agent_beat_infer_ratio_and_size(source=src, url="", user_text="修掉红圈")
+        self.assertEqual(ratio, "3:4")
+        self.assertEqual(size, "4K", "源图长边 >= 3000px 应自动继承 4K")
+
+        src_2k = {
+            "id": "n2",
+            "kind": "image",
+            "data": {"gen": {"hist": [{"url": "", "w": 1080, "h": 1440}], "hi": 0, "params": {}}},
+        }
+        r2, s2 = main._agent_beat_infer_ratio_and_size(source=src_2k, url="", user_text="帮我按 4K 出图")
+        self.assertEqual(r2, "3:4", "无显式 ratio 时按像素宽高比 1080x1440 推算 3:4")
+        self.assertEqual(s2, "4K", "用户点名 4K 时落 4K")
+
+    def test_model_unavailable_failover_and_prompt_review_hint(self):
+        import main
+        err_pending = main.AgentRunError('上游模型接口错误 {"code":"model_pending","detail":"模型待审核"}',
+                                         code="provider_http_error")
+        self.assertTrue(main._agent_is_model_unavailable_error(err_pending))
+        self.assertFalse(main._agent_is_model_unavailable_error(main.AgentRunError("network timeout")))
+        hint = main._agent_prompt_review_block_hint('{"code":"prompt_needs_review","detail":"内容需要复核"}')
+        self.assertIn("脱敏", hint)
+        self.assertIn("视觉外观", hint)
+        self.assertEqual(main._agent_prompt_review_block_hint("普通超时"), "")
+
+        catalog = [
+            {"id": "novai-cloud::claude-opus-5-6", "provider": "novai-cloud", "model": "claude-opus-5-6",
+             "supports_tools": True, "supports_vision": True},
+            {"id": "novai-cloud::claude-opus-5-5", "provider": "novai-cloud", "model": "claude-opus-5-5",
+             "supports_tools": True, "supports_vision": True},
+        ]
+        tried = set()
+        req = {"model_route": {"enabled": True, "tier": "strong"}}
+        chat = {"provider": "novai-cloud", "model": "claude-opus-5-6", "think_level": "mid"}
+        with mock.patch("server.routes.agent_engine._model_route_models", return_value=catalog), \
+                mock.patch.object(main, "_agent_run_resolve_chat",
+                                  side_effect=lambda p, m, _: {"provider": p, "model": m}):
+            swapped = main._agent_try_failover_auto_model(chat, req, err_pending, tried, need_vision=True)
+        self.assertIsNotNone(swapped)
+        self.assertEqual(swapped["model"], "claude-opus-5-5")
+        self.assertEqual(swapped["think_level"], "mid")
+
+    def test_review_quality_metrics_and_crop_padding(self):
+        import main
+        padded = main._agent_review_crop_region({"x": 0.62, "y": 0.63, "w": 0.09, "h": 0.09}, pad=0.06)
+        self.assertAlmostEqual(padded["x"], 0.56, places=3)
+        self.assertAlmostEqual(padded["y"], 0.57, places=3)
+        self.assertAlmostEqual(padded["w"], 0.21, places=3)
+        self.assertAlmostEqual(padded["h"], 0.21, places=3)
+
+        tmp = Path(tempfile.mkdtemp(prefix="shotpad-qmetric-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        sharp_p = tmp / "sharp.png"
+        blur_p = tmp / "blur.png"
+        img = Image.new("RGB", (256, 256), (240, 240, 240))
+        for y in range(0, 256, 4):
+            for x in range(0, 256, 4):
+                c = (20, 20, 20) if ((x // 4 + y // 4) % 2 == 0) else (245, 245, 245)
+                for dy in range(4):
+                    for dx in range(4):
+                        img.putpixel((x + dx, y + dy), c)
+        img.save(sharp_p)
+        Image.new("RGB", (256, 256), (128, 128, 128)).save(blur_p)
+        with mock.patch.object(main, "_agent_local_image_path", side_effect=lambda u: u):
+            w1, h1, s1 = main._agent_image_quality_metrics(str(sharp_p))
+            w2, h2, s2 = main._agent_image_quality_metrics(str(blur_p))
+        self.assertEqual((w1, h1), (256, 256))
+        self.assertEqual((w2, h2), (256, 256))
+        self.assertGreater(s1, 20.0)
+        self.assertLess(s2, 1.0)
 
 
 class GoldenBenchmarkTests(unittest.TestCase):
