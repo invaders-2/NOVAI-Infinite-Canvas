@@ -324,7 +324,7 @@ function metaOf(canvas: Row): CanvasMeta {
 function imageSize(params: ImageParams, tierMode = false): string {
   if (/auto|自适应|source/i.test(params.ratio)) return "auto";
   if (tierMode) return String(params.ratio || "").trim() || "auto";
-  const long = /8k/i.test(params.size) ? 8192 : /4k/i.test(params.size) ? 4096 : /3k/i.test(params.size) ? 3072 : /1\.5k/i.test(params.size) ? 1536 : /768sq/i.test(params.size) ? 768 : /0\.5k/i.test(params.size) ? 512 : /2k/i.test(params.size) ? 2048 : 1024;
+  const long = /8k/i.test(params.size) ? 8192 : /4k|16mp/i.test(params.size) ? 4096 : /12mp/i.test(params.size) ? 3584 : /3k/i.test(params.size) ? 3072 : /8mp/i.test(params.size) ? 2816 : /1\.5k|2mp/i.test(params.size) ? 1536 : /768sq/i.test(params.size) ? 768 : /0\.5k/i.test(params.size) ? 512 : /2k|4mp/i.test(params.size) ? 2048 : 1024;
   const ratio = /auto|自适应|source/i.test(params.ratio) ? "1:1" : params.ratio;
   const [w, h] = ratioWH(ratio, long);
   return `${w}x${h}`;
@@ -484,6 +484,7 @@ async function createImageTask(req: GenRequest | EditRequest, prompt: string, pa
     ...(thinking === undefined ? {} : { thinking_mode: thinking }),
     ...(outputFormat ? { output_format: outputFormat } : {}),
     ...(transparent ? { background: "transparent" } : modelBackground ? { background: modelBackground } : {}),
+    ...(req.model?.nsfw === true && params.nsfw === true ? { nsfw_check: true } : {}),
     ...gifFrameFields,
     ...(mjVersion ? { midjourney_version: mjVersion } : {}),
     ...(mjHd ? { midjourney_hd: true } : {}),
@@ -1344,6 +1345,8 @@ export function createNovaiBackend(): CanvasBackend {
           ...(req.model.nsfw === true && params.nsfw === true ? { nsfw_check: true } : {}),
           // 动态范围（happywan-prime）：caps 声明 + 选中 hdr + 4K 才发；标准档不发（上游默认 sdr）
           ...(req.model.dynamicRange?.includes("hdr") && params.dynamicRange === "hdr" && String(params.res || "").toUpperCase() === "4K" ? { dynamic_range: "hdr" } : {}),
+          // 生成档位（flux-3.1-video）：caps 声明 + 选中合法档位才发
+          ...(req.model.genModes?.length && params.genMode && req.model.genModes.includes(params.genMode) ? { gen_mode: params.genMode } : {}),
           // 草稿步：正常请求 + draft:true（resolution 固定草稿档，别的模型不带这个字段）
           ...(draftStage ? { draft: true } : {}),
           // 任务和画布节点绑定：离开画布回来按 node_id 接上

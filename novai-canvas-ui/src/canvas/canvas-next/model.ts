@@ -54,7 +54,7 @@ export type MjVideoSpec = {
   /** 档位 → 计费 id（费 = 单价 × batch） */
   billingByTier: Record<string, string>;
 };
-export type ImageParams = { model: string; ratio: string; size: string; /** 尺寸档（1K/2K/4K，来自方案卡 settings；原图比例按它算显式 WxH） */ resolution?: string; /** 「原图比例」选中的显式 WxH（不填则沿用尺寸档） */ sourceSize?: string; count: number; search: boolean; style: string; camera: CameraParams; mj?: MjParams; /** 质量档（后端 caps.qualities 里的一档）；不填 / auto = 不传 = 上游默认 */ quality?: string; /** 先思考（只有 caps.thinking_mode 的模型有）；undefined = 不传，交给模型决定 */ thinking?: boolean; /** 输出格式（后端 caps.output_formats）：gif / svg；不填 = 静态图（不发字段） */ outputFormat?: "gif" | "svg"; /** GIF 帧数（只有 outputFormat=gif 时下发）；不填 = caps 默认 9 */ frameCount?: number; /** GIF 每帧时长 ms（只有 outputFormat=gif 时下发）；不填 = 200 */ frameDuration?: number; /** 背景（后端 caps.native_background / caps.background）：不填 = 不传字段（跟随上游默认）；transparent 只给原生透明背景的模型，auto / opaque 只给 mai 这类声明了枚举的模型 */ background?: "transparent" | "auto" | "opaque"; /** 长图用途（后端 caps.skill，kling-v4-long-image 必填）：ecommerce / webpage */ skill?: string; /** 长图篇幅（后端 caps.length，只在 skill=ecommerce 生效）：short / medium / long */ length?: string; /** 系列模式张数（后端 caps.series，kling-v4-image 2–4）：不填 = 按普通 n 张出 */ seriesImages?: number; /** 长图 webpage 模式的角色图（caps.skill 含 webpage 才有）：值是输入节点的 id，最多 1 风格 + 1 主体 */ refRoles?: { style?: string; subject?: string } };
+export type ImageParams = { model: string; ratio: string; size: string; /** 尺寸档（1K/2K/4K，来自方案卡 settings；原图比例按它算显式 WxH） */ resolution?: string; /** 「原图比例」选中的显式 WxH（不填则沿用尺寸档） */ sourceSize?: string; count: number; search: boolean; style: string; camera: CameraParams; mj?: MjParams; /** 质量档（后端 caps.qualities 里的一档）；不填 / auto = 不传 = 上游默认 */ quality?: string; /** 先思考（只有 caps.thinking_mode 的模型有）；undefined = 不传，交给模型决定 */ thinking?: boolean; /** 输出格式（后端 caps.output_formats）：gif / svg；不填 = 静态图（不发字段） */ outputFormat?: "gif" | "svg"; /** GIF 帧数（只有 outputFormat=gif 时下发）；不填 = caps 默认 9 */ frameCount?: number; /** GIF 每帧时长 ms（只有 outputFormat=gif 时下发）；不填 = 200 */ frameDuration?: number; /** 背景（后端 caps.native_background / caps.background）：不填 = 不传字段（跟随上游默认）；transparent 只给原生透明背景的模型，auto / opaque 只给 mai 这类声明了枚举的模型 */ background?: "transparent" | "auto" | "opaque"; /** 长图用途（后端 caps.skill，kling-v4-long-image 必填）：ecommerce / webpage */ skill?: string; /** 长图篇幅（后端 caps.length，只在 skill=ecommerce 生效）：short / medium / long */ length?: string; /** 系列模式张数（后端 caps.series，kling-v4-image 2–4）：不填 = 按普通 n 张出 */ seriesImages?: number; /** 长图 webpage 模式的角色图（caps.skill 含 webpage 才有）：值是输入节点的 id，最多 1 风格 + 1 主体 */ refRoles?: { style?: string; subject?: string }; /** 内容审核开关（只有 caps.nsfw_check 的图片模型才有）：默认不带 */ nsfw?: boolean };
 export type VideoMode = "文生视频" | "首帧" | "首尾帧" | "参考生视频" | "视频编辑" | "视频延长" | "参考视频生视频";
 export type VideoParams = { model: string; mode: VideoMode; ratio: string; res: string; dur: number; sound: boolean; times: number; /** 固定种子（只有 caps.seed 的模型有）：0–2147483647；空 = 随机 */ seed?: number; /** 水印（只有 caps.watermark 的模型有）：只有明确开才随请求下发 */ watermark?: boolean; /** 多镜头（高级设置） */ multiShot?: boolean; /** 生成模式（4K / 标准 / 专业…，仅规格声明的模型可用） */ genMode?: string; /** 极速模式（仅规格声明的模型可用） */ turbo?: boolean; /** 草稿模式（Seedance 两段式）：先按草稿档出 480p，满意后再出成片；只有 caps.draft 的模型可用 */ draft?: boolean; /** 成片步：草稿任务 id（这一段只发 model + draft_task_id + resolution，其余字段后端会忽略） */ draftTaskId?: string;
   /** Midjourney 图生视频（只有 caps.mj_video 的模型带，其它模型一律不下发）：运动幅度 low / high */
@@ -403,9 +403,9 @@ export function videoTimesLabel(times: unknown): string {
 }
 
 /* ---------- 图片分辨率档位（后端 caps.resolutions 原样下发，前端不再换算像素） ---------- */
-/** 后端认的图片档位字面值（0.5K / 768SQ / 1K / 1.5K / 2K / 3K / 4K / 8K）：原样大写比较 */
-const IMAGE_TIER_RE = /^(0\.5K|768SQ|1K|1\.5K|2K|3K|4K|8K)$/i;
-export const IMAGE_RESOLUTION_TIERS = ["0.5K", "768SQ", "1K", "1.5K", "2K", "3K", "4K", "8K"] as const;
+/** 后端认的图片档位字面值（0.5K / 768SQ / 1K / 1.5K / 2K / 3K / 4K / 8K / 1MP–16MP）：原样大写比较 */
+const IMAGE_TIER_RE = /^(0\.5K|768SQ|1K|1\.5K|2K|3K|4K|8K|1MP|2MP|4MP|8MP|12MP|16MP)$/i;
+export const IMAGE_RESOLUTION_TIERS = ["0.5K", "768SQ", "1K", "1.5K", "2K", "3K", "4K", "8K", "1MP", "2MP", "4MP", "8MP", "12MP", "16MP"] as const;
 /** 面板参数里的档位：优先 params.resolution（方案卡写入），否则 params.size；认不出返回空串 */
 export function imageResolutionTier(params: unknown): string {
   const p = (params || {}) as { resolution?: unknown; size?: unknown };
@@ -422,7 +422,7 @@ export function finalImageResolution(model: ModelSpec | null | undefined, select
   if (!tiers.length) return imageResolutionTier({ size: selected });
   const want = String(selected ?? "").trim().toUpperCase();
   if (tiers.includes(want)) return want;
-  const num = (value: string) => (value === "768SQ" ? 768 : Number.parseFloat(value) * 1000) || 0;
+  const num = (value: string) => (value === "768SQ" ? 768 : /MP$/i.test(value) ? Math.round(Math.sqrt(Number.parseFloat(value)) * 1000) : Number.parseFloat(value) * 1000) || 0;
   const target = num(want) || 0;
   if (!target) return tiers[0];
   return tiers.reduce((a, b) => (Math.abs(num(b) - target) < Math.abs(num(a) - target) ? b : a), tiers[0]);
@@ -614,7 +614,7 @@ export function rememberedThinkLevel(modelId: string, storage: ThinkMemoryStorag
 
 /* ---------- 图片质量档 / 先思考（同样只认后端 caps，不按模型名猜） ---------- */
 /** 质量档文案：caps 的接口值 → 中文；认不出的值原样显示（不编造） */
-export const QUALITY_LABEL: Record<string, string> = { auto: "自动", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max" };
+export const QUALITY_LABEL: Record<string, string> = { auto: "自动", low: "低", medium: "中", high: "高", xhigh: "极高", max: "Max", quality: "高质量", fast: "快速" };
 /** 后端下发的质量档 → 面板档位（去重、保留 caps 顺序；不是数组 = 空） */
 export function normalizeQualities(raw: unknown): string[] {
   const list = (Array.isArray(raw) ? raw : []).map((item) => String(item ?? "").trim()).filter(Boolean);
@@ -984,6 +984,7 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
     const seriesCount = Math.floor(Number(q.seriesImages));
     if (series && Number.isFinite(seriesCount) && seriesCount >= series.min && seriesCount <= series.max) q.seriesImages = seriesCount;
     else delete q.seriesImages;
+    if (!m.nsfw) delete q.nsfw; else if (q.nsfw !== true) delete q.nsfw;
     // send_size=false：像素尺寸由后端按档位折算 resolution，显式 WxH（原图比例）不再有意义
     if (m.sendSize === false) delete q.sourceSize;
     // 背景：透明只认 caps.native_background；其余只认 caps.background 枚举（mai：auto / opaque）
@@ -1032,6 +1033,9 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
     if (!m.dynamicRange || !m.dynamicRange.length) delete q.dynamicRange;
     else if (!m.dynamicRange.includes(String(q.dynamicRange || ""))) delete q.dynamicRange;
     if (q.dynamicRange === "hdr" && String(q.res || "").toLowerCase() !== "4k") delete q.dynamicRange;
+    // 生成档位（flux-3.1-video：quality / fast）：只属于声明 genModes 的模型
+    if (!m.genModes || !m.genModes.length) delete q.genMode;
+    else if (q.genMode && !m.genModes.includes(String(q.genMode))) delete q.genMode;
     if (!m.multiShot) q.multiShot = false;
     // 草稿两段式只属于声明 draft 的模型：换到别的模型时两个字段都清掉（请求里永远不带）；
     // 成片步与 draft 互斥，目标档位收敛进 caps 的成片档

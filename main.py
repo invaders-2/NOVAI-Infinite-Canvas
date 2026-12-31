@@ -6011,6 +6011,8 @@ class OnlineImageRequest(BaseModel):
     skill: str = ""
     length: str = ""
     series_images: int = 0
+    # 内容审核开关（flux-3.1-image / hy-image-v3.5 / muse-image-2-ext / nano-banana-3 等）：默认关，显式开启且能力表声明才发
+    nsfw_check: bool = False
     reference_images: List[AIReference] = []
     # 任务归属的画布节点：前端离开画布再回来靠它接上任务（不传 = 老调用方，行为不变）
     canvas_id: str = ""
@@ -6504,6 +6506,8 @@ def _credits_image_params(payload) -> dict:
         series = 0
     count = max(count, series)
     return {"width": width, "height": height, "quality": str(getattr(payload, "quality", "") or ""),
+            "resolution": str(getattr(payload, "resolution", "") or ""),
+            "background": str(getattr(payload, "background", "") or ""),
             "size": size, "rows": max(1, count), "prompt": str(getattr(payload, "prompt", "") or "")}
 
 
@@ -6529,6 +6533,14 @@ def _credits_video_params(payload, provider=None) -> dict:
             height = int(match.group(1))
     params = {"width": width, "height": height, "duration": duration, "resolution": resolution,
               "size": size, "rows": 1}
+    gen_mode = str(getattr(payload, "gen_mode", "") or "").strip().lower()
+    if gen_mode:
+        params["mode"] = gen_mode
+    dynamic_range = str(getattr(payload, "dynamic_range", "") or "").strip().lower()
+    if dynamic_range:
+        params["dynamic_range"] = dynamic_range
+    if getattr(payload, "images", None) or getattr(payload, "videos", None) or getattr(payload, "audios", None):
+        params["has_refs"] = True
     if draft_params:
         params.update({key: value for key, value in draft_params.items()
                        if key not in ("resolution", "duration")})
@@ -7128,6 +7140,8 @@ class CanvasVideoRequest(BaseModel):
     nsfw_check: bool = False
     # 动态范围（happywan-prime 文档 12-17）：空 = 不传（上游默认 sdr）；只有能力表声明才发
     dynamic_range: str = ""
+    # 生成档位（flux-3.1-video 文档 12-25：quality / fast，默认 quality）；空 = 不发
+    gen_mode: str = ""
     multimodal: bool = False
     trusted_asset: bool = False
     # 任务归属的画布节点（同 OnlineImageRequest）：离开画布回来按 node_id 续跑
@@ -19316,6 +19330,8 @@ def apimart_size_notice(requested_ratio, final_ratio, requested_resolution, fina
 APIMART_SPECIAL_RESOLUTION_PIXELS = {
     "0.5K": 262144, "768SQ": 589824, "1K": 1048576, "1.5K": 2097152,
     "2K": 4194304, "3K": 9437184, "4K": 16777216, "8K": 67108864,
+    "1MP": 1048576, "2MP": 2097152, "4MP": 4194304, "8MP": 8388608,
+    "12MP": 12582912, "16MP": 16777216,
 }
 
 def apimart_image_resolution_from_size_for_model(size, model, caps=None):
@@ -19330,7 +19346,7 @@ def apimart_image_resolution_from_size_for_model(size, model, caps=None):
             if isinstance(table, dict) and target in {str(v).strip().lower() for v in table.values()}:
                 return str(tier).strip().upper()
     allowed = caps.get("resolutions") or ()
-    if "1.5K" not in allowed and "768SQ" not in allowed:
+    if "1.5K" not in allowed and "768SQ" not in allowed and "1MP" not in allowed:
         return resolution
     width, height = parse_size_pair(size)
     if not width or not height:
@@ -19345,11 +19361,12 @@ def apimart_image_resolution_for_model(model="", resolution="1K", caps=None):
     if caps and caps.get("fixed_resolution"):
         return str(caps["fixed_resolution"])
     text = str(resolution or "1K").strip().upper()
-    # 8K 是 2026-11-25 新增档（kling-v4-image）：白名单和排序表都要认，否则会被当成未知档降回 1K/2K
-    if text not in {"0.5K", "768SQ", "1K", "1.5K", "2K", "3K", "4K", "8K"}:
+    # 8K（kling-v4-image / nano-banana-3）与 1MP–16MP（flux-3.1-image）：白名单和排序表都要认
+    if text not in {"0.5K", "768SQ", "1K", "1.5K", "2K", "3K", "4K", "8K",
+                    "1MP", "2MP", "4MP", "8MP", "12MP", "16MP"}:
         text = "1K"
     if not caps:
-        # 没有能力表的模型不给 8K（旧白名单只到 4K）：宁可降档也别把未知档直接发给上游
+        # 没有能力表的模型不给 8K/MP（旧白名单只到 4K）：宁可降档也别把未知档直接发给上游
         return text if text in {"0.5K", "1K", "2K", "4K"} else "1K"
     return apimart_clamp_image_resolution(text, caps.get("resolutions"))
 
@@ -19475,14 +19492,13 @@ APIMART_IMAGE_MODEL_CAPS = {
         "svg": {"model": APIMART_SVG_DEFAULT_MODEL, "efforts": APIMART_SVG_EFFORTS},
         "max_long_edge": 3840, "max_pixels": 8294400, "min_pixels": 655360,
     },
-    # muse-image-ext：文档只给了 aspect_ratio/size/n/webhook/language + ≤9 张参考图，
-    # 没写分辨率档位与比例枚举 -> 不收敛比例、不下发 resolution；上游输出固定 WebP（见 /api/model-caps 无 output_format 字段，仅注释记录）。
+    # muse-image-2-ext / muse-image-ext（2026-12-18 文档升级）：auto + 8 比例含 21:9、1K / 2K 档位、
+    # 最多 10 个参考附件、nsfw_check 可开、输出固定 WebP、支持 Idempotency-Key。
     "muse-image-ext": {
-        # 文档确证 7 个比例；「自动」= 省略字段，所以 ratios 里不放 auto。
-        "ratios": ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"),
-        "resolutions": (), "send_resolution": False, "n_max": 1,
-        "mask_url": False, "base64_refs": True, "ref_max": 9,
-        "idempotency": True, "official_fallback": False,
+        "ratios": ("auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"),
+        "resolutions": ("1K", "2K"), "send_resolution": True, "n_max": 1,
+        "mask_url": False, "base64_refs": True, "ref_max": 10,
+        "nsfw_check": True, "idempotency": True, "official_fallback": False,
         "output_formats": ("webp",),
     },
     "gpt-image-1": {
@@ -19655,6 +19671,19 @@ APIMART_IMAGE_MODEL_CAPS = {
         "ratios": ("auto", "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"),
         "resolutions": ("768SQ", "1K", "1.5K", "2K", "4K"), "n_max": 1, "mask_url": True, "base64_refs": True, "ref_max": 10, "official_fallback": False,
     },
+    # flux-3.1-image（文档 2026-12-25 新增）：mode=quality|fast（走 quality_field="mode"）、
+    # resolution 1MP/2MP/4MP/8MP/12MP/16MP（1k/2k/4k 等价别名）、15 比例 + auto、
+    # 精确像素 size="WxH"（250,000–16,822,272 像素，精确像素时省略 resolution）、
+    # image_urls ≤10（带 mask_url 时 1–9）、output_format jpeg/png、nsfw_check 可开、n 固定 1。
+    "flux-3-1-image": {
+        "ratios": ("auto", "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"),
+        "resolutions": ("1MP", "2MP", "4MP", "8MP", "12MP", "16MP"), "n_max": 1,
+        "qualities": ("quality", "fast"), "quality_field": "mode",
+        "mask_url": True, "base64_refs": True, "ref_max": 10,
+        "output_formats": ("jpeg", "png"), "nsfw_check": True,
+        "exact_size": True, "exact_size_omit_resolution": True,
+        "min_pixels": 250000, "max_pixels": 16822272, "official_fallback": False,
+    },
     "flux-3-image-klein": {
         "ratios": ("auto", "21:9", "2:1", "16:9", "3:2", "7:5", "4:3", "5:4", "1:1", "4:5", "3:4", "5:7", "2:3", "9:16", "1:2", "9:21"),
         "resolutions": ("768SQ", "1K", "1.5K", "2K", "4K"), "n_max": 1, "mask_url": False,
@@ -19663,6 +19692,21 @@ APIMART_IMAGE_MODEL_CAPS = {
     "flux-kontext": {
         "ratios": ("auto", "1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9", "9:21"),
         "resolutions": ("1K",), "n_max": 1, "mask_url": False, "base64_refs": True, "official_fallback": False,
+    },
+    # hy-image-v3.5（正式版，文档 2026-12 新增）：仅 6 比例 + auto（3:2/2:3/4:5/5:4 传比例会 400）、
+    # 1K/2K/4K、参考图 ≤5（公网 URL）、无 mask_url、nsfw_check 可开、output_format png/jpeg；
+    # 透明背景走 generation_mode=transparent_normal / transparent_local_edit（配 png，单独计费）；
+    # 多图套图走 generation_mode=multi + n=2..10（复用前端 series 系列模式）。
+    # 最长 key 命中保证 hy-image-v3-5-preview 仍命中独立条目，不会误落到这里。
+    "hy-image-v3-5": {
+        "ratios": ("auto", "1:1", "4:3", "3:4", "16:9", "9:16", "21:9"),
+        "resolutions": ("1K", "2K", "4K"), "n_max": 1,
+        "series": {"min": 2, "max": 10}, "series_style": "generation_mode_multi",
+        "mask_url": False, "base64_refs": False, "ref_max": 5,
+        "output_formats": ("png", "jpeg"), "native_background": True,
+        "native_background_style": "hy_generation_mode",
+        "nsfw_check": True, "exact_size": True,
+        "min_pixels": 655360, "max_pixels": 8294400, "official_fallback": False,
     },
     "hy-image-v3-5-preview": {
         "ratios": ("auto", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"),
@@ -19979,8 +20023,9 @@ def apimart_image_request_identity(model=""):
         return request_model, "sunburst" if "sunburst" in name else "flare"
     return request_model, ""
 
-APIMART_IMAGE_RESOLUTION_RANK = {"0.5K": 0.5, "768SQ": 0.768, "1K": 1.0, "1.5K": 1.5, "2K": 2.0,
-                                  "3K": 3.0, "4K": 4.0, "8K": 8.0}
+APIMART_IMAGE_RESOLUTION_RANK = {"0.5K": 0.5, "768SQ": 0.768, "1K": 1.0, "1MP": 1.0, "2MP": 1.414,
+                                  "1.5K": 1.5, "2K": 2.0, "4MP": 2.0, "8MP": 2.828, "3K": 3.0,
+                                  "12MP": 3.464, "4K": 4.0, "16MP": 4.0, "8K": 8.0}
 
 def apimart_clamp_image_resolution(value, allowed):
     levels = [str(item).strip().upper() for item in (allowed or ()) if str(item).strip()]
@@ -22289,11 +22334,11 @@ async def generate_runninghub_video(payload, provider):
         local_urls = await save_videos_concurrently(urls, prefix="rh_video_")
         return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
 
-async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False):
+async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False, nsfw_check=False):
     async with provider_slot(get_api_provider(provider_id)):
-        return await _generate_ai_image_unlimited(prompt, size, quality, model, reference_images, provider_id, background, size_notice_out, n, midjourney_version, midjourney_hd, thinking_mode, output_format, frame_count, frame_duration_ms, svg_model, midjourney_speed, midjourney_stylize, skill, length, series_images, resolution, disconnect_check, midjourney_draft, midjourney_quality, midjourney_raw)
+        return await _generate_ai_image_unlimited(prompt, size, quality, model, reference_images, provider_id, background, size_notice_out, n, midjourney_version, midjourney_hd, thinking_mode, output_format, frame_count, frame_duration_ms, svg_model, midjourney_speed, midjourney_stylize, skill, length, series_images, resolution, disconnect_check, midjourney_draft, midjourney_quality, midjourney_raw, nsfw_check)
 
-async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False):
+async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False, nsfw_check=False):
     provider = get_api_provider(provider_id)
     if reference_images:
         # 私网素材（对方电脑 / 旧克隆漏网的局域网地址）先落本机，绝不把 http://192.168.x.x 发给上游
@@ -22544,8 +22589,12 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
             series_mode = bool(apimart_series.get("max")
                                and apimart_series.get("min", 2) <= series_images_value <= int(apimart_series["max"]))
             if series_mode:
-                body["sequential_image_generation"] = "auto"
-                body["sequential_image_generation_options"] = {"max_images": series_images_value}
+                if apimart_caps.get("series_style") == "generation_mode_multi":
+                    body["generation_mode"] = "multi"
+                    body["n"] = series_images_value
+                else:
+                    body["sequential_image_generation"] = "auto"
+                    body["sequential_image_generation_options"] = {"max_images": series_images_value}
             elif apimart_caps.get("send_n", True):
                 body["n"] = max(1, min(int(n or 1), int(apimart_caps.get("n_max") or 1)))
             # skill / length（kling-v4-long-image）：skill 必填，空值按 ecommerce；
@@ -22589,9 +22638,12 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
                                       else "auto")
             body.update(apimart_output_format_fields(
                 model, apimart_caps, output_format, n, bool(image_refs or mask_refs)))
-            # 透明背景必须 png：原生透明下覆盖用户选的输出格式
+            # 透明背景必须 png：原生透明下覆盖用户选的输出格式；hy-image-v3.5 走 generation_mode 而非 background
             if native_background:
-                body["background"] = "transparent"
+                if apimart_caps.get("native_background_style") == "hy_generation_mode":
+                    body["generation_mode"] = "transparent_local_edit" if image_refs else "transparent_normal"
+                else:
+                    body["background"] = "transparent"
                 body["output_format"] = "png"
             if gif_selected:
                 body["frame_count"] = gif_frame_total
@@ -22601,7 +22653,9 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
                 body["svg"] = {"model": apimart_svg_model(apimart_caps, svg_model)}
             apimart_quality = apimart_quality_for_model(model, requested_quality, caps=apimart_caps)
             if apimart_quality and not (image_refs and apimart_caps.get("quality_text_only")):
-                body["quality"] = apimart_quality
+                body[apimart_caps.get("quality_field") or "quality"] = apimart_quality
+            if nsfw_check and apimart_caps.get("nsfw_check"):
+                body["nsfw_check"] = True
             # thinking_mode 只有文档确证的 wan2.7-image 家族才支持；None = 不发，跟随上游默认 true。
             apimart_thinking_mode = apimart_thinking_mode_value(model, thinking_mode, caps=apimart_caps)
             if apimart_thinking_mode is not None:
@@ -29130,7 +29184,7 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
                    audio_default_on=False, ratio_follows_first_frame=False, nsfw_check=False,
                    layer_decomposition=False,
                    seed=False, watermark=False, times=None, kinds=None, voices=None,
-                   versions=None, suno_controls=False, dynamic_range=None):
+                   versions=None, suno_controls=False, dynamic_range=None, gen_modes=None):
     """caps 条目：n_max / modes 用「字段缺失 = 后端不掌握」的表达，不再下发 null/空占位。
     max_long_edge / max_pixels / min_pixels 只给「精确像素生成」的模型（目前是 GPT-Image 家族）：
     前端据此在组装请求时就把尺寸钳进上游上限。"""
@@ -29281,6 +29335,11 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
         values = _caps_list(dynamic_range)
         if values:
             payload["dynamic_range"] = values
+    if gen_modes is not None:
+        # 视频生成档位（flux-3.1-video：quality / fast）——前端给「生成档位」控件
+        values = _caps_list(gen_modes)
+        if values:
+            payload["gen_modes"] = values
     if layer_decomposition:
         # 布尔能力标记：模型能一次任务拆出「背景 + 透明前景」图层（拆分图层用，Nano Banana 3）
         payload["layer_decomposition"] = True
@@ -29512,6 +29571,7 @@ def model_caps_for(provider, model, kind):
                                     nsfw_check=bool(table.get("nsfw_check")),
                                     layer_decomposition=bool(table.get("layer_decomposition")),
                                     dynamic_range=table.get("dynamic_range"),
+                                    gen_modes=table.get("gen_modes"),
                                     draft=bool(table.get("draft")),
                                     draft_resolution=table.get("draft_resolution"),
                                     draft_final_resolutions=table.get("draft_final_resolutions"),
@@ -29678,6 +29738,17 @@ APIMART_BUILTIN_MODEL_IDS = {
         "gpt-6-2-sol": ("gpt-6.2-sol",),
         "claude-fable-5-2": ("claude-fable-5.2",),
         "qwen4-max": ("qwen4-max",),
+        "qwen3-8-max": ("qwen3.8-max",),
+        "qwen3-8-omni-flash": ("qwen3.8-omni-flash",),
+        "gpt-6-3-astra": ("gpt-6.3-astra",),
+        "claude-opus-5-6": ("claude-opus-5-6",),
+        "claude-sonnet-5-6": ("claude-sonnet-5-6",),
+        "gemini-helium": ("gemini-helium",),
+        "glm-5-4": ("glm-5.4",),
+        "kimi-k3-1-pro": ("kimi-k3.1-pro",),
+        "minimax-m4": ("MiniMax-M4",),
+        "mimo-v2-6-pro": ("mimo-v2.6-pro",),
+        "step-5": ("step-5",),
     },
     "image": {
         "gpt-image-1": ("gpt-image-1",),
@@ -29715,8 +29786,10 @@ APIMART_BUILTIN_MODEL_IDS = {
         "minimax-h3-image": ("minimax-h3-image",),
         "flux-2": ("flux-2-flex", "flux-2-pro", "flux-2-max"),
         "flux-3-image": ("flux-3-image",),
+        "flux-3-1-image": ("flux-3.1-image",),
         "flux-3-image-klein": ("flux-3-image-klein",),
         "flux-kontext": ("flux-kontext-pro", "flux-kontext-max"),
+        "hy-image-v3-5": ("hy-image-v3.5",),
         "hy-image-v3-5-preview": ("hy-image-v3.5-preview",),
         "grok-imagine-2-0": ("grok-imagine-2.0-ext",),
         "grok-imagine-image-2-0": ("grok-imagine-image-2.0",),
@@ -29738,6 +29811,7 @@ APIMART_BUILTIN_MODEL_IDS = {
         "seedance-2-5": ("seedance-2.5",),
         "seedance-2-5-flash": ("seedance-2-5-flash",),
         "seedance-2-6": ("seedance-2-6", "doubao-seedance-2-6"),
+        "seedance-2-6-flash": ("seedance-2-6-flash", "doubao-seedance-2-6-flash"),
         "kling-v2-6": ("kling-v2-6",),
         "kling-v3": ("kling-v3",),
         "kling-v3-omni": ("kling-v3-omni",),
@@ -29746,8 +29820,9 @@ APIMART_BUILTIN_MODEL_IDS = {
         "kling-v4": ("kling-v4",),
         "kling-v4-flash": ("kling-v4-flash",),
         "minimax-h3": ("MiniMax-H3",),
-        # 上游模型 ID 大小写敏感：正文里的正式写法是 MiniMax-H3-Lite（小写会 model_not_found）
+        # 上游模型 ID 大小写敏感：正文里的正式写法是 MiniMax-H3-Lite / -Highspeed（小写会 model_not_found）
         "minimax-h3-lite": ("MiniMax-H3-Lite",),
+        "minimax-h3-highspeed": ("MiniMax-H3-Highspeed",),
         "minimax-h3-max": ("MiniMax-H3-Max",),
         "minimax-h3-context-ir": ("MiniMax-H3-Context-IR",),
         "minimax-hailuo-2-3": ("MiniMax-Hailuo-2.3",),
@@ -29767,6 +29842,8 @@ APIMART_BUILTIN_MODEL_IDS = {
         "happywan": ("happywan", "happywan-prime"),
         "kling-v4-5-preview": ("kling-v4.5-preview",),
         "flux-3-video": ("flux-3-video",),
+        "flux-3-1-video": ("flux-3.1-video",),
+        "bach-1-0-pro": ("Bach-1.0-Pro-Ads", "Bach-1.0-Pro-Film"),
         "happyhorse-1-0": ("happyhorse-1.0",),
         "happyhorse-1-1": ("happyhorse-1.1",),
         "skyreels-v4": ("skyreels-v4-fast", "skyreels-v4-std"),
@@ -29779,6 +29856,7 @@ APIMART_BUILTIN_MODEL_IDS = {
         "gemini-omni-flash-preview": ("gemini-omni-flash-preview",),
         "apimart-zoe": ("apimart-zoe",),
         "magi-2": ("magi-2",),
+        "magi-2-5": ("magi-2.5",),
         "veo3-1": ("veo3.1-fast", "veo3.1-quality"),
         "veo3-1-lite": ("veo3.1-lite", "veo3.1-lite-ext"),
         "omni-flash-ext": ("Omni-Flash-Ext",),
@@ -31820,7 +31898,7 @@ async def build_online_image_result(payload: OnlineImageRequest, disconnect_chec
             getattr(payload, "skill", ""), getattr(payload, "length", ""),
             getattr(payload, "series_images", 0), getattr(payload, "resolution", None), disconnect_check,
             getattr(payload, "midjourney_draft", False), getattr(payload, "midjourney_quality", ""),
-            getattr(payload, "midjourney_raw", False))
+            getattr(payload, "midjourney_raw", False), getattr(payload, "nsfw_check", False))
         try:
             image_items = extract_images(raw_item) if isinstance(raw_item, dict) else [image_data]
         except HTTPException:
@@ -32268,6 +32346,8 @@ APIMART_TTS_FORMATS = ("wav", "opus", "aac", "flac", "pcm")
 APIMART_AUDIO_MODEL_CAPS = {
     "suno": {"kinds": ("音乐",), "durations": tuple(range(10, 361)),
              "versions": APIMART_SUNO_VERSIONS, "suno_controls": True},
+    "ai-music": {"kinds": ("音乐",), "durations": tuple(range(10, 361)),
+                 "versions": APIMART_SUNO_VERSIONS, "suno_controls": True},
     "flowmusic": {"kinds": ("音乐",), "versions": APIMART_FLOWMUSIC_VERSIONS},
     "gpt-4o-mini-tts": {"kinds": ("配音",), "voices": APIMART_TTS_VOICES},
     # Seed Audio 1.5（APIMart /v1/audios/generations）：文字/参考素材生成音频。
@@ -33991,17 +34071,19 @@ APIMART_VIDEO_MODEL_CAPS = {
         "generate_audio": False, "watermark": False, "seed": False,
         "image_with_roles": False, "video_urls": False, "audio_urls": False,
     },
-    # muse-video-ext（REPORT A.3，文档确证）：约 10 秒 / 720p / 带声音 / ≤9 张参考图 / 支持 Idempotency-Key。
-    # 文档没写画幅枚举 -> 不下发比例字段；时长按「约 10 秒」收敛到固定 10；参考图上限与通用 image_urls[:9] 一致。
+    # muse-video-2-ext / muse-video-ext（2026-12-18 文档升级）：4–30 秒、8 比例含 21:9 + auto、
+    # 720p、generate_audio 默认 true、nsfw_check、最多 20 图 / 5 视频 / 5 音频、支持编辑/延长。
     "muse-video-ext": {
-        # 文档确证 7 个比例（「自动」不下发）、720p、约 10 秒、≤9 张参考图；支持 Idempotency-Key。
         "idempotency": True,
-        "durations": (10,), "ratio_key": "aspect_ratio",
-        "ratios": ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"),
+        "durations": tuple(range(4, 31)), "ratio_key": "aspect_ratio",
+        "ratios": ("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "auto"),
         "resolution_key": "resolution", "resolutions": ("720p",),
-        "generate_audio": True, "watermark": False, "seed": False,
-        "image_with_roles": False, "video_urls": False, "audio_urls": False,
-        "ref_max": 9,
+        "generate_audio": True, "audio_field": "generate_audio", "audio_default_on": True,
+        "watermark": False, "seed": False, "nsfw_check": True,
+        "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "ref_max": 20, "video_ref_max": 5, "audio_ref_max": 5,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
+                  "video_edit", "video_extend", "reference_video_to_video"),
     },
     "seedance-2-0": {
         "duration": (4, 15), "ratio_key": "size",
@@ -34089,6 +34171,23 @@ APIMART_VIDEO_MODEL_CAPS = {
         "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
                   "video_edit", "video_extend", "reference_video_to_video"),
     },
+    # Seedance 2.6 Flash（APIMart 文档 2026-12-18 新增）：480p/720p/1080p（不支持 4k/2k）、
+    # 4–30 秒或 -1、6 比例 + adaptive、图 ≤10 / 视频 ≤5 / 音频 ≤5（支持纯音频参考）、
+    # generate_audio 默认 true、watermark/seed/nsfw_check、omni_reference_task_type、不支持 draft。
+    # 别名 doubao-seedance-2-6-flash；点号写法 seedance-2.6-flash 不支持。
+    "seedance-2-6-flash": {
+        "durations": (-1,) + tuple(range(4, 31)), "ratio_key": "size",
+        "ratios": ("16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"),
+        "resolution_key": "resolution", "resolutions": ("480p", "720p", "1080p"),
+        "generate_audio": True, "audio_field": "generate_audio", "audio_default_on": True,
+        "watermark": True, "seed": True,
+        "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "input_min_side": 300, "input_max_side": 6000,
+        "omni_task_type": True, "nsfw_check": True, "ref_max": 10,
+        "video_ref_max": 5, "audio_ref_max": 5,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
+                  "video_edit", "video_extend", "reference_video_to_video"),
+    },
     "kling-v3-omni": {
         "duration": (3, 15), "ratio_key": "aspect_ratio", "ratios": ("16:9", "1:1", "9:16"),
         "resolution_key": "mode", "resolutions": ("std", "pro", "4k"),
@@ -34159,6 +34258,22 @@ APIMART_VIDEO_MODEL_CAPS = {
         "resolution_aliases": {"480": "480P", "768": "768P", "1080p": "768P", "720p": "768P"},
         "generate_audio": False, "watermark": False, "seed": False,
         "image_with_roles": True, "video_urls": True, "audio_urls": True,
+        "ratio_follows_first_frame": True,
+        "ref_max": 9, "video_ref_max": 3, "audio_ref_max": 3,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video",
+                  "reference_to_video", "reference_video_to_video"),
+    },
+    # MiniMax-H3-Highspeed（APIMart 文档 2026-12 新增）：大小写敏感 ID，480P/768P（默认 768P）、
+    # 4–15 秒、6 比例 + adaptive（首帧/首尾帧跟随原图画幅）、默认带音轨无开关、nsfw_check 可开；
+    # 首尾帧走 first_frame_image / last_frame_image，参考生成走 image_urls ≤9 / video_urls ≤3 / audio_urls ≤3（合计 ≤12）。
+    "minimax-h3-highspeed": {
+        "duration": (4, 15), "ratio_key": "aspect_ratio",
+        "ratios": ("21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "adaptive"),
+        "resolution_key": "resolution", "resolutions": ("480P", "768P"),
+        "resolution_aliases": {"480": "480P", "768": "768P", "720p": "768P", "1080p": "768P"},
+        "generate_audio": False, "watermark": False, "seed": False, "nsfw_check": True,
+        "image_with_roles": False, "video_urls": True, "audio_urls": True,
+        "frame_url_fields": ("first_frame_image", "last_frame_image"),
         "ratio_follows_first_frame": True,
         "ref_max": 9, "video_ref_max": 3, "audio_ref_max": 3,
         "modes": ("text_to_video", "image_to_video", "start_end_to_video",
@@ -34293,6 +34408,41 @@ APIMART_VIDEO_MODEL_CAPS = {
         "watermark": False, "seed": False,
         "image_with_roles": False, "video_urls": True, "audio_urls": False,
     },
+    # FLUX 3.1 Video（APIMart 文档 2026-12-25 新增）：mode=quality|fast（走 gen_modes）、
+    # resolution hd/fhd/qhd/uhd（720p/1080p/2K/4K）、5–20 秒、8 比例 + auto、默认带音轨无开关、nsfw_check；
+    # 首帧走 first_frame_image（不支持 last_frame_image / draft），参考/编辑走 image_urls/video_urls/audio_urls（合计 ≤8）。
+    "flux-3-1-video": {
+        "duration": (5, 20), "ratio_key": "aspect_ratio",
+        "ratios": ("21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16", "9:21", "auto"),
+        "resolution_key": "resolution", "resolutions": ("hd", "fhd", "qhd", "uhd"),
+        "resolution_aliases": {"480p": "hd", "512p": "hd", "720p": "hd", "1080p": "fhd",
+                               "1440p": "qhd", "2k": "qhd", "2160p": "uhd", "4k": "uhd"},
+        "gen_modes": ("quality", "fast"),
+        "generate_audio": False, "watermark": False, "seed": False, "nsfw_check": True,
+        "image_with_roles": False, "video_urls": True, "audio_urls": True,
+        "frame_url_fields": ("first_frame_image", None),
+        "ref_max": 8, "video_ref_max": 8, "audio_ref_max": 8,
+        "modes": ("text_to_video", "image_to_video", "reference_to_video",
+                  "video_edit", "reference_video_to_video"),
+    },
+    # Bach 1.0 Pro（Ads / Film，文档 2026-12 新增）：大小写敏感 ID，480p/1080p/4k、
+    # t2v/i2v 5–16 秒、r2v 4–30 秒、编辑继承源视频时长与比例；6 比例 + auto；
+    # generate_audio 默认 true、seed 1–100000；首尾帧走 image_url/end_image_url + task=i2v，
+    # 参考走 task=r2v，编辑走 task=r2v + task_mode=edit；图 ≤9（>16s ≤16）/ 视频 ≤3 / 音频 ≤3。
+    "bach-1-0-pro": {
+        "durations": tuple(range(4, 31)), "ratio_key": "aspect_ratio",
+        "ratios": ("16:9", "9:16", "4:3", "3:4", "21:9", "1:1", "auto"),
+        "resolution_key": "resolution", "resolutions": ("480p", "1080p", "4k"),
+        "resolution_aliases": {"720p": "1080p", "2k": "1080p", "2160p": "4k"},
+        "generate_audio": True, "audio_field": "generate_audio", "audio_default_on": True,
+        "watermark": False, "seed": True,
+        "image_with_roles": False, "video_urls": True, "audio_urls": True,
+        "frame_url_fields": ("image_url", "end_image_url"),
+        "bach_task_routing": True,
+        "ref_max": 9, "video_ref_max": 3, "audio_ref_max": 3,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video",
+                  "video_edit", "reference_video_to_video"),
+    },
     "happyhorse-1-1": {
         "duration": (3, 15), "ratio_key": "size",
         "ratios": ("16:9", "1:1", "4:3", "3:4", "9:16"),
@@ -34389,6 +34539,22 @@ APIMART_VIDEO_MODEL_CAPS = {
         "omni_task_type": True, "ratio_follows_first_frame": True, "reject_edit_modes": True,
         "ref_max": 10, "video_ref_max": 5, "audio_ref_max": 5,
         "modes": ("text_to_video", "image_to_video", "start_end_to_video", "reference_to_video"),
+    },
+    # magi-2.5（Sand AI，文档 2026-12 新增）：固定 1080p（省略 resolution，传其它档会 400）；
+    # 4–30 秒、6 比例（i2v 不含 21:9 且跟随首帧）、generate_audio 默认 true、seed、nsfw_check；
+    # 参考模式 omni_reference_task_type=reference 支持最多 50 图 / 10 视频 / 10 音频（支持纯音频参考）；
+    # 不支持 edit/extend/watermark/negative_prompt/enhance_prompt。
+    "magi-2-5": {
+        "durations": tuple(range(4, 31)), "ratio_key": "aspect_ratio",
+        "ratios": ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9"),
+        "resolution_key": None, "resolutions": ("1080p",),
+        "generate_audio": True, "audio_field": "generate_audio", "audio_default_on": True,
+        "watermark": False, "seed": True, "nsfw_check": True,
+        "image_with_roles": False, "video_urls": True, "audio_urls": True,
+        "omni_task_type": True, "ratio_follows_first_frame": True, "reject_edit_modes": True,
+        "ref_max": 50, "video_ref_max": 10, "audio_ref_max": 10,
+        "modes": ("text_to_video", "image_to_video", "start_end_to_video",
+                  "reference_to_video", "reference_video_to_video"),
     },
     # kling-v4：3–30 秒；720p / 1080p（V4 用 resolution，**不再有 mode**）；比例 16:9/9:16/1:1/21:9
     # （参考生视频才认 auto）；首帧方式不接受 aspect_ratio（跟随首帧，见 ratio_follows_first_frame）；
@@ -34532,7 +34698,7 @@ APIMART_VIDEO_MODEL_CAPS["muse-video-2-ext"] = APIMART_VIDEO_MODEL_CAPS["muse-vi
 APIMART_VIDEO_RESOLUTION_RANK = {
     "360p": 360, "480p": 480, "512p": 512, "540p": 540, "720p": 720, "768p": 768,
     "1080p": 1080, "1440p": 1440, "2k": 1440, "2048p": 2048, "4k": 2160, "2160p": 2160,
-    "hd": 720, "fhd": 1080,
+    "hd": 720, "fhd": 1080, "qhd": 1440, "uhd": 2160,
 }
 
 def apimart_video_normalized_name(model):
@@ -34581,17 +34747,56 @@ def apimart_omni_reference_mode(caps, explicit_mode, image_roles, video_count=0)
 
 
 def apimart_omni_image_fields(caps, image_with_roles, image_urls, reference_mode):
-    """图片字段的最终形态：参考模式只发 image_urls（截到 ref_max），首尾帧模式发 image_with_roles。
+    """图片字段的最终形态：参考模式只发 image_urls（截到 ref_max），首尾帧模式发 image_with_roles 或独立首尾帧字段。
 
     上游把两件事分开：image_urls 两张 = 首帧 + 尾帧；omni_reference_task_type=reference =
     最多 ref_max 张参考图集。两套语义不能同时表达，所以二选一（参考模式一律收进 image_urls，
     否则「首尾帧 + 参考图混合」的请求会带两条互相矛盾的说明）。
+    对声明 frame_url_fields（如 flux-3.1-video / MiniMax-H3-Highspeed / Bach-1.0-Pro）的模型，
+    非参考模式下发指定的首帧/尾帧字段，不发 image_with_roles。
     """
-    ref_max = int((caps or {}).get("ref_max") or 9)
+    caps = caps if isinstance(caps, dict) else {}
+    ref_max = int(caps.get("ref_max") or 9)
+    frame_fields = caps.get("frame_url_fields")
     if reference_mode:
-        return {"image_urls": list(image_urls)[:ref_max]} if image_urls else {}
-    if image_with_roles:
+        urls = list(image_urls) if image_urls else [
+            str(item.get("url") or "").strip() for item in (image_with_roles or [])
+            if isinstance(item, dict) and str(item.get("url") or "").strip()
+        ]
+        return {"image_urls": urls[:ref_max]} if urls else {}
+    if isinstance(frame_fields, (tuple, list)) and len(frame_fields) >= 1 and frame_fields[0]:
+        first_key = str(frame_fields[0])
+        last_key = str(frame_fields[1]) if len(frame_fields) > 1 and frame_fields[1] else ""
+        first_url, last_url = "", ""
+        if image_with_roles:
+            for item in image_with_roles:
+                role = str(item.get("role") or "").strip().lower()
+                url = str(item.get("url") or "").strip()
+                if not url:
+                    continue
+                if role == "first_frame" and not first_url:
+                    first_url = url
+                elif role == "last_frame" and not last_url:
+                    last_url = url
+            if not first_url and not last_url:
+                first_url = str(image_with_roles[0].get("url") or "").strip()
+                if len(image_with_roles) > 1:
+                    last_url = str(image_with_roles[1].get("url") or "").strip()
+        elif image_urls:
+            first_url = str(image_urls[0] or "").strip()
+            if len(image_urls) > 1:
+                last_url = str(image_urls[1] or "").strip()
+        out = {}
+        if first_url:
+            out[first_key] = first_url
+        if last_key and last_url:
+            out[last_key] = last_url
+        return out
+    if image_with_roles and caps.get("image_with_roles", True):
         return {"image_with_roles": list(image_with_roles)}
+    if image_with_roles:
+        urls = [str(item.get("url") or "").strip() for item in image_with_roles if str(item.get("url") or "").strip()]
+        return {"image_urls": urls[:ref_max]} if urls else {}
     if image_urls:
         return {"image_urls": list(image_urls)[:ref_max]}
     return {}
@@ -36341,6 +36546,21 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                 if ((apimart_video_caps or {}).get("reference_media_fields")
                         and explicit_mode in ("reference_to_video", "reference_video_to_video")):
                     apimart_reference_mode = True
+                # 声明 frame_url_fields（flux-3.1-video / MiniMax-H3-Highspeed / Bach-1.0-Pro）的模型没有
+                # omni_task_type，但参考/编辑/多图/带参考视频或音频时必须走 image_urls/video_urls/audio_urls，
+                # 绝不能和 first_frame_image / image_url 混发（上游 400）。
+                if (apimart_video_caps or {}).get("frame_url_fields"):
+                    _img_refs_nonempty = [ref for ref in (payload.images or []) if str(getattr(ref, "url", "") or "").strip()]
+                    _vid_refs_nonempty = [item for item in (payload.videos or [])
+                                          if str(item.get("url") if isinstance(item, dict) else item or "").strip()]
+                    _aud_refs_nonempty = [u for u in (payload.audios or []) if str(u or "").strip()]
+                    _frame_limit = 2 if (apimart_video_caps["frame_url_fields"][1]) else 1
+                    if (explicit_mode in ("reference_to_video", "reference_video_to_video", "video_edit")
+                            or _vid_refs_nonempty or _aud_refs_nonempty
+                            or len(_img_refs_nonempty) > _frame_limit
+                            or any(str(getattr(ref, "role", "") or "").strip().lower() == "reference_image"
+                                   for ref in _img_refs_nonempty)):
+                        apimart_reference_mode = True
                 apimart_draft_body = apimart_video_draft_body(
                     payload, apimart_seedance_model, apimart_video_caps)
                 if apimart_draft_body is not None:
@@ -36498,7 +36718,9 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                                          "video_edit": "edit", "video_extend": "extend"}.get(explicit_mode or "")
                     if apimart_omni_task and (apimart_video_caps or {}).get("omni_task_type"):
                         body["omni_reference_task_type"] = apimart_omni_task
-                    elif apimart_reference_mode and not (apimart_video_caps or {}).get("reference_media_fields"):
+                    elif (apimart_reference_mode
+                          and (apimart_video_caps or {}).get("omni_task_type")
+                          and not (apimart_video_caps or {}).get("reference_media_fields")):
                         body["omni_reference_task_type"] = "reference"
                     # Seedance 系上游不认「角色化图片 + 参考视频」同时出现；新统一入口（omni_task_type）
                     # 文档明确支持 image_with_roles + video_urls 一起做参考生成，所以只对老模型拦。
@@ -36593,6 +36815,32 @@ async def _canvas_video_run_unlimited(payload: CanvasVideoRequest):
                             raise HTTPException(status_code=400, detail="HDR 需要把分辨率选为 4K")
                         if dynamic_range != "sdr":
                             body["dynamic_range"] = dynamic_range
+                    # 生成档位（flux-3.1-video）：只发能力表声明过的取值（quality / fast）
+                    gen_mode = str(getattr(payload, "gen_mode", "") or "").strip().lower()
+                    gen_mode_values = tuple((apimart_video_caps or {}).get("gen_modes") or ())
+                    if gen_mode and gen_mode in gen_mode_values:
+                        body["mode"] = gen_mode
+                    # Bach 1.0 Pro（Ads / Film）：按任务类型发 task=t2v|i2v|r2v 与 task_mode=edit；
+                    # 编辑继承源视频时长和画幅（省略 duration / aspect_ratio）；t2v/i2v 时长 5–16 秒；seed 1–100000。
+                    if (apimart_video_caps or {}).get("bach_task_routing"):
+                        if explicit_mode == "video_edit":
+                            body["task"] = "r2v"
+                            body["task_mode"] = "edit"
+                            body.pop("duration", None)
+                            body.pop("aspect_ratio", None)
+                        elif apimart_reference_mode:
+                            body["task"] = "r2v"
+                        elif body.get("image_url") or body.get("end_image_url"):
+                            body["task"] = "i2v"
+                            body["aspect_ratio"] = "auto"
+                            if "duration" in body and body["duration"] is not None:
+                                body["duration"] = max(5, min(16, int(body["duration"])))
+                        else:
+                            body["task"] = "t2v"
+                            if "duration" in body and body["duration"] is not None:
+                                body["duration"] = max(5, min(16, int(body["duration"])))
+                        if body.get("seed") is not None:
+                            body["seed"] = max(1, min(100000, int(body["seed"])))
                     if bool(getattr(payload, "draft", False)):
                         # 草稿：正常请求 + draft:true，resolution 强制 480p（省略也不能落 720p，上游 400）
                         body["draft"] = True

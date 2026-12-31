@@ -189,13 +189,54 @@ def _quality_suffix_match(spec: str, quality: str) -> bool:
     return ("@" + quality) in text or text.endswith(quality) or (" " + quality) in text
 
 
+def _resolution_mp_value(text: str) -> float:
+    norm = _spec_norm(text)
+    mp = re.search(r"(\d+(?:\.\d+)?)\s*mp", norm)
+    if mp:
+        return float(mp.group(1))
+    # 别名换算（flux-3.1-image 文档：1k=1MP, 2k=4MP, 4k=16MP）
+    for token, val in (("16mp", 16.0), ("12mp", 12.0), ("8mp", 8.0), ("4mp", 4.0), ("2mp", 2.0), ("1mp", 1.0),
+                       ("4k", 16.0), ("2k", 4.0), ("1.5k", 2.0), ("1k", 1.0)):
+        if token in norm:
+            return val
+    return 0.0
+
+
 def pick_image_tier(record: Dict[str, Any], params: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     params = params or {}
     tiers = [tier for tier in record.get("tiers") or []
              if tier.get("unit") in ("per_image", "per_call")]
     if not tiers:
         return None
+    # 透明背景档（hy-image-v3.5：1K/2K/4K vs 1K-TRANSPARENT/2K-TRANSPARENT/4K-TRANSPARENT）：
+    # 透明档更贵，开透明必须进透明档，没开透明不能误落透明档。
+    trans_tiers = [t for t in tiers if "transparent" in _spec_norm(t.get("spec"))]
+    non_trans = [t for t in tiers if t not in trans_tiers]
+    if trans_tiers and non_trans:
+        bg = str(params.get("background") or "").strip().lower()
+        gmode = str(params.get("generation_mode") or "").strip().lower()
+        want_trans = bg == "transparent" or gmode.startswith("transparent")
+        tiers = trans_tiers if want_trans else non_trans
+    # FLUX 3.1 Image 模式档（FAST-* vs QUALITY-*）：未显式 fast 一律按更贵的 QUALITY 估（绝不低估）
+    fast_tiers = [t for t in tiers if _spec_norm(t.get("spec")).startswith("fast-")]
+    quality_tiers = [t for t in tiers if _spec_norm(t.get("spec")).startswith("quality-")]
+    if fast_tiers and quality_tiers:
+        req_mode = str(params.get("mode") or params.get("quality") or "").strip().lower()
+        tiers = fast_tiers if req_mode == "fast" else quality_tiers
     width, height = _parse_dims(params)
+    # 纯 MP 档位表（flux-3.1-image：1MP/2MP/4MP/8MP/12MP/16MP）：直接按 MP 选不小于目标的最近档
+    mp_tiers = [(t, _resolution_mp_value(str(t.get("spec") or ""))) for t in tiers]
+    if mp_tiers and all(v > 0 for _, v in mp_tiers) and any("mp" in _spec_norm(t.get("spec")) for t in tiers):
+        target_mp = (width * height / 1000000.0) if (width and height) else _resolution_mp_value(
+            str(params.get("resolution") or params.get("size") or ""))
+        if target_mp <= 0:
+            target_mp = 1.0
+        above = [(v, t) for t, v in mp_tiers if v + 1e-6 >= target_mp]
+        if above:
+            above.sort(key=lambda item: item[0])
+            return above[0][1]
+        mp_tiers.sort(key=lambda item: item[1], reverse=True)
+        return mp_tiers[0][0]
     quality = str(params.get("quality") or "").strip().lower()
     if quality in ("auto", "标准", "default"):
         quality = ""
@@ -241,10 +282,14 @@ def pick_image_tier(record: Dict[str, Any], params: Optional[Dict[str, Any]] = N
 
 def _video_resolution_value(spec: str) -> int:
     text = _spec_norm(spec)
-    if "4k" in text:
+    if "4k" in text or "uhd" in text:
         return 2160
-    if "2k" in text:
+    if "2k" in text or "qhd" in text:
         return 1440
+    if "fhd" in text:
+        return 1080
+    if re.search(r"(?:^|[-_ ])hd(?:$|[-_ ])", text):
+        return 720
     numbers = [int(value) for value in re.findall(r"(\d{3,4})\s*p", text)]
     if numbers:
         return max(numbers)
@@ -258,10 +303,22 @@ def pick_video_tier(record: Dict[str, Any], params: Optional[Dict[str, Any]] = N
         return None
     per_second = [tier for tier in tiers if tier.get("unit") == "per_second"]
     candidates = per_second or tiers
+    # FLUX 3.1 Video 模式档（FAST-* vs QUALITY-*）与参考档（-REF-*）：未指定默认按更贵的 QUALITY 估
+    fast_tiers = [t for t in candidates if _spec_norm(t.get("spec")).startswith("fast-")]
+    quality_tiers = [t for t in candidates if _spec_norm(t.get("spec")).startswith("quality-")]
+    if fast_tiers and quality_tiers:
+        req_mode = str(params.get("mode") or params.get("gen_mode") or "").strip().lower()
+        candidates = fast_tiers if req_mode == "fast" else quality_tiers
+    ref_tiers = [t for t in candidates if "-ref-" in _spec_norm(t.get("spec"))]
+    non_ref_tiers = [t for t in candidates if t not in ref_tiers]
+    if ref_tiers and non_ref_tiers:
+        has_ref = bool(params.get("has_refs") or params.get("video_input")
+                       or params.get("image_urls") or params.get("video_urls") or params.get("audio_urls"))
+        candidates = ref_tiers if has_ref else non_ref_tiers
     width, height = _parse_dims(params)
     target = int(height or 0) or (int(width * 9 / 16) if width else 0)
     if not target:
-        # 没有像素尺寸时按请求里的档位定目标（4k/2k 没有数字后缀，必须走这张表）
+        # 没有像素尺寸时按请求里的档位定目标（4k/2k/hd/fhd/qhd/uhd 没有数字后缀，必须走这张表）
         target = _video_resolution_value(str(params.get("resolution") or "")) or 720
     input_tiers = [tier for tier in candidates if "-input" in _spec_norm(tier.get("spec")) or "参考视频" in _spec_norm(tier.get("spec"))]
     non_input = [tier for tier in candidates if tier not in input_tiers]

@@ -70,6 +70,8 @@ export type ModelCapsItem = {
   nsfw_check?: unknown;
   /** 动态范围取值（happywan-prime：sdr | hdr）；缺字段 = 该模型没有动态范围入口 */
   dynamic_range?: unknown;
+  /** 视频生成档位（flux-3.1-video：quality | fast）；缺字段 = 该模型没有生成档位入口 */
+  gen_modes?: unknown;
   /** Midjourney 专属参数：{ versions, speeds, hd, draft, qualities, raw_versions }（后端 caps.mj） */
   mj?: unknown;
   /** Midjourney 图生视频能力位（只有视频模型 midjourney-video 带；缺字段 = 没有这项能力） */
@@ -378,6 +380,8 @@ export function modelCapsUi(kind: "image" | "video" | "audio", item: ModelCapsIt
     const sizeStep = Math.floor(Number(item.size_step));
     if (Number.isFinite(minSide) && minSide > 0) ui.minSide = minSide;
     if (Number.isFinite(sizeStep) && sizeStep > 0) ui.sizeStep = sizeStep;
+    // 内容审核开关（flux-3.1-image / hy-image-v3.5 / muse-image-2-ext / gemini-nano-banana-3）
+    if (item.nsfw === true || item.nsfw_check === true) ui.nsfw = true;
   } else if (kind === "audio") {
     // 音频能力（后端新增的 audio caps 条目）：类型 / 时长 / 音色都按原样透传，前端不再按模型名猜
     if (Array.isArray(item.kinds)) ui.kinds = strings(item.kinds);
@@ -407,6 +411,8 @@ export function modelCapsUi(kind: "image" | "video" | "audio", item: ModelCapsIt
     if (item.audio_default_on === true) ui.audioDefaultOn = true;
     // 动态范围（happywan-prime）：只有后端声明了取值才给控件；hdr 还需配 4K（前端按 res 禁用）
     if (Array.isArray(item.dynamic_range)) ui.dynamicRange = strings(item.dynamic_range);
+    // 生成档位（flux-3.1-video：quality / fast）：只有后端声明了取值才给控件
+    if (Array.isArray(item.gen_modes)) ui.genModes = strings(item.gen_modes);
     // 参考素材上限：图片走上面的 maxRefs，视频 / 音频各有自己的上限（面板按 caps 提示，不按模型名猜）
     // imageRefMax 只存 caps 明确声明的图片上限（maxRefs 会被通用预设回填，不能拿来当权威值）
     const imageRefMax = Math.floor(Number(item.ref_max));

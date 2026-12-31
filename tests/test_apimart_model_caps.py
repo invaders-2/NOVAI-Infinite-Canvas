@@ -407,13 +407,15 @@ class ApimartVideoAudioCapsTests(unittest.TestCase):
 
     def test_switchable_models_declare_audio(self):
         for model in ("seedance-2.5", "seedance-2.0", "seedance-2-5-flash", "seedance-1-5-pro",
+                      "seedance-2-6-flash", "Bach-1.0-Pro-Film", "magi-2.5", "muse-video-2-ext",
                       "apimart-zoe", "kling-v3", "kling-v3-omni"):
             self.assertIs(self.caps(model).get("audio"), True, model)
 
     def test_auto_audio_models_do_not_declare_switch(self):
         # 恒定带音轨 / 没有音频参数 / 只有 audio_setting → 不给开关
         for model in ("kling-v4", "kling-v4-flash", "gemini-omni-1.2-flash", "gemini-omni-1.2-flash-ext",
-                      "muse-video-ext", "MiniMax-H3", "MiniMax-H3-Max", "veo3.1-fast", "veo3.1-quality"):
+                      "flux-3.1-video", "MiniMax-H3-Highspeed", "MiniMax-H3", "MiniMax-H3-Max",
+                      "veo3.1-fast", "veo3.1-quality"):
             self.assertNotIn("audio", self.caps(model), model)
 
     def test_audio_field_per_family(self):

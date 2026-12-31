@@ -2217,6 +2217,14 @@ function RatioPop({ node, model, disabled = false }: { node: CanvasNode; model?:
       return { key: r, label: ratioDisplayLabel(r), shape: shape(r), on: sameVideoRatio(p.ratio, r), disabled: disabled || needSource, title: needSource ? "需要有参考图或节点已有图" : undefined, pick: () => chooseRatio(r) };
     })} />
     {!proxy && m.search ? <><div className="mh">联网搜索</div><div className="seg"><button className={p.search ? "on" : ""} disabled={disabled} onClick={() => set({ search: true })}>开</button><button className={!p.search ? "on" : ""} disabled={disabled} onClick={() => set({ search: false })}>关</button></div></> : null}
+    {!proxy && m.nsfw ? <div className="draft-mode" data-p="insfw" data-nsfw data-on={p.nsfw ? "" : undefined} onClick={() => { if (!disabled) set({ nsfw: p.nsfw !== true }); }}>
+      <span className="tx">
+        <span className="t">内容审核</span>
+        <span className="d">{p.nsfw ? "会先做内容审核，稍慢/可能有审核成本" : "默认关：不请求审核，不产生审核延迟与成本"}</span>
+      </span>
+      <button type="button" className={"sw" + (p.nsfw ? " on" : "")} role="switch" aria-checked={p.nsfw === true} aria-label="内容审核" disabled={disabled}
+        onClick={(event) => { event.stopPropagation(); set({ nsfw: p.nsfw !== true }); }} />
+    </div> : null}
     {!proxy && formats.length && (!transparent || animatedFormats.length) ? <>
       <div className="mh">输出格式</div>
       <div className="seg" data-p="output-format">
@@ -2327,6 +2335,10 @@ function VideoSetPop({ node, m, disabled = false }: { node: CanvasNode; m: Model
     {m.dynamicRange?.length ? <><div className="mh">动态范围</div><div className="seg">
       <button data-vopt="dyn:sdr" className={p.dynamicRange !== "hdr" ? "on" : ""} disabled={disabled} onClick={() => set({ dynamicRange: undefined })}>标准</button>
       <button data-vopt="dyn:hdr" className={p.dynamicRange === "hdr" ? "on" : ""} disabled={disabled || String(p.res || "").toLowerCase() !== "4k"} title={String(p.res || "").toLowerCase() === "4k" ? "4K 高动态范围（HDR）" : "HDR 需要把分辨率选为 4K"} onClick={() => set({ dynamicRange: "hdr" })}>HDR</button>
+    </div></> : null}
+    {/* 生成档位：只有 caps.gen_modes 的模型才出现（如 flux-3.1-video：quality / fast） */}
+    {m.genModes && m.genModes.length > 1 ? <><div className="mh">生成档位</div><div className="seg">
+      {m.genModes.map((gm) => <button key={gm} data-vopt={"gmode:" + gm} className={(p.genMode || m.genModes![0]) === gm ? "on" : ""} disabled={disabled} onClick={() => set({ genMode: gm === m.genModes![0] ? undefined : gm })}>{qualityLabel(gm)}</button>)}
     </div></> : null}
     {/* 固定种子：只有 caps.seed 的模型才出现；留空 = 自动种子（客户端随机发，只改比例 / 时长会沿用上一版） */}
     {m.seed ? <div className="draft-mode vseed" data-p="vseed" data-seed={p.seed ?? ""}>

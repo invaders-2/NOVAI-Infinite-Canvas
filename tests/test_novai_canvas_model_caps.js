@@ -106,6 +106,33 @@ assert.strictEqual('dynamicRange' in hwParams, false, '切到非 4K 自动清掉
 const hwPlain = caps.modelCapsUi('video', { provider: 'apimart', model: 'happywan', kind: 'video', ratios: ['16:9'], resolutions: ['720P'], durations: [5] });
 assert.strictEqual('dynamicRange' in hwPlain, false, '没声明 dynamic_range 的模型不给控件');
 
+// ---- 2v14. 2026-12-31 flux-3.1-image / flux-3.1-video / hy-image-v3.5 节点编辑器参数 ----
+const flux31ImgUi = caps.modelCapsUi('image', {
+    provider: 'apimart', model: 'flux-3.1-image', kind: 'image',
+    ratios: ['auto', '16:9', '1:1'], resolutions: ['1MP', '2MP', '4MP', '8MP', '12MP', '16MP'],
+    qualities: ['quality', 'fast'], n_max: 1, nsfw_check: true,
+});
+assert.deepStrictEqual(flux31ImgUi.sizes, ['1MP', '2MP', '4MP', '8MP', '12MP', '16MP'], '1MP–16MP 原样映射');
+assert.deepStrictEqual(flux31ImgUi.qualities, ['quality', 'fast'], 'quality/fast 映射');
+assert.strictEqual(flux31ImgUi.nsfw, true, '图片 nsfw_check 映射到 ui.nsfw');
+const flux31ImgSpec = model.specFor({ configId: 'apimart::flux-3.1-image', label: 'flux-3.1-image', vendor: 'APIMART', kind: 'image', ui: flux31ImgUi, specSource: 'spec' });
+assert.deepStrictEqual(model.imageResolutionTiers(flux31ImgSpec), ['1MP', '2MP', '4MP', '8MP', '12MP', '16MP'], '节点编辑器识别 MP 档位');
+assert.strictEqual(model.finalImageResolution(flux31ImgSpec, '2K'), '4MP', '2K 收敛到 4MP');
+assert.strictEqual(model.qualityLabel('fast'), '快速');
+assert.strictEqual(model.qualityLabel('quality'), '高质量');
+
+const flux31VidUi = caps.modelCapsUi('video', {
+    provider: 'apimart', model: 'flux-3.1-video', kind: 'video',
+    ratios: ['16:9', 'auto'], resolutions: ['hd', 'fhd', 'qhd', 'uhd'],
+    durations: [5, 6, 10, 20], gen_modes: ['quality', 'fast'], nsfw_check: true,
+});
+assert.deepStrictEqual(flux31VidUi.genModes, ['quality', 'fast'], 'caps.gen_modes 映射到 ui.genModes');
+const flux31VidSpec = model.specFor({ configId: 'apimart::flux-3.1-video', label: 'flux-3.1-video', vendor: 'APIMART', kind: 'video', ui: flux31VidUi, specSource: 'spec' });
+let f31vParams = model.clampParams('video', { ...model.defaultParams('video', flux31VidSpec), genMode: 'fast' }, flux31VidSpec);
+assert.strictEqual(f31vParams.genMode, 'fast', '合法 genMode 保留');
+f31vParams = model.clampParams('video', { ...f31vParams, genMode: 'invalid' }, flux31VidSpec);
+assert.strictEqual('genMode' in f31vParams, false, '非法 genMode 自动清掉');
+
 // ---- 2a. 2026-11-13 文档新增模型：/api/model-caps 的真实条目 → 编辑器面板选项 ----
 // 条目内容与后端实测一致（GET /api/model-caps，provider=apimart）
 const klingV4 = caps.modelCapsUi('video', {
