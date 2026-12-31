@@ -141,7 +141,9 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
   const list = raw.map((item, index) => {
     const row = item && typeof item === "object" ? item as Record<string, unknown> : {};
     const inPoint = Math.max(0, Number(row.inPoint) || 0);
-    const outPoint = Math.max(inPoint + 0.1, Number(row.outPoint) || inPoint + 5);
+    // 真实素材区间原样保留：靠近切口的短片段（如 0–0.05s）不能为最小显示长度被撑到 0.1s
+    const rawOutPoint = Number(row.outPoint);
+    const outPoint = Number.isFinite(rawOutPoint) ? Math.max(inPoint, rawOutPoint) : inPoint + 5;
     const isText = row.type === "text";
     const subtitle = row.type === "subtitle" || isText;
     const hasStart = Number.isFinite(Number(row.start));
@@ -154,8 +156,9 @@ function sanitizeClips(raw: unknown): TimelineClip[] {
     const extra: Record<string, unknown> = {};
     const srcDur = num(row.srcDur, 0, 86400); if (srcDur) extra.srcDur = srcDur;
     const volume = num(row.volume, 0, 2); if (volume !== undefined) extra.volume = volume;
-    // 关联素材跟随主轨变速时可到 1/16–16×（超出产品可选 0.25–4×，但必须无损保存往返）
-    const speed = num(row.speed, 1 / 16, 16); if (speed !== undefined && speed !== 1) extra.speed = speed;
+    // 有效倍速原样保存（关联素材可到 1/16–16×）；超出范围也不静默夹值，导出/编辑事务会明确阻止并提示
+    const rawSpeed = Number(row.speed);
+    if (Number.isFinite(rawSpeed) && rawSpeed > 0 && rawSpeed !== 1) extra.speed = rawSpeed;
     if (typeof row.trans === "string" && ["fade", "dissolve", "wipe", "slide", "zoom"].includes(row.trans)) { extra.trans = row.trans; extra.transMs = num(row.transMs, 0, 2000) ?? 500; }
     // 画中画（自由摆放，靠 start 定位）、画面变换 / 关键帧、调色、背景音乐自动压低：以前这里不认，刷新后画中画跑回主轨、变换调色全丢
     if (row.layer === "overlay") { extra.layer = "overlay"; extra.start = Math.max(0, Number(row.start) || 0); }

@@ -52,7 +52,7 @@ import { mentionToken } from "../mentions";
 import { addFiles } from "../actions";
 import { addToTimeline, clipable, clipFromNode, syncTimelineEdges } from "../playlist";
 import { closePop, modalOpen, openModal, openPop, popOpen } from "./overlay";
-import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, keysOf, needsCompositor, nextOf, prevOf, relinkAfterEdit, relinkAfterEditResult, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, parseTimecode, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_LEN, moveGroupTo, normalize, place, rateOf, RATIOS, renderPlan, RESES, setClipSpeed, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, withLinkOwner, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
+import { autoRes, baseTf, EXPORT_PRESETS, type ExportPreset, isFree, keyAt, keysOf, needsCompositor, nextOf, prevOf, relinkAfterEdit, relinkAfterEditResult, rollEdit, slideEdit, slipEdit, TRANS_LABEL, tfAt, upsertKey, type Tf, duplicate, fadeOf, fmt, fmtTC, parseTimecode, frameSec, frameSize, IMAGE_LEN, lenOf, MIN_DATA_LEN, MIN_LEN, moveGroupTo, normalize, place, rateOf, rateSupported, RATIOS, renderPlan, RESES, setClipSpeed, shiftSub, snapPoints, snapTo, speedOf, SPEEDS, splitAt, tickStep, toSrt, totalOf, trackOf, transOf, trimEdge, volOf, withLinkOwner, type Clip, type ClipMedia, type MediaSize, type Placed, type Track, type TransKind } from "../timelineModel";
 import { grabThumb, recordWebM, TimelinePlayer, type SubStyle } from "../timelinePlayer";
 import { exportMp4Browser } from "../timelineExportMp4";
 import { exportProjectZip } from "../timelineInterchange";
@@ -221,7 +221,7 @@ function splitPictures(clips: Clip[], time: number): Clip[] {
   let next = clips;
   for (const tr of ["video", "overlay"] as const) {
     for (const p of place(next, tr)) {
-      if (time <= p.start + MIN_LEN || time >= p.end - MIN_LEN) continue;
+      if (time <= p.start + MIN_DATA_LEN || time >= p.end - MIN_DATA_LEN) continue;
       next = splitAt(next, time, p.clip.id, () => uid("clip")).clips;
     }
   }
@@ -680,7 +680,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
       return;
     }
     // 用完整主轨布局判断播放头压着哪些可编辑片段（锁定 / 隐藏片段仍占真实时间位置）
-    const crossing = place(clips, "video").filter((p) => editable(p.clip) && t > p.start + MIN_LEN && t < p.end - MIN_LEN).map((p) => p.clip.id);
+    const crossing = place(clips, "video").filter((p) => editable(p.clip) && t > p.start + MIN_DATA_LEN && t < p.end - MIN_DATA_LEN).map((p) => p.clip.id);
     if (!crossing.length) { store.toast("播放头要停在片段中间才能切开"); return; }
     let next = clips; const splitMap: Array<{ oldId: string; newId: string; cut: number }> = [];
     for (const oldId of crossing) {
@@ -770,6 +770,8 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
     // 只改当前选中的片段：调色是片段自身属性，不会顺带改动未选中的画中画或其它镜头
     const ids = new Set(selClips.filter((c) => !isLocked(c)).map((c) => c.id)); if (!ids.size) return;
     const speedChanged = Object.prototype.hasOwnProperty.call(p, "speed") && p.speed != null;
+    // 超出 1/16–16× 的能力边界时明确阻止，不静默夹值或截断素材
+    if (speedChanged && !rateSupported(Number(p.speed))) { store.toast("倍速超出 1/16–16× 支持范围，已阻止本次操作", 5000); return; }
     const rest: Partial<Clip> = speedChanged ? (() => { const { speed: _s, ...r } = p; return r; })() : p;
     // 变速时同步把片段自身关键帧按源时间重算（t' = t × 旧速度 / 新速度），保持同一源帧的画面
     let base = normalize(clips.map((c) => {

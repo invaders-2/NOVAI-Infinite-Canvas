@@ -85,6 +85,8 @@ export const isFree = (t: Track) => t === "subtitle" || t === "text" || t === "o
 export type Placed = { clip: Clip; start: number; end: number; index: number };
 
 export const MIN_LEN = 0.1;
+/** 数据层最短真实时长（秒）：只防零长度；界面最小可点击宽度由时间轴按 6px 像素处理，不拿来撑大真实时间 */
+export const MIN_DATA_LEN = 0.001;
 /** 用户可选倍速 */
 export const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
 /** 内部支持倍速：关联素材跟随主轨变速时，自身倍速 = 自身倍速 × 主轨新/旧速度，可短暂超过 4×，但必须能无损往返 */
@@ -100,8 +102,10 @@ const r6 = (v: number) => Math.round(v * 1000000) / 1000000;
 export const trackOf = (c: Clip): Track => (c.type === "text" ? "text" : c.type === "subtitle" ? "subtitle" : c.mediaKind === "audio" ? "audio" : c.layer === "overlay" ? "overlay" : "video");
 /** 用户可选的倍速（0.25–4×）；关联素材内部换算可能用到更高倍速，见 rateOf */
 export const speedOf = (c: Clip) => { const v = Number(c.speed); return Number.isFinite(v) && v > 0 ? Math.max(0.25, Math.min(4, v)) : 1; };
-/** 实际播放 / 布局使用的有效倍速（关联素材跟随主轨变速时可达 16×，最低 1/16×） */
-export const rateOf = (c: Clip) => { const v = Number(c.speed); return Number.isFinite(v) && v > 0 ? clampSpeed(v) : 1; };
+/** 实际播放 / 布局 / 导出使用的有效倍速：原样返回已保存倍速，不静默夹到 0.25–4（越界由编辑事务与 renderPlan 明确阻止） */
+export const rateOf = (c: Clip) => { const v = Number(c.speed); return Number.isFinite(v) && v > 0 ? v : 1; };
+/** 有效倍速是否在导出/预览支持的 1/16–16× 范围内 */
+export const rateSupported = (v: number) => Number.isFinite(v) && v >= SPEED_MIN - 1e-9 && v <= SPEED_MAX + 1e-9;
 /** 时间线上的长度（已按变速换算） */
 export const lenOf = (c: Clip) => Math.max(0, c.outPoint - c.inPoint) / rateOf(c);
 /** 音频淡入 / 淡出（秒）；字段沿用旧版 fadeIn / fadeOut（毫秒） */
@@ -124,8 +128,14 @@ export const trackClips = (clips: Clip[], t: Track) => clips.filter((c) => track
 /** 把一条轨道排到时间轴上 */
 export function place(clips: Clip[], t: Track): Placed[] {
   const list = trackClips(clips, t);
-  if (t === "subtitle" || t === "text") return list.map((clip, index) => ({ clip, index, start: Math.max(0, Number(clip.start) || 0), end: Math.max((Number(clip.start) || 0) + MIN_LEN, Number(clip.end) || 0) }));
-  if (t === "overlay") return list.map((clip, index) => { const start = r3(Math.max(0, Number(clip.start) || 0)); return { clip, index, start, end: r3(start + Math.max(MIN_LEN, lenOf(clip))) }; });
+  if (t === "subtitle" || t === "text") return list.map((clip, index) => {
+    const start = Math.max(0, Number(clip.start) || 0);
+    const rawEnd = Number(clip.end);
+    // 真实 end 原样使用：短字幕可以短于 MIN_LEN，最小可点击宽度由时间轴渲染层处理，不能反过来撑大时间
+    const end = Number.isFinite(rawEnd) ? Math.max(start, rawEnd) : start + MIN_LEN;
+    return { clip, index, start, end };
+  });
+  if (t === "overlay") return list.map((clip, index) => { const start = r3(Math.max(0, Number(clip.start) || 0)); return { clip, index, start, end: r3(start + Math.max(0, lenOf(clip))) }; });
   if (t === "audio") {
     // 音频轨独立定位：带 start 按 start 排，可留空隙；旧数据没有 start 时按顺序接在上一个之后
     let cursor = 0; const out: Placed[] = [];
@@ -192,19 +202,19 @@ export function splitAt(clips: Clip[], time: number, id?: string, mkId: (c: Clip
     const placed = place(next, t);
     for (const p of placed) {
       if (id && p.clip.id !== id) continue;
-      if (time <= p.start + MIN_LEN || time >= p.end - MIN_LEN) continue;
+      if (time <= p.start + MIN_DATA_LEN || time >= p.end - MIN_DATA_LEN) continue;
       const c = p.clip; const nid = unique(mkId(c));
       const prev = t === "video" && p.index > 0 ? placed[p.index - 1] : undefined;
       let a: Clip, b: Clip;
-      if (t === "subtitle" || t === "text") { a = { ...c, end: r3(time) }; b = { ...c, id: nid, start: r3(time) }; }
+      if (t === "subtitle" || t === "text") { a = { ...c, end: r6(time) }; b = { ...c, id: nid, start: r6(time) }; }
       else if (t === "overlay") {
-        const cut = r3(c.inPoint + (time - p.start) * rateOf(c)); const at = time - p.start;
+        const cut = r6(c.inPoint + (time - p.start) * rateOf(c)); const at = time - p.start;
         // 关键帧保留原曲线：左段保留全部关键帧（超出段尾的作为插值锚点），右段整体平移 -at，不裁掉段外锚点。
         a = partitionKeys({ ...c, outPoint: cut }, keysOf(c));
         b = remapKeys({ ...c, id: nid, inPoint: cut, start: r3(time) }, (kt) => kt - at);
       }
       else {
-        const cut = r3(c.inPoint + (time - p.start) * rateOf(c));
+        const cut = r6(c.inPoint + (time - p.start) * rateOf(c));
         const at = time - p.start;
         a = partitionKeys({ ...c, outPoint: cut }, keysOf(c));
         b = remapKeys({ ...c, id: nid, inPoint: cut, trans: "none", transMs: 0, order: c.order + 0.5, ...(Number.isFinite(Number(c.start)) ? { start: r3(time) } : {}) }, (kt) => kt - at);
@@ -257,41 +267,44 @@ export function dropIndex(clips: Clip[], id: string, newCenter: number): number 
 export function trimEdge(c: Clip, edge: "l" | "r", dt: number): Clip {
   if (trackOf(c) === "subtitle" || trackOf(c) === "text") {
     const s = Number(c.start) || 0, e = Number(c.end) || s + 1;
-    return edge === "l" ? { ...c, start: r3(Math.max(0, Math.min(e - MIN_LEN, s + dt))) } : { ...c, end: r3(Math.max(s + MIN_LEN, e + dt)) };
+    const minLen = Math.min(MIN_LEN, Math.max(0, e - s));
+    return edge === "l" ? { ...c, start: r3(Math.max(0, Math.min(e - minLen, s + dt))) } : { ...c, end: r3(Math.max(s + minLen, e + dt)) };
   }
   // 画中画：左边修剪同时挪开始时间（右边不动），右边修剪和主轨一样
   if (trackOf(c) === "overlay") {
     const s0 = Number(c.start) || 0;
     if (c.mediaKind === "image") {
-      const len = c.outPoint - c.inPoint;
-      if (edge === "r") return partitionKeys({ ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(MIN_LEN, len + dt))) }, keysOf(c));
-      const d = Math.max(-s0, Math.min(len - MIN_LEN, dt));
+      const len = c.outPoint - c.inPoint; const minLen = Math.min(MIN_LEN, Math.max(0, len));
+      if (edge === "r") return partitionKeys({ ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(minLen, len + dt))) }, keysOf(c));
+      const d = Math.max(-s0, Math.min(len - minLen, dt));
       return remapKeys({ ...c, inPoint: 0, outPoint: r3(len - d), start: r3(s0 + d) }, (t) => t - d);
     }
     const max = Number(c.srcDur) > 0 ? Number(c.srcDur) : Infinity; const k = rateOf(c);
-    if (edge === "r") return partitionKeys({ ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(max, c.outPoint + dt * k))) }, keysOf(c));
-    const d = Math.max(-s0, -c.inPoint / k, Math.min((c.outPoint - c.inPoint - MIN_LEN) / k, dt));
+    const srcLen = c.outPoint - c.inPoint; const minSrc = Math.min(MIN_LEN, Math.max(0, srcLen));
+    if (edge === "r") return partitionKeys({ ...c, outPoint: r3(Math.max(c.inPoint + minSrc, Math.min(max, c.outPoint + dt * k))) }, keysOf(c));
+    const d = Math.max(-s0, -c.inPoint / k, Math.min((srcLen - minSrc) / k, dt));
     // 左边收进去 d 秒（时间轴）：片段内相对时间整体左移 d，保留段外关键帧作为曲线锚点
     return remapKeys({ ...c, inPoint: r3(c.inPoint + d * k), start: r3(s0 + d) }, (t) => t - d);
   }
   // 图片没有源时长：只改显示时长（出点），左边修剪等价于缩短
   const pinned = Number.isFinite(Number(c.start));
   if (c.mediaKind === "image") {
-    const len = c.outPoint - c.inPoint;
-    if (edge === "r") return partitionKeys({ ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(MIN_LEN, len + dt))) }, keysOf(c));
-    const next = Math.min(600, Math.max(MIN_LEN, len - dt)); const applied = len - next;
+    const len = c.outPoint - c.inPoint; const minLen = Math.min(MIN_LEN, Math.max(0, len));
+    if (edge === "r") return partitionKeys({ ...c, inPoint: 0, outPoint: r3(Math.min(600, Math.max(minLen, len + dt))) }, keysOf(c));
+    const next = Math.min(600, Math.max(minLen, len - dt)); const applied = len - next;
     const base = { ...c, inPoint: 0, outPoint: r3(next), ...(pinned ? { start: r3(Math.max(0, (Number(c.start) || 0) + applied)) } : {}) };
     return pinned ? remapKeys(base, (t) => t - applied) : partitionKeys(base, keysOf(c));
   }
   const max = Number(c.srcDur) > 0 ? Number(c.srcDur) : Infinity; const k = rateOf(c);
+  const srcLen = c.outPoint - c.inPoint; const minSrc = Math.min(MIN_LEN, Math.max(0, srcLen));
   if (edge === "l") {
-    const ni = r3(Math.max(0, Math.min(c.outPoint - MIN_LEN, c.inPoint + dt * k)));
+    const ni = r3(Math.max(0, Math.min(c.outPoint - minSrc, c.inPoint + dt * k)));
     const applied = (ni - c.inPoint) / k;
     // 源入点前移 applied 秒，片段内相对时间整体左移 applied，保证同一源帧的关键帧值不变
     const base = { ...c, inPoint: ni, ...(pinned ? { start: r3(Math.max(0, (Number(c.start) || 0) + applied)) } : {}) };
     return remapKeys(base, (t) => t - applied);
   }
-  return partitionKeys({ ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(max, c.outPoint + dt * k))) }, keysOf(c));
+  return partitionKeys({ ...c, outPoint: r3(Math.max(c.inPoint + minSrc, Math.min(max, c.outPoint + dt * k))) }, keysOf(c));
 }
 
 /** 复制一段：放在原片段后面（吸附轨），字幕接在原字幕后面 */
@@ -371,7 +384,10 @@ export function withLinkOwner(c: Clip, clips: Clip[], mains?: Placed[]): Clip {
 }
 /** 变速时保持同一源帧的关键帧：片段内相对时间按旧/新速度缩放（t' = t × 旧速度 / 新速度），保留段外锚点 */
 export function setClipSpeed(c: Clip, nextSpeed: number): Clip {
-  const oldK = rateOf(c); const nextK = clampSpeed(Number(nextSpeed) || 1);
+  const raw = Number(nextSpeed);
+  // 越界不静默夹值：调用方（属性面板 / 编辑事务）必须给出明确阻止提示，这里保留原片段不改数据
+  if (!rateSupported(raw)) return c;
+  const oldK = rateOf(c); const nextK = raw;
   if (Math.abs(nextK - oldK) < 1e-9) return c;
   // 关键帧按源时间保持：t' = t × 旧速度 / 新速度，保留段外锚点
   const next: Clip = { ...c, speed: nextK };
@@ -426,13 +442,15 @@ function splitLinked(c: Clip, tr: Track, cut: number, nid: string): [Clip, Clip]
   const oldS = Math.max(0, Number(c.start) || 0);
   if (tr === "subtitle" || tr === "text") {
     const end = Math.max(oldS + 1e-6, Number(c.end) || 0);
-    return [{ ...c, end: r3(cut) }, { ...c, id: nid, start: r3(cut), end: r3(end) }];
+    return [{ ...c, end: r6(cut) }, { ...c, id: nid, start: r6(cut), end: r6(end) }];
   }
   const at = cut - oldS;
-  const cutOut = c.mediaKind === "image" ? r3(c.inPoint + at) : r3(c.inPoint + at * rateOf(c));
+  const rawCut = c.mediaKind === "image" ? c.inPoint + at : c.inPoint + at * rateOf(c);
+  // 切口两侧必须是同一个源时间点：不为了满足显示最小长度把左段出点撑大（否则重复读源帧）
+  const cutOut = Math.max(c.inPoint, Math.min(c.outPoint, rawCut));
   // 左段保留全部关键帧（含段尾之后的插值锚点），右段整体平移 -at，保证切口两侧画面连续
-  const left = partitionKeys({ ...c, outPoint: r3(Math.max(c.inPoint + MIN_LEN, Math.min(c.outPoint, cutOut))) }, keysOf(c));
-  const right = remapKeys({ ...c, id: nid, start: r3(cut), inPoint: r3(Math.min(c.outPoint - MIN_LEN, Math.max(c.inPoint, cutOut))) }, (t) => t - at);
+  const left = partitionKeys({ ...c, outPoint: r6(cutOut) }, keysOf(c));
+  const right = remapKeys({ ...c, id: nid, start: r6(cut), inPoint: r6(cutOut) }, (t) => t - at);
   return [left, right];
 }
 type RelinkOutcome = { clips: Clip[]; errors: string[] };
@@ -467,7 +485,7 @@ function relinkPlan(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Reli
       continue;
     }
     const sp = splitByOld.get(owner.clip.id);
-    if (sp && iv.start < sp.cut - 0.02 && iv.end > sp.cut + 0.02) {
+    if (sp && iv.start < sp.cut - 1e-4 && iv.end > sp.cut + 1e-4) {
       // 跨分割点：随主轨同步切开（隐藏轨 / 锁定轨已在上面跳过）
       if (!opts.linkOpts[tr as keyof LinkOpts]) { out.push(c); continue; }
       const base = c.id + "_s" + Math.round(sp.cut * 1000);
@@ -478,7 +496,7 @@ function relinkPlan(oldClips: Clip[], nextClips: Clip[], opts: RelinkOpts): Reli
       out.push({ ...l, linkOwnerId: owner.clip.id }, { ...r, linkOwnerId: sp.newId });
       continue;
     }
-    const rightSplit = !!sp && iv.start >= sp.cut - 0.02;
+    const rightSplit = !!sp && iv.start >= sp.cut - 1e-4;
     const ownerId = rightSplit ? sp!.newId : owner.clip.id;
     const no = newById.get(ownerId);
     if (!no) { continue; } // 所属主轨被删除：只删除归属于它的附属片段
@@ -625,9 +643,11 @@ export function prevOf(clips: Clip[], id: string): Clip | null {
 /** 两段之间剪辑点能挪的范围（时间线秒）：左段出点不超过素材 / 不短于最小长度，右段入点同理 */
 function rollRange(a: Clip, b: Clip): [number, number] {
   const ka = rateOf(a), kb = rateOf(b);
+  const aSrc = a.outPoint - a.inPoint; const bSrc = b.outPoint - b.inPoint;
   const aMax = a.mediaKind === "image" ? 600 : (srcMax(a) - a.outPoint) / ka;
-  const aMin = -(a.outPoint - a.inPoint - MIN_LEN) / ka;
-  const bMax = b.mediaKind === "image" ? (b.outPoint - b.inPoint - MIN_LEN) : (b.outPoint - b.inPoint - MIN_LEN) / kb;
+  const aMin = -(aSrc - Math.min(MIN_LEN, Math.max(0, aSrc))) / ka;
+  const bMinLen = Math.min(MIN_LEN, Math.max(0, bSrc));
+  const bMax = b.mediaKind === "image" ? (bSrc - bMinLen) : (bSrc - bMinLen) / kb;
   const bMin = b.mediaKind === "image" ? -600 : -b.inPoint / kb;
   return [Math.max(aMin, bMin), Math.min(aMax, bMax)];
 }
@@ -651,8 +671,9 @@ export function slideEdit(clips: Clip[], id: string, dt: number): Clip[] {
   if (!a || !b || !c) return clips;
   const ka = rateOf(a), kb = rateOf(b);
   // 前一段出点能挪的范围 ∩ 后一段入点能挪的范围（c 自身长度不变，所以只看 a、b）
-  const aLo = -(a.outPoint - a.inPoint - MIN_LEN) / ka, aHi = a.mediaKind === "image" ? 600 : (srcMax(a) - a.outPoint) / ka;
-  const bLo = b.mediaKind === "image" ? -600 : -b.inPoint / kb, bHi = (b.outPoint - b.inPoint - MIN_LEN) / (b.mediaKind === "image" ? 1 : kb);
+  const aSrc = a.outPoint - a.inPoint; const bSrc = b.outPoint - b.inPoint;
+  const aLo = -(aSrc - Math.min(MIN_LEN, Math.max(0, aSrc))) / ka, aHi = a.mediaKind === "image" ? 600 : (srcMax(a) - a.outPoint) / ka;
+  const bLo = b.mediaKind === "image" ? -600 : -b.inPoint / kb, bHi = (bSrc - Math.min(MIN_LEN, Math.max(0, bSrc))) / (b.mediaKind === "image" ? 1 : kb);
   const dd = Math.max(Math.max(aLo, bLo), Math.min(Math.min(aHi, bHi), dt));
   if (!dd) return clips;
   return clips.map((x) => (x.id === a.id ? shiftOut(x, dd) : x.id === b.id ? shiftIn(x, dd) : x));
@@ -711,9 +732,18 @@ export function renderPlan(clips: Clip[]): { clips: RenderClip[]; durationMs: nu
   for (const t of ["video", "audio"] as const) {
     const placed = place(clips, t).filter((p) => p.clip.type !== "text" && p.clip.type !== "subtitle" && !!p.clip.url);
     placed.forEach((p, i) => {
+      const rawSpeed = p.clip.speed === undefined ? 1 : Number(p.clip.speed);
+      const k = rateOf(p.clip);
+      // 不静默夹速度、不截断：越界直接明确阻止导出，交给调用方提示用户
+      if (!rateSupported(rawSpeed) || !rateSupported(k)) throw new Error(`片段「${p.clip.title || p.clip.id || "未命名"}」倍速 ${Number.isFinite(rawSpeed) ? rawSpeed : p.clip.speed}× 超出 1/16–16× 支持范围，已阻止导出`);
       const tr = transOf(p.clip, placed[i - 1]?.clip);
-      const startMs = Math.round(p.start * 1000); const durMs = Math.max(100, Math.round(lenOf(p.clip) * 1000)); const inMs = Math.round(p.clip.inPoint * 1000); const k = rateOf(p.clip);
-      out.push({ id: p.clip.id, url: p.clip.url, track: t, kind: p.clip.mediaKind, timelineStartMs: startMs, durationMs: durMs, sourceInMs: inMs, sourceOutMs: inMs + Math.round(durMs * k), speed: k, volume: volOf(p.clip), fadeInMs: Math.round(fadeOf(p.clip).in * 1000), fadeOutMs: Math.round(fadeOf(p.clip).out * 1000), ...(tr.kind !== "none" && tr.sec > 0 ? { transitionIn: { type: tr.kind === "fade" ? "fade" : "dissolve", durationMs: Math.round(tr.sec * 1000) } } : {}) });
+      const startMs = Math.round(p.start * 1000);
+      // 真实时长（不设 100ms 下限）：1/16× 或短音效/短素材按真实毫秒交给后端
+      const durMs = Math.max(1, Math.round(lenOf(p.clip) * 1000));
+      const inMs = Math.round(p.clip.inPoint * 1000);
+      const outPointMs = Math.round(Number(p.clip.outPoint) * 1000);
+      const outMs = p.clip.mediaKind === "image" ? inMs + Math.round(durMs * k) : (Number.isFinite(outPointMs) && outPointMs > inMs ? outPointMs : inMs + Math.round(durMs * k));
+      out.push({ id: p.clip.id, url: p.clip.url, track: t, kind: p.clip.mediaKind, timelineStartMs: startMs, durationMs: durMs, sourceInMs: inMs, sourceOutMs: outMs, speed: k, volume: volOf(p.clip), fadeInMs: Math.round(fadeOf(p.clip).in * 1000), fadeOutMs: Math.round(fadeOf(p.clip).out * 1000), ...(tr.kind !== "none" && tr.sec > 0 ? { transitionIn: { type: tr.kind === "fade" ? "fade" : "dissolve", durationMs: Math.round(tr.sec * 1000) } } : {}) });
     });
   }
   const durationMs = Math.max(0, ...out.map((c) => c.timelineStartMs + c.durationMs), ...place(clips, "subtitle").map((p) => Math.round(p.end * 1000)));

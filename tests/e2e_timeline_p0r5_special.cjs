@@ -229,7 +229,8 @@ function freeSummary(cs, tr) {
     };
     const verifyUndoRedo = async (label, beforeSnap) => {
       const afterSnap = await snapshot();
-      if (afterSnap === beforeSnap) { check(label + '：撤销/重做（操作未改变片段，跳过历史检查）', true, { noChange: true }); return; }
+      // 操作前后快照相同说明没有发生预期修改：必须记为 FAIL，不能跳过历史检查计为 PASS
+      if (afterSnap === beforeSnap) { check(label + '：撤销/重做（操作必须产生预期变化）', false, { noChange: true, snapshot: afterSnap.slice(0, 280) }); return; }
       await undo(); const u = await snapshot(); await redo(); const r = await snapshot();
       check(label + '：撤销回到操作前、重做回到操作后', u === beforeSnap && r === afterSnap, { undoOk: u === beforeSnap, redoOk: r === afterSnap, before: beforeSnap.slice(0, 240), undo: u.slice(0, 240), redo: r.slice(0, 240) });
     };
@@ -350,6 +351,7 @@ function freeSummary(cs, tr) {
       check('P0-1 保存刷新后四类关联内容归属 B 仍在、位置仍为 3.7 起',
         TX && near(TX.start, 3.7) && AU && near(AU.start, 3.7) && P && near(P.start, 3.7) && TX.linkOwnerId === 'B' && AU.linkOwnerId === 'B' && P.linkOwnerId === 'B',
         { TX: TX || null, AU: AU || null, P: P || null });
+      const beforeNoneSnap = await snapshot();
       await selectClip('B'); await panel('transition'); await setTransPreset('无');
       cs = await clipsOf(); TX = cs.find((c) => c.id === 'TX'); AU = cs.find((c) => c.id === 'AU'); P = cs.find((c) => c.id === 'P'); S = cs.find((c) => c.id === 'S');
       await shot('p0-1-types-none');
@@ -357,7 +359,7 @@ function freeSummary(cs, tr) {
         near(S && S.start, 4.1) && near(S && S.end, 4.4) && near(TX && TX.start, 4.2) && near(TX && TX.end, 4.8) && near(AU && AU.start, 4.2) && near(AU && AU.inPoint, 0) && near(AU && AU.outPoint, 0.4) && near(P && P.start, 4.2) && near(P && P.inPoint, 0) && near(P && P.outPoint, 1) && near(rSpeed(P), 1) && P.kf && near(P.kf[1].t, 0.5),
         { S: S || null, TX: TX || null, AU: AU || null, P: P || null, subs: subSummary(cs), overlays: freeSummary(cs, 'overlay'), audios: freeSummary(cs, 'audio') });
       results.observed['p0-1-types'].afterNone = obs(cs);
-      await verifyUndoRedo('P0-1 四类关联恢复', await snapshot());
+      await verifyUndoRedo('P0-1 四类关联恢复', beforeNoneSnap);
     });
 
     await scenario('P0-1 保护规则：锁定轨/关闭联动/独立/跨段不误动', async () => {

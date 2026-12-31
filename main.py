@@ -24916,19 +24916,56 @@ class TimelineRenderRequest(BaseModel):
     filename: str = ""
 
 
+_TIMELINE_SPEED_MIN = 1.0 / 16.0
+_TIMELINE_SPEED_MAX = 16.0
+
+
+def _timeline_speed(c):
+    """读取并校验片段倍速：支持 1/16–16×，越界明确阻止，不再静默夹到 0.25–4。"""
+    try:
+        speed = float(c.speed if c.speed is not None else 1.0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="片段倍速无效，无法导出")
+    if not math.isfinite(speed) or speed <= 0:
+        raise HTTPException(status_code=400, detail="片段倍速无效，无法导出")
+    if speed < _TIMELINE_SPEED_MIN - 1e-9 or speed > _TIMELINE_SPEED_MAX + 1e-9:
+        raise HTTPException(
+            status_code=400,
+            detail=f"片段倍速 {speed:g}× 超出 1/16–16× 支持范围，已阻止导出（不会静默限制速度或截断素材）",
+        )
+    return speed
+
+
 def _timeline_atempo_chain(speed):
-    """atempo 单级只支持 0.5–2：超出就串几级。"""
-    speed = max(0.25, min(4.0, float(speed or 1)))
+    """atempo 单级只支持 0.5–2：超出就串几级；支持 1/16–16×（由调用方校验范围）。"""
+    speed = float(speed or 1)
+    if not math.isfinite(speed) or speed <= 0:
+        raise ValueError("invalid speed")
     parts = []
-    while speed > 2.0:
+    while speed > 2.0 + 1e-9:
         parts.append("atempo=2.0")
         speed /= 2.0
-    while speed < 0.5:
+    while speed < 0.5 - 1e-9:
         parts.append("atempo=0.5")
         speed /= 0.5
-    if abs(speed - 1.0) > 1e-3:
-        parts.append(f"atempo={speed:.4f}")
+    if abs(speed - 1.0) > 1e-4:
+        parts.append(f"atempo={speed:.6f}")
     return parts
+
+
+def _timeline_clip_timing(c, dur, speed):
+    """返回 (源入点秒, 源区间秒, 输出时长秒)。
+
+    sourceOutMs 明确给出时以它为准：高倍速下完整读取素材源入出点，不按倍速上限截断。
+    """
+    src_in = max(0.0, float(c.sourceInMs) / 1000.0)
+    if c.sourceOutMs > c.sourceInMs:
+        span = max(0.001, (float(c.sourceOutMs) - float(c.sourceInMs)) / 1000.0)
+        out_dur = span / speed
+    else:
+        out_dur = dur
+        span = max(0.001, out_dur * speed)
+    return src_in, span, out_dur
 
 
 def _timeline_has_audio(ffprobe, path):
@@ -24943,18 +24980,39 @@ def _timeline_has_audio(ffprobe, path):
 
 
 def _timeline_render_sync(payload, sources, tmpdir):
-    """按剪辑时间线渲染 MP4：画面按片段顺序拼接（交叉溶解用 xfade、黑场淡入用 fade），声音全部按时间轴位置混音。"""
+    """按剪辑时间线渲染 MP4：画面按片段顺序拼接（交叉溶解用 xfade、黑场淡入用 fade），声音全部按时间轴位置混音。
+
+    注意：FFmpeg 7.1 在 filter_complex 中把 subtitles 放在 amix 之后时会把音轨 PTS 写坏
+    （音轨 start_time 变成约 1.9e14 秒、时长只剩一个 AAC 帧）；单路音频再经过 amix 或 adelay 后的
+    时间戳不连续也会偶尔丢失内容。因此图里固定先完成视频与字幕滤镜，再放音频滤镜；单路音频跳过
+    amix，并在每条 adelay 链后接 aresample=async=1:first_pts=0 把时间戳稳定到连续采样。
+    """
     ffmpeg = ffmpeg_binary()
     ffprobe = ffprobe_binary()
     W = max(16, int(payload.width) // 2 * 2)
     H = max(16, int(payload.height) // 2 * 2)
     fps = max(10, min(60, int(payload.fps or 30)))
-    total = max(0.1, payload.durationMs / 1000.0)
+    total = max(0.001, payload.durationMs / 1000.0)
     vclips = sorted([c for c in payload.clips if c.track == "video"], key=lambda c: c.timelineStartMs)
     aclips = [c for c in payload.clips if c.track == "audio"]
     if not vclips:
         raise HTTPException(status_code=400, detail="视频轨上还没有片段")
-    inputs, filters, audio_labels = [], [], []
+
+    # 先校验全部倍速与时间：越界明确 400，不静默夹到 0.25–4，也不截断素材源区间
+    meta = {}
+    max_end = total
+    for c in [*vclips, *aclips]:
+        speed = _timeline_speed(c)
+        dur = max(0.001, c.durationMs / 1000.0)
+        if (c.kind or ("image" if c.track == "video" else "audio")) == "image":
+            src_in, span, out_dur = 0.0, 0.0, dur
+        else:
+            src_in, span, out_dur = _timeline_clip_timing(c, dur, speed)
+        meta[id(c)] = (speed, dur, src_in, span, out_dur)
+        max_end = max(max_end, max(0.0, c.timelineStartMs / 1000.0) + out_dur)
+    total = max(total, max_end)
+
+    inputs, vfilters, afilters, audio_labels = [], [], [], []
 
     def add_input(args):
         inputs.extend(args)
@@ -24964,27 +25022,24 @@ def _timeline_render_sync(payload, sources, tmpdir):
     vlabels = []
     for i, c in enumerate(vclips):
         path = sources[c.url]
-        dur = max(0.1, c.durationMs / 1000.0)
-        speed = max(0.25, min(4.0, float(c.speed or 1)))
+        speed, dur, src_in, span, out_dur = meta[id(c)]
         kind = c.kind or "video"
         if kind == "image":
-            idx = add_input(["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.3f}", "-i", path])
-            filters.append(f"[{idx}:v]{norm},trim=duration={dur:.3f},setpts=PTS-STARTPTS[v{i}]")
+            idx = add_input(["-loop", "1", "-framerate", str(fps), "-t", f"{dur:.6f}", "-i", path])
+            vfilters.append(f"[{idx}:v]{norm},trim=duration={dur:.6f},setpts=PTS-STARTPTS[v{i}]")
         else:
-            src_in = max(0.0, c.sourceInMs / 1000.0)
-            src_len = dur * speed
-            idx = add_input(["-ss", f"{src_in:.3f}", "-t", f"{src_len + 0.05:.3f}", "-i", path])
-            filters.append(f"[{idx}:v]setpts=(PTS-STARTPTS)/{speed:.4f},{norm},trim=duration={dur:.3f},setpts=PTS-STARTPTS[v{i}]")
+            idx = add_input(["-ss", f"{src_in:.6f}", "-t", f"{span + 0.05:.6f}", "-i", path])
+            vfilters.append(f"[{idx}:v]setpts=(PTS-STARTPTS)/{speed:.6f},{norm},trim=duration={out_dur:.6f},setpts=PTS-STARTPTS[v{i}]")
             if _timeline_has_audio(ffprobe, path) and float(c.volume or 0) > 0:
-                chain = [f"[{idx}:a]atrim=duration={src_len:.3f}", "asetpts=PTS-STARTPTS"] + _timeline_atempo_chain(speed)
+                chain = [f"[{idx}:a]atrim=duration={span:.6f}", "asetpts=PTS-STARTPTS"] + _timeline_atempo_chain(speed)
                 chain += [f"volume={float(c.volume):.3f}"]
                 if c.fadeInMs > 0:
-                    chain.append(f"afade=t=in:st=0:d={c.fadeInMs / 1000.0:.3f}")
+                    chain.append(f"afade=t=in:st=0:d={c.fadeInMs / 1000.0:.6f}")
                 if c.fadeOutMs > 0:
-                    chain.append(f"afade=t=out:st={max(0.0, dur - c.fadeOutMs / 1000.0):.3f}:d={c.fadeOutMs / 1000.0:.3f}")
-                delay = max(0, int(c.timelineStartMs))
-                chain += [f"adelay={delay}|{delay}", "aformat=sample_rates=48000:channel_layouts=stereo"]
-                filters.append(",".join(chain) + f"[av{i}]")
+                    chain.append(f"afade=t=out:st={max(0.0, out_dur - c.fadeOutMs / 1000.0):.6f}:d={c.fadeOutMs / 1000.0:.6f}")
+                delay = max(0, int(round(c.timelineStartMs)))
+                chain += [f"adelay={delay}|{delay}", "aformat=sample_rates=48000:channel_layouts=stereo", "aresample=async=1:first_pts=0:min_hard_comp=0.01"]
+                afilters.append(",".join(chain) + f"[av{i}]")
                 audio_labels.append(f"[av{i}]")
         vlabels.append((f"[v{i}]", c, dur))
     # 画面：按顺序串起来
@@ -24994,57 +25049,66 @@ def _timeline_render_sync(payload, sources, tmpdir):
         tdur = max(0.0, float(tr.get("durationMs") or 0) / 1000.0)
         ttype = str(tr.get("type") or "")
         if ttype == "fade" and tdur > 0:
-            filters.append(f"{label}fade=t=in:st=0:d={min(tdur, dur):.3f}[vf{i}]")
+            vfilters.append(f"{label}fade=t=in:st=0:d={min(tdur, dur):.6f}[vf{i}]")
             label = f"[vf{i}]"
         if acc is None:
             acc, acc_end = label, dur
             continue
         if ttype == "dissolve" and tdur > 0:
             offset = max(0.0, acc_end - tdur)
-            filters.append(f"{acc}{label}xfade=transition=fade:duration={tdur:.3f}:offset={offset:.3f}[vx{i}]")
+            vfilters.append(f"{acc}{label}xfade=transition=fade:duration={tdur:.6f}:offset={offset:.6f}[vx{i}]")
             acc, acc_end = f"[vx{i}]", offset + dur
         else:
-            filters.append(f"{acc}{label}concat=n=2:v=1:a=0[vx{i}]")
+            vfilters.append(f"{acc}{label}concat=n=2:v=1:a=0[vx{i}]")
             acc, acc_end = f"[vx{i}]", acc_end + dur
     if total > acc_end + 0.04:
-        filters.append(f"{acc}tpad=stop_mode=add:stop_duration={total - acc_end:.3f}:color=black[vpad]")
+        vfilters.append(f"{acc}tpad=stop_mode=add:stop_duration={total - acc_end:.6f}:color=black[vpad]")
         acc = "[vpad]"
-    # 声音轨
-    for j, c in enumerate(aclips):
-        path = sources[c.url]
-        if float(c.volume or 0) <= 0:
-            continue
-        dur = max(0.1, c.durationMs / 1000.0)
-        speed = max(0.25, min(4.0, float(c.speed or 1)))
-        src_in = max(0.0, c.sourceInMs / 1000.0)
-        idx = add_input(["-ss", f"{src_in:.3f}", "-t", f"{dur * speed + 0.05:.3f}", "-i", path])
-        chain = [f"[{idx}:a]atrim=duration={dur * speed:.3f}", "asetpts=PTS-STARTPTS"] + _timeline_atempo_chain(speed)
-        chain += [f"volume={float(c.volume):.3f}"]
-        tr = c.transitionIn or {}
-        fin = max(c.fadeInMs / 1000.0, float(tr.get("durationMs") or 0) / 1000.0 if tr else 0)
-        if fin > 0:
-            chain.append(f"afade=t=in:st=0:d={fin:.3f}")
-        if c.fadeOutMs > 0:
-            chain.append(f"afade=t=out:st={max(0.0, dur - c.fadeOutMs / 1000.0):.3f}:d={c.fadeOutMs / 1000.0:.3f}")
-        delay = max(0, int(c.timelineStartMs))
-        chain += [f"adelay={delay}|{delay}", "aformat=sample_rates=48000:channel_layouts=stereo"]
-        filters.append(",".join(chain) + f"[aa{j}]")
-        audio_labels.append(f"[aa{j}]")
-    if audio_labels:
-        filters.append("".join(audio_labels) + f"amix=inputs={len(audio_labels)}:duration=longest:dropout_transition=0,"
-                       f"volume={len(audio_labels)},atrim=duration={total:.3f}[aout]")
-    else:
-        idx = add_input(["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
-        filters.append(f"[{idx}:a]anull[aout]")
     vout = acc
+
     srt_path = ""
+    sub_filter = ""
+    style = payload.subStyle or {}
+    size_px = {"s": 0.036, "m": 0.048, "l": 0.064}.get(str(style.get("size") or "m"), 0.048) * min(W, H)
+    align = {"top": 8, "middle": 5}.get(str(style.get("pos") or "bottom"), 2)
     if str(payload.srt or "").strip():
         srt_path = os.path.join(tmpdir, "subs.srt")
         with open(srt_path, "w", encoding="utf-8") as fh:
             fh.write(payload.srt)
-    style = payload.subStyle or {}
-    size_px = {"s": 0.036, "m": 0.048, "l": 0.064}.get(str(style.get("size") or "m"), 0.048) * min(W, H)
-    align = {"top": 8, "middle": 5}.get(str(style.get("pos") or "bottom"), 2)
+        # libass 的字号按 PlayResY=288 换算：先换成这个基准下的字号
+        fs = max(8, round(size_px * 288 / H))
+        esc = srt_path.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+        sub_filter = f"{vout}subtitles='{esc}':force_style='FontSize={fs},Alignment={align},Outline=2,Shadow=0,MarginV=18'[vsub]"
+
+    # 声音轨：独立音频（以及主轨原声，见上）全部按时间轴混音
+    for j, c in enumerate(aclips):
+        path = sources[c.url]
+        if float(c.volume or 0) <= 0:
+            continue
+        speed, dur, src_in, span, out_dur = meta[id(c)]
+        idx = add_input(["-ss", f"{src_in:.6f}", "-t", f"{span + 0.05:.6f}", "-i", path])
+        chain = [f"[{idx}:a]atrim=duration={span:.6f}", "asetpts=PTS-STARTPTS"] + _timeline_atempo_chain(speed)
+        chain += [f"volume={float(c.volume):.3f}"]
+        tr = c.transitionIn or {}
+        fin = max(c.fadeInMs / 1000.0, float(tr.get("durationMs") or 0) / 1000.0 if tr else 0)
+        if fin > 0:
+            chain.append(f"afade=t=in:st=0:d={fin:.6f}")
+        if c.fadeOutMs > 0:
+            chain.append(f"afade=t=out:st={max(0.0, out_dur - c.fadeOutMs / 1000.0):.6f}:d={c.fadeOutMs / 1000.0:.6f}")
+        delay = max(0, int(round(c.timelineStartMs)))
+        chain += [f"adelay={delay}|{delay}", "aformat=sample_rates=48000:channel_layouts=stereo", "aresample=async=1:first_pts=0:min_hard_comp=0.01"]
+        afilters.append(",".join(chain) + f"[aa{j}]")
+        audio_labels.append(f"[aa{j}]")
+    if len(audio_labels) == 1:
+        # 单路音频直接输出（FFmpeg 7.1 的 amix 单输入 + 高倍速短音会把时长写坏）；只按时间线上限裁切，不人为补长
+        afilters.append(f"{audio_labels[0]}atrim=duration={total:.6f}[aout]")
+    elif audio_labels:
+        afilters.append("".join(audio_labels) + f"amix=inputs={len(audio_labels)}:duration=longest:dropout_transition=0,"
+                       f"volume={len(audio_labels)},aresample=async=1:first_pts=0:min_hard_comp=0.01,atrim=duration={total:.6f}[aout]")
+    else:
+        idx = add_input(["-f", "lavfi", "-t", f"{total:.6f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"])
+        afilters.append(f"[{idx}:a]anull[aout]")
+
     out_name = sanitize_export_filename(payload.filename or "剪辑时间线.mp4", "timeline.mp4")
     if not out_name.lower().endswith(".mp4"):
         out_name += ".mp4"
@@ -25052,16 +25116,16 @@ def _timeline_render_sync(payload, sources, tmpdir):
     out_path = output_path_for(out_name, "output")
 
     def run(with_subs):
-        graph = list(filters)
+        # 固定顺序：视频滤镜（含完整合成）→ 字幕滤镜 → 音频滤镜/混音。
+        # 避免 FFmpeg 7.1 在 amix 之后接 subtitles 时把音轨 PTS 写成异常值。
+        graph = list(vfilters)
         final_v = vout
-        if with_subs and srt_path:
-            # libass 的字号按 PlayResY=288 换算：先换成这个基准下的字号
-            fs = max(8, round(size_px * 288 / H))
-            esc = srt_path.replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
-            graph.append(f"{vout}subtitles='{esc}':force_style='FontSize={fs},Alignment={align},Outline=2,Shadow=0,MarginV=18'[vsub]")
+        if with_subs and sub_filter:
+            graph.append(sub_filter)
             final_v = "[vsub]"
+        graph.extend(afilters)
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *inputs, "-filter_complex", ";".join(graph),
-               "-map", final_v, "-map", "[aout]", "-t", f"{total:.3f}",
+               "-map", final_v, "-map", "[aout]", "-t", f"{total:.6f}",
                *h264_encode_args(preset="veryfast", crf=20, allow_vaapi=False), "-r", str(fps),
                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", out_path]
         return subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
@@ -25075,6 +25139,7 @@ def _timeline_render_sync(payload, sources, tmpdir):
         raise HTTPException(status_code=500, detail=f"时间线渲染失败：{(proc.stderr or '').strip()[-400:]}")
     return {"url": output_url_for(out_name, "output"), "name": out_name, "kind": "video", "width": W, "height": H,
             "duration": round(total, 3), "subtitlesDropped": subtitles_dropped}
+
 
 
 @app.post("/api/timeline/render")
