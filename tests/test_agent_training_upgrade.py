@@ -170,6 +170,36 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
                        "绝不静默覆盖旧节点", "听懂人话、少反问", "止损换模"):
             self.assertIn(needle, beat_prompt)
 
+    def test_native_roadmap_call_with_narration_does_not_terminate_early(self):
+        import main
+        raw = {
+            "choices": [{
+                "message": {
+                    "content": "我将先制定局部精修的阶段路线，随后查看图1和图2的细节。",
+                    "tool_calls": [{
+                        "id": "call_rm_1",
+                        "type": "function",
+                        "function": {
+                            "name": main._AGENT_ROADMAP_TOOL,
+                            "arguments": json.dumps({
+                                "intent": "局部精修红圈区域",
+                                "stages": [
+                                    {"title": "放大核对红圈与实拍图", "detail": "调用 view_image 局部放大"},
+                                    {"title": "创建非破坏性精修节点", "detail": "保持背景与主体不变"},
+                                ],
+                            }, ensure_ascii=False),
+                        },
+                    }],
+                }
+            }]
+        }
+        decision = main._agent_decision_from_native(raw, "canvas-test")
+        self.assertFalse(decision.get("done"), "调了 plan_roadmap 但没给步骤时绝不能提前结束任务")
+        self.assertTrue(decision.get("roadmap_only"))
+        self.assertEqual(decision.get("steps"), [])
+        self.assertEqual(len(decision.get("roadmap") or []), 2)
+        self.assertIn("局部精修", decision.get("thought") or "")
+
 
 class GoldenBenchmarkTests(unittest.TestCase):
 

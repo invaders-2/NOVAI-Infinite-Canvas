@@ -24703,6 +24703,85 @@ async def timeline_render(payload: TimelineRenderRequest):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+class TimelineSeparateAudioRequest(BaseModel):
+    url: str = ""
+    mode: str = "extract"  # extract | stems | vocals | accompaniment
+    title: str = ""
+
+
+def _separate_audio_sync(src_path: str, mode: str, title: str) -> Dict[str, Any]:
+    ffmpeg = ffmpeg_binary()
+    if not ffmpeg:
+        raise HTTPException(status_code=503, detail={"code": "FFMPEG_MISSING", "message": _FFMPEG_MISSING_MESSAGE})
+    clean_mode = str(mode or "extract").strip().lower()
+    if clean_mode not in ("extract", "stems", "vocals", "accompaniment"):
+        clean_mode = "extract"
+    base_stem = sanitize_export_filename(title or "分离音频", "audio")
+    base_stem = os.path.splitext(base_stem)[0] or "audio"
+    dur = probe_video_file_duration_seconds(src_path) or 0.0
+
+    def run_export(role: str, label: str, af: Optional[str]) -> Dict[str, Any]:
+        out_name = f"{base_stem}_{role}_{uuid.uuid4().hex[:6]}.m4a"
+        out_path = output_path_for(out_name, "output")
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src_path, "-vn"]
+        if af:
+            cmd.extend(["-af", af])
+        cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out_path])
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0:
+            err_tail = (proc.stderr or "").strip()[-300:]
+            if "does not contain any stream" in err_tail or "matches no streams" in err_tail:
+                raise HTTPException(status_code=400, detail="这段视频不包含音轨，无法分离声音")
+            # 部分 ffmpeg 构建不含 afftdn，回退基础人声/伴奏滤波
+            if af and "afftdn" in af:
+                fallback_af = "highpass=f=180,lowpass=f=4200,pan=mono|c0=0.5*c0+0.5*c1"
+                cmd2 = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", src_path, "-vn",
+                        "-af", fallback_af, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", out_path]
+                proc2 = subprocess.run(cmd2, capture_output=True, text=True, timeout=300)
+                if proc2.returncode != 0:
+                    raise HTTPException(status_code=500, detail=f"声音分离失败：{(proc2.stderr or '').strip()[-300:]}")
+            else:
+                raise HTTPException(status_code=500, detail=f"声音分离失败：{err_tail}")
+        return {"role": role, "label": label, "url": output_url_for(out_name, "output"), "name": out_name, "duration": round(float(dur), 3)}
+
+    tracks: List[Dict[str, Any]] = []
+    if clean_mode == "extract":
+        tracks.append(run_export("original", "原声", None))
+    elif clean_mode == "vocals":
+        tracks.append(run_export("vocals", "人声", "highpass=f=180,lowpass=f=4200,pan=mono|c0=0.5*c0+0.5*c1,afftdn=nf=-25"))
+    elif clean_mode == "accompaniment":
+        tracks.append(run_export("accompaniment", "伴奏", "pan=stereo|c0=c0-c1|c1=c1-c0"))
+    else:
+        tracks.append(run_export("vocals", "人声", "highpass=f=180,lowpass=f=4200,pan=mono|c0=0.5*c0+0.5*c1,afftdn=nf=-25"))
+        tracks.append(run_export("accompaniment", "伴奏", "pan=stereo|c0=c0-c1|c1=c1-c0"))
+    return {"ok": True, "mode": clean_mode, "tracks": tracks}
+
+
+@app.post("/api/timeline/separate-audio")
+async def timeline_separate_audio(payload: TimelineSeparateAudioRequest):
+    """时间剪辑器声音分离：提取原声轨 / 拆出人声与伴奏轨（本机 ffmpeg 零积分处理）。"""
+    raw_url = str(payload.url or "").strip()
+    if not raw_url:
+        raise HTTPException(status_code=400, detail="缺少视频地址")
+    if not ffmpeg_binary():
+        raise HTTPException(status_code=503, detail={"code": "FFMPEG_MISSING", "message": _FFMPEG_MISSING_MESSAGE})
+    tmp_dl = None
+    try:
+        src = output_file_from_url(raw_url)
+        if (not src or not os.path.isfile(src)) and (raw_url.startswith("http://") or raw_url.startswith("https://")):
+            src = await asyncio.to_thread(download_video_url_to_temp, raw_url)
+            tmp_dl = src
+        if not src or not os.path.isfile(src):
+            raise HTTPException(status_code=400, detail="找不到该视频素材文件")
+        return await asyncio.to_thread(_separate_audio_sync, src, payload.mode, payload.title)
+    finally:
+        if tmp_dl and os.path.isfile(tmp_dl):
+            try:
+                os.remove(tmp_dl)
+            except OSError:
+                pass
+
+
 class VideoSegmentsRequest(BaseModel):
     url: str = ""
     # seconds/max_segments 用宽松类型：非法值按接口约定回退缺省，Pydantic 严格校验会先拦成 422
@@ -69013,10 +69092,18 @@ def _agent_decision_from_native(raw, canvas_id, tools=None):
                     decision[key] = roadmap_call[key]
             decision["roadmap"] = roadmap_call.get("stages") or roadmap_call.get("roadmap")
         return decision
-    if roadmap_call and not content:
-        # 只定了整体方案、没给第一阶段的步骤：当成没进展，让循环要求它补步骤
+    if roadmap_call:
+        # 只要模型本轮调了整体方案工具（_AGENT_ROADMAP_TOOL）却没同时给可执行步骤，
+        # 无论正文里有没有附带一句「我先制定方案并查看图1、图2…」的说明文字，都绝不能
+        # 当成 done=True 结束任务——必须标记 done=False 让循环在下一轮立刻执行第一阶段步骤。
+        clean_thought = _agent_clean_native_text(content)
         return {"steps": [], "done": False, "native": True, "reasoning": reasoning,
-                "intent": roadmap_call.get("intent") or "", "reason": roadmap_call.get("reason") or "",
+                "roadmap_only": True,
+                "thought": clean_thought[:_agent_thought_max_chars()],
+                "intent": roadmap_call.get("intent") or "",
+                "reason": roadmap_call.get("reason") or "",
+                "assumptions": roadmap_call.get("assumptions") or [],
+                "expected_output": roadmap_call.get("expected_output") or "",
                 "roadmap": roadmap_call.get("stages") or roadmap_call.get("roadmap")}
     if not content:
         raise AgentRunError("模型返回了空内容", code="empty_model_reply")
@@ -72968,6 +73055,7 @@ async def _agent_run_producer(req, queue, bus=None):
             _v2_add_decision(rounds, decision)
             if not (rounds == 1 and approved_steps):
                 # 思考过程给用户看：每轮模型的判断 / 目标 / 理由；第一次定下整体路线图时一并说出来
+                roadmap_changed = False
                 new_roadmap = _agent_roadmap_clean((decision or {}).get("roadmap") or (decision or {}).get("stages"))
                 if new_roadmap and new_roadmap != roadmap:
                     if budget_units is not None and not plan_mode:
@@ -72975,6 +73063,7 @@ async def _agent_run_producer(req, queue, bus=None):
                         new_total = _agent_roadmap_total(new_roadmap)
                         if new_total > budget_units:
                             new_roadmap = roadmap or new_roadmap
+                    roadmap_changed = (new_roadmap != roadmap)
                     roadmap = new_roadmap
                     _agent_thread_roadmap_set(req, roadmap)
                     emit("thought", {"round": rounds, "kind": "roadmap",
@@ -72982,6 +73071,8 @@ async def _agent_run_producer(req, queue, bus=None):
                 thought_text = _agent_decision_thought(decision)
                 if thought_text:
                     emit("thought", {"round": rounds, "kind": "thought", "text": thought_text})
+            else:
+                roadmap_changed = False
             if plan_mode and ctx.steps_are_free(decision.get("steps")):
                 # 只出改写候选 / 只读：不改画布、不花钱，不用先出方案再确认一遍
                 plan_mode = False
@@ -73104,6 +73195,13 @@ async def _agent_run_producer(req, queue, bus=None):
                     # 同上：只是多吐了脏条目时不要把内部细节写进给用户看的结论
                     fail_notes.append(f"第 {rounds} 轮：{last_error}")
             if not steps:
+                if decision.get("roadmap_only") and roadmap_changed:
+                    # 模型本轮先提交了整体路线图（常见于 Gemini 等模型首轮只调 plan_roadmap + 一句说明）：
+                    # 不算失败或无进展，直接推进到下一轮要求它立刻执行第一阶段工具调用。
+                    nudge = "整体方案已记录。请现在立刻调用第一阶段的实际工具（例如先调用 view_image 局部放大核对细节，或直接创建/编辑节点），不要只输出文字说明。"
+                    pending_reflect = nudge
+                    _v2_note("system", nudge)
+                    continue
                 if pending_done is not None:
                     # done 带的步骤全被归一化成不可用：不能静默当完成，按无进展走反思/刹车
                     pending_done = None
