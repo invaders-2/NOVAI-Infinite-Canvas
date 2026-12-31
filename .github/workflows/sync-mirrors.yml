@@ -71,7 +71,9 @@ jobs:
             --pattern 'latest*.yml' --pattern '*.blockmap' \
             --pattern '*.AppImage' --pattern '*.deb' \
             --pattern 'NOVAI-*-arm64.dmg' --pattern 'NOVAI-*-arm64-mac.zip' \
-            --pattern 'NOVAI-Electron-Setup-*.exe'
+            --pattern 'NOVAI-Electron-Setup-*.exe' \
+            --pattern 'Shotpad-*-arm64.dmg' --pattern 'Shotpad-*-arm64-mac.zip' \
+            --pattern 'Shotpad-Electron-Setup-*.exe'
           ls -la desktop/release
 
       - name: 同步到 ModelScope（Gitee 大文件由 gitee-installers 分卷负责）
@@ -82,7 +84,10 @@ jobs:
           MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
           SYNC_GITEE: '0'
-        run: bash .github/scripts/sync-domestic-release.sh
+        run: |
+          git fetch --depth 1 origin "${GITHUB_REF_NAME:-develop}" 2>/dev/null || true
+          git checkout FETCH_HEAD -- .github/scripts/sync-domestic-release.sh 2>/dev/null || true
+          bash .github/scripts/sync-domestic-release.sh
 
   mirror-verify:
     name: 镜像完整性校验（不完整则本次运行失败）

@@ -278,10 +278,14 @@ sync_modelscope() {
   for attempt in 1 2 3; do
     local work="/tmp/novai-ms-releases-${attempt}"
     rm -rf "$work"
-    if GIT_LFS_SKIP_SMUDGE=1 with_timeout 180 git clone --depth 1 "$auth_url" "$work" 2>/dev/null; then
+    if GIT_LFS_SKIP_SMUDGE=1 with_timeout 420 git clone --depth 1 --single-branch --branch "$MS_BRANCH" "$auth_url" "$work"; then
       echo "== ModelScope: 克隆成功（第 $attempt 次）=="
+    elif GIT_LFS_SKIP_SMUDGE=1 with_timeout 30 git ls-remote --heads "$auth_url" "$MS_BRANCH" 2>/dev/null | grep -q "$MS_BRANCH"; then
+      echo "== ModelScope: 远端分支 $MS_BRANCH 已存在但克隆失败/超时（第 $attempt 次），跳过本地 init 重试克隆 =="
+      sleep $((attempt * 10))
+      continue
     else
-      echo "== ModelScope: 克隆失败（仓库可能不存在或网络超时），改为本地 init 后推送（自动建仓）=="
+      echo "== ModelScope: 远端仓库/分支尚不存在，改为本地 init 后推送（自动建仓）=="
       mkdir -p "$work"
       ( cd "$work" && git init -q && git remote add origin "$auth_url" 2>/dev/null ) || true
     fi
