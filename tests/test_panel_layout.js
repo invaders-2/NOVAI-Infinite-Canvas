@@ -11,7 +11,6 @@ function load(entry) {
   return module.exports;
 }
 const L = load('novai-canvas-ui/src/canvas/canvas-next/ui/panelLayout.ts');
-const A = load('novai-canvas-ui/src/canvas/canvas-next/ui/panelAdaptive.ts');
 const R = load('novai-canvas-ui/src/canvas/canvas-next/ui/panelReserve.ts');
 let passed = 0; const fails = [];
 const check = (name, ok, detail) => { if (ok) { passed += 1; console.log('PASS  ' + name); } else { fails.push(name); console.log('FAIL  ' + name + (detail === undefined ? '' : '  ' + JSON.stringify(detail))); } };
@@ -124,21 +123,7 @@ const centerDiff = (o, node) => Math.abs((o.left + o.width / 2) - (node.left + n
   check('拖动 noShift：不产生视口平移', o.shiftX === 0 && o.shiftY === 0, o);
   check('拖动 noShift：仍在节点正下方居中且宽度 640', near(o.left + o.width / 2, (node.left + node.right) / 2) && near(o.top - node.bottom, 14) && o.width === 640, o);
 }
-// 13. 碰撞检测（纯几何）：与邻近交互区域矩形相交即命中，边界不误报
-{
-  const panel = { left: 100, top: 100, right: 740, bottom: 440 };
-  const targets = [
-    { id: 'a', kind: 'script', label: '节点 脚本（继续编辑）', rect: { left: 40, top: 120, right: 160, bottom: 160 }, controls: ['继续编辑'] },
-    { id: 'b', kind: 'image', label: '节点 结果', rect: { left: 760, top: 110, right: 940, bottom: 340 } },
-    { id: 'c', kind: 'video', label: '节点 结果下缘', rect: { left: 700, top: 438, right: 900, bottom: 600 }, controls: ['播放'] },
-  ];
-  const hit = A.collisionsFromTargets(panel, targets);
-  check('碰撞：覆盖上游「继续编辑」与下缘播放都命中', hit.length === 2 && hit[0].id === 'a' && hit[1].id === 'c', hit.map((x) => x.id));
-  check('碰撞：面板右侧之外的节点不误报', !hit.some((x) => x.id === 'b'), hit.map((x) => x.id));
-  check('碰撞：零面积面板不产生碰撞', A.collisionsFromTargets({ left: 0, top: 0, right: 0, bottom: 0 }, targets).length === 0);
-  check('碰撞：描述输出包含目标与控件数', A.describeCollisions(hit).includes('节点 脚本（继续编辑）') && A.describeCollisions(hit).includes('播放'), A.describeCollisions(hit));
-}
-// 14. 新生成结果自动放置：面板足迹按当前缩放换算世界坐标，优先保持右侧结果列
+// 13. 新生成结果自动放置：面板足迹按当前缩放换算世界坐标，优先保持右侧结果列
 {
   const node = { x: 470, y: 0, w: 240, h: 240 };
   const k = 0.68;

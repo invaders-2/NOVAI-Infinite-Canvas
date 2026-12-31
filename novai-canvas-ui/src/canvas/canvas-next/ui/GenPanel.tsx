@@ -65,8 +65,6 @@ import type { CanvasStore } from "../store";
 import { openModelMenu } from "./ModelMenu";
 import { NodePanel, NodePanelTop, NodePanelPortal, PresetAction, SendAction } from "./NodePanel";
 import { layoutPanelBelow, PANEL_NATURAL_WIDTH } from "./panelLayout";
-import { collectPanelCollisions, describeCollisions, compactWidthFor, COMPACT_PANEL_ESTIMATE_PX } from "./panelAdaptive";
-import { PanelPresentationCtx, usePanelPresentation, type PanelPresentation } from "./panelPresentation";
 import "./panel-fixed.css";
 
 /**
@@ -115,27 +113,12 @@ export function SelectionUI() {
   const tbRef = useRef<HTMLDivElement>(null); const gpRef = useRef<HTMLDivElement>(null);
   /** 片段重拍节点：节点和生成面板之间多一条胶片条（选片段） */
   const srRef = useRef<HTMLDivElement>(null);
-  const recoverRef = useRef<HTMLButtonElement>(null);
   const [enterKey, setEnterKey] = useState(id);
   useEffect(() => { if (id !== enterKey) setEnterKey(id); }, [id, enterKey]);
   /**
    * 定位：照 Viewport 的 viewBridge，直接在 layout effect / store 订阅里量尺寸并写 DOM（不 setState）。
    * 统一接收窗口、画布容器、侧栏、编辑器内容尺寸与选中节点变化；同帧合并、读取最新状态、卸载清理。
    */
-  type PanelMode = 'full' | 'compact' | 'hidden';
-  type PanelViewState = { mode: PanelMode; collision: boolean; summaryCollision: boolean };
-  const [panelView, setPanelViewState] = useState<PanelViewState>({ mode: 'full', collision: false, summaryCollision: false });
-  const panelViewRef = useRef(panelView); panelViewRef.current = panelView;
-  const updatePanelView = (next: PanelViewState) => {
-    const cur = panelViewRef.current;
-    if (cur.mode === next.mode && cur.collision === next.collision && cur.summaryCollision === next.summaryCollision) return;
-    panelViewRef.current = next;
-    setPanelViewState(next);
-  };
-  const panelNodeRef = useRef<string | null>(null);
-  const panelChoiceRef = useRef<'auto' | 'expanded' | 'collapsed'>('auto');
-  const lastFullHRef = useRef(0);
-  const lastCompactHRef = useRef(0);
   const applyRef = useRef<() => void>(() => undefined);
   const scheduleRef = useRef<() => void>(() => undefined);
   const microRef = useRef(false);
@@ -144,29 +127,15 @@ export function SelectionUI() {
     microRef.current = true;
     queueMicrotask(() => { microRef.current = false; applyRef.current(); });
   };
-  /**
-   * 统一浮动编辑器定位：始终在当前选中节点正下方、水平居中，保留既有公共规则。
-   * 相邻节点的可见交互区域与完整面板冲突时，默认收为下方紧凑摘要；摘要仍冲突则隐藏浮层并只保留节点自身恢复入口；
-   * 用户主动展开时允许临时覆盖，但始终露出「收起看画布」；选择 / 布局变化时手动展开状态不自动改回。
-   */
+  /** 统一浮动编辑器定位：始终在当前选中节点正下方、水平居中，保留既有公共规则。 */
   applyRef.current = () => {
-    const tbEl = tbRef.current, gpEl = gpRef.current, srEl = srRef.current, recEl = recoverRef.current;
+    const tbEl = tbRef.current, gpEl = gpRef.current, srEl = srRef.current;
     if (!node) {
-      if (panelNodeRef.current !== null) { panelNodeRef.current = null; panelChoiceRef.current = 'auto'; lastFullHRef.current = 0; lastCompactHRef.current = 0; updatePanelView({ mode: 'full', collision: false, summaryCollision: false }); }
-      setBox(tbEl, null); setBox(gpEl, null); setBox(srEl, null); setBox(recEl, null);
+      setBox(tbEl, null); setBox(gpEl, null); setBox(srEl, null);
       return;
     }
-    if (panelNodeRef.current !== node.id) {
-      const prev = panelViewRef.current;
-      panelNodeRef.current = node.id; panelChoiceRef.current = 'auto'; lastFullHRef.current = 0; lastCompactHRef.current = 0;
-      if (gpEl) gpEl.style.display = '';
-      if (prev.mode !== 'full' || prev.collision || prev.summaryCollision) {
-        updatePanelView({ mode: 'full', collision: false, summaryCollision: false });
-        return; // 状态同步改回完整面板后再量一次，避免用旧紧凑 DOM 误判
-      }
-    }
     const sr = ctl.rect();
-    const root = ((tbEl || gpEl || recEl)?.closest(".cn-root") as HTMLElement | null) || (document.querySelector(".cn-root") as HTMLElement | null);
+    const root = ((tbEl || gpEl)?.closest(".cn-root") as HTMLElement | null) || (document.querySelector(".cn-root") as HTMLElement | null);
     const rectIn = (sel: string) => { const el = root?.querySelector(sel) as HTMLElement | null; if (!el) return null; const cs = getComputedStyle(el); if (cs.display === "none" || cs.visibility === "hidden") return null; const r = el.getBoundingClientRect(); return r.width > 1 && r.height > 1 ? r : null; };
     // 安全区：顶部工具栏、底部缩放/提示/助手按钮/时间线停靠、左侧竖排工具栏；助手侧栏已由 ctl.rect 扣除
     let topSafe = 8;
@@ -207,23 +176,15 @@ export function SelectionUI() {
         gpEl.classList.remove("gp-fixed");
       } else {
         gpEl.classList.add("gp-fixed");
-        const curView = panelViewRef.current;
-        const mode = curView.mode;
-        const isCompact = mode !== 'full';
+        gpEl.style.display = "";
         const batchExpanded = !!gpEl.querySelector(".bp:not(.collapsed)");
         const naturalW = Math.min(PANEL_NATURAL_WIDTH, Math.max(200, sr.width - leftSafe - 8));
-        // 紧凑摘要在节点中心正下方，按左右邻近节点净空收窄，优先保留摘要而不是直接隐藏
-        const compactW = isCompact
-          ? compactWidthFor(root, node.id, sr.top + nodeRect.bottom + 14, sr.top + nodeRect.bottom + 14 + COMPACT_PANEL_ESTIMATE_PX + 16, sr.left + cx, naturalW)
-          : naturalW;
-        // 紧凑摘要只需要很小高度，不因展开态的最小可读高度把视口提前平移
         const out = layoutPanelBelow({
           stage: { width: sr.width, height: sr.height },
           node: nodeRect,
           safe: { top: topSafe, bottom: bottomEdge, left: leftSafe, right: 8 },
-          naturalWidth: compactW,
-          minWidth: isCompact ? Math.min(120, compactW) : undefined,
-          minReadable: isCompact ? Math.max(COMPACT_PANEL_ESTIMATE_PX, lastCompactHRef.current) : batchExpanded ? 340 : undefined,
+          naturalWidth: naturalW,
+          minReadable: batchExpanded ? 340 : undefined,
           gap: 14,
           stripH: srH,
           noShift: dragging,
@@ -231,94 +192,25 @@ export function SelectionUI() {
         const rawLeft = out.left - out.shiftX, rawTop = out.top - out.shiftY;
         const wpx = out.width + "px"; if (gpEl.style.width !== wpx) gpEl.style.width = wpx;
         const mhpx = out.maxHeight + "px"; if (gpEl.style.maxHeight !== mhpx) gpEl.style.maxHeight = mhpx;
-        // 实测当前（或紧凑摘要上次实测）高度；隐藏时元素 display:none 量不到，用紧凑摘要上次实测高度判断摘要是否冲突，避免估算偏差造成 compact↔hidden 抖动
-        const compactEstH = lastCompactHRef.current > 0 ? lastCompactHRef.current : COMPACT_PANEL_ESTIMATE_PX;
-        const measuredH = mode === 'hidden' ? Math.min(compactEstH, Math.max(120, bottomEdge - rawTop)) : Math.min(out.maxHeight, gpEl.offsetHeight || 0);
-        if (mode === 'compact') lastCompactHRef.current = measuredH;
-        const sx = sr.left, sy = sr.top;
-        const curRect = { left: sx + rawLeft, top: sy + rawTop, right: sx + rawLeft + out.width, bottom: sy + rawTop + measuredH };
-        // 完整面板的碰撞几何必须与完整模式的真实布局一致：之前用 bottomEdge - rawTop（未计视口平移后的 top）会把高度算小，
-        // 导致 full 判碰撞→compact、compact 又判 full 不碰撞→full，反复切换触发 React 更新风暴。
-        const fullW = naturalW;
-        const fullLayout = layoutPanelBelow({
-          stage: { width: sr.width, height: sr.height },
-          node: nodeRect,
-          safe: { top: topSafe, bottom: bottomEdge, left: leftSafe, right: 8 },
-          naturalWidth: fullW,
-          minReadable: batchExpanded ? 340 : undefined,
-          gap: 14,
-          stripH: srH,
-          noShift: dragging,
-        });
-        const fullH = lastFullHRef.current > 0 ? Math.min(lastFullHRef.current, fullLayout.maxHeight) : Math.min(420, fullLayout.maxHeight);
-        const fullLeft = sx + (fullLayout.left - fullLayout.shiftX);
-        const fullTop = sy + (fullLayout.top - fullLayout.shiftY);
-        const fullRect = { left: fullLeft, top: fullTop, right: fullLeft + fullW, bottom: fullTop + fullH };
-        const cols = collectPanelCollisions(root, node.id, curRect);
-        const fullCols = mode === 'full' ? cols : collectPanelCollisions(root, node.id, fullRect);
-        let nextMode: PanelMode = mode;
-        const choice = panelChoiceRef.current;
-        if (choice === 'auto') {
-          if (mode === 'full') {
-            lastFullHRef.current = measuredH;
-            if (cols.length) nextMode = 'compact';
-          } else if (mode === 'compact') {
-            if (cols.length) nextMode = 'hidden';
-            else if (!fullCols.length && lastFullHRef.current > 0) nextMode = 'full';
-          } else if (mode === 'hidden') {
-            if (!cols.length) nextMode = 'compact';
-          }
-        } else if (choice === 'expanded') {
-          if (mode !== 'full') nextMode = 'full';
-          if (mode === 'full') lastFullHRef.current = measuredH;
+        // 浮点残差（如 4.5e-13 px）绝对不能再触发 setView：会让订阅微任务无限重跑并把视口漂移；小于 0.05px 的位移视为已对齐。
+        const applyShift = !dragging && (Math.abs(out.shiftX) > 0.05 || Math.abs(out.shiftY) > 0.05);
+        if (applyShift) {
+          const v = store.state.view;
+          const nx = v.x + out.shiftX, ny = v.y + out.shiftY;
+          if (nx !== v.x || ny !== v.y) store.setView({ ...v, x: nx, y: ny });
+          gpBox = { left: out.left, top: out.top, width: out.width };
+          if (srEl) stripBox = { left: out.left, top: out.top - out.gap - srH, width: out.width };
         } else {
-          if (mode === 'full') nextMode = 'compact';
-          else if (mode === 'compact' && cols.length) nextMode = 'hidden';
-          else if (mode === 'hidden' && !cols.length) nextMode = 'compact';
+          gpBox = { left: rawLeft, top: rawTop, width: out.width };
+          if (srEl) stripBox = { left: rawLeft, top: rawTop - out.gap - srH, width: out.width };
         }
-        const fullCollides = fullCols.length > 0 || (nextMode === 'full' && cols.length > 0) || (nextMode === 'hidden' && mode === 'hidden' && cols.length > 0);
-        updatePanelView({ mode: nextMode, collision: fullCollides, summaryCollision: nextMode === 'hidden' });
-        const activeCols = mode === 'hidden' ? cols : (mode === 'full' ? cols : fullCols.length ? fullCols : cols);
-        gpEl.dataset.panelPresentation = nextMode;
-        gpEl.dataset.panelCollision = fullCollides ? '1' : '0';
-        gpEl.dataset.panelBlocked = describeCollisions(activeCols);
-        if (nextMode === 'hidden') {
-          // 隐藏浮层：display:none 彻底移除命中区域，但保留组件挂载（草稿 / 滚动 / 任务状态不丢）
-          gpEl.style.display = 'none';
-          delete gpEl.dataset.panelMode; gpEl.dataset.panelGap = '';
-          gpEl.style.maxHeight = ''; gpEl.style.width = '';
-          // 节点自身恢复入口：叠在选中节点标题栏右侧（只占当前节点自己的区域，不压邻近节点控件），夹在安全区内
-          if (recEl) {
-            const rw = Math.max(96, recEl.offsetWidth || 110);
-            const rx = clamp(sr.left + nodeRect.right - rw - 4, sr.left + leftSafe, sr.left + Math.max(leftSafe, sr.width - rw - 8));
-            const ry = clamp(sr.top + Math.max(nodeRect.top + 2, topSafe), sr.top + topSafe, sr.top + Math.max(topSafe, bottomEdge - 36));
-            setBox(recEl, { left: rx, top: ry });
-          }
-        } else {
-          gpEl.style.display = '';
-          // 浮点残差（如 4.5e-13 px）绝对不能再触发 setView：会让订阅微任务无限重跑并把视口漂移；小于 0.05px 的位移视为已对齐。
-          const applyShift = !dragging && nextMode === mode && (Math.abs(out.shiftX) > 0.05 || Math.abs(out.shiftY) > 0.05);
-          if (applyShift) {
-            const v = store.state.view;
-            const nx = v.x + out.shiftX, ny = v.y + out.shiftY;
-            if (nx !== v.x || ny !== v.y) store.setView({ ...v, x: nx, y: ny });
-            gpBox = { left: out.left, top: out.top, width: out.width };
-            if (srEl) stripBox = { left: out.left, top: out.top - out.gap - srH, width: out.width };
-          } else {
-            const rawMaxH = Math.max(120, bottomEdge - rawTop);
-            const useH = dragging ? out.maxHeight : Math.min(out.maxHeight, rawMaxH);
-            if (nextMode !== mode) { const nh = useH + 'px'; if (gpEl.style.maxHeight !== nh) gpEl.style.maxHeight = nh; }
-            gpBox = { left: rawLeft, top: rawTop, width: out.width };
-            if (srEl) stripBox = { left: rawLeft, top: rawTop - out.gap - srH, width: out.width };
-          }
-          gpEl.dataset.panelMode = out.mode;
-          gpEl.dataset.panelGap = String(out.gap);
-        }
+        gpEl.dataset.panelMode = out.mode;
+        gpEl.dataset.panelGap = String(out.gap);
       }
     }
     setBox(tbEl, tbBox);
-    if (gpEl && gpEl.style.display !== 'none') { setBox(gpEl, gpBox); setBox(srEl, stripBox); setBox(recEl, null); }
-    else { setBox(gpEl, null); setBox(srEl, null); }
+    setBox(gpEl, gpBox);
+    setBox(srEl, stripBox);
   };
   useLayoutEffect(() => { applyRef.current(); });
   useLayoutEffect(() => {
@@ -371,19 +263,6 @@ export function SelectionUI() {
     };
   }, [node?.id, store, ctl]);
   const isPanelNode = !!node && (isScriptNode(node) || (isGenKind(node.kind) && !isSplitNode(node)));
-  const isBatchPanel = !!node && !isScriptNode(node) && isGenKind(node.kind) && inputsOf(doc, node.id).some((x) => x.node.kind === "table");
-  const setPanelChoice = (choice: 'auto' | 'expanded' | 'collapsed', mode?: PanelMode) => {
-    panelChoiceRef.current = choice;
-    if (mode) updatePanelView({ ...panelViewRef.current, mode });
-    scheduleRef.current();
-  };
-  const presentation: PanelPresentation = {
-    controlled: true, mode: panelView.mode, visible: panelView.mode !== 'hidden', compact: panelView.mode !== 'full',
-    collision: panelView.collision, summaryCollision: panelView.summaryCollision,
-    toggleCompact: () => setPanelChoice(panelViewRef.current.mode === 'full' ? 'collapsed' : 'expanded', panelViewRef.current.mode === 'full' ? 'compact' : 'full'),
-    expandFull: () => setPanelChoice('expanded', 'full'),
-    collapseToCompact: () => setPanelChoice('collapsed', 'compact'),
-  };
   // 选区级加号：只在多选（框选 / ⇧ 多选）时出现，位置是选中节点包围盒（含标题 24px）的右边 +64px、垂直居中。
   // 单选走原工程那套单击选中态（描边 + 工具条 + 面板），右侧不再挂这颗加号。
   const selNodes = chromeOn ? [...sel].map((x) => doc.nodes.find((n) => n.id === x)).filter((n): n is CanvasNode => !!n) : [];
@@ -392,14 +271,13 @@ export function SelectionUI() {
   const plus = targets.length >= 2 && targets.length === selNodes.length;
   const plusEl = plus ? <AddInput key={"a" + targets.map((n) => n.id).join(",")} nodes={targets} /> : null;
   if (!node) return plusEl;
-  const gpClass = "float enter" + (isScriptNode(node) ? " sn-gp" : node.kind === "video" ? " gp-video" : "") + (panelView.mode === "compact" ? (isBatchPanel ? " gp-compact-batch" : " gp-compact-simple") : "");
-  return <PanelPresentationCtx.Provider value={presentation}>
+  const gpClass = "float enter" + (isScriptNode(node) ? " sn-gp" : node.kind === "video" ? " gp-video" : "");
+  return <>
     <Toolbar key={"t" + node.id} refEl={tbRef} node={node} running={!!run} progress={run?.progress || 0} style={OFFSCREEN} />
     {segRetakeOf(node) ? <div className="segr-strip float enter" key={"r" + node.id} ref={srRef} style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><SegRetakeStrip node={node} /></div> : null}
     {isPanelNode ? (isScriptNode(node) ? <div id="gp" key={"g" + node.id} ref={gpRef} className={gpClass} style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><ScriptInputPanel node={node} /></div> : <div id="gp" key={"g" + node.id} ref={gpRef} className={gpClass} style={OFFSCREEN} onPointerDown={(e) => e.stopPropagation()}><GenPanel node={node} /></div>) : null}
-    {isPanelNode && panelView.mode === "hidden" ? <button ref={recoverRef} type="button" className="panel-recover float enter" data-panel-recover style={OFFSCREEN} onClick={presentation.expandFull}><Icon name="expand" size="xs" />{isBatchPanel ? "展开结果" : "展开编辑器"}</button> : null}
     {plusEl}
-  </PanelPresentationCtx.Provider>;
+  </>;
 }
 
 /**
@@ -592,18 +470,6 @@ async function splitWithFirstRun(store: CanvasStore, id: string, run: () => void
 
 function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; running: boolean; progress: number; style: React.CSSProperties; refEl: React.RefObject<HTMLDivElement | null> }) {
   const ctl = useCtl(); const store = ctl.store; const out = isGenKind(node.kind) ? outOf(node) : null; const g = isGenKind(node.kind) ? genOf(node) : null;
-  const pres = usePanelPresentation();
-  const isBatchNode = isGenKind(node.kind) && store.state.doc.edges.some((e) => e.to === node.id && store.node(e.from)?.kind === 'table');
-  const expandLabel = isBatchNode ? '展开结果' : '展开编辑器';
-  const panelToggleData = (kind: 'recover' | 'expand' | 'collapse'): Record<string, string> => {
-    if (kind === 'collapse') return { 'data-tb': 'panel-collapse', 'data-panel-collapse': '', 'data-tip': '收起看画布' };
-    return { 'data-tb': 'panel-recover', 'data-panel-recover': '', 'data-tip': expandLabel };
-  };
-  const panelToggleItem = pres.controlled
-    ? (pres.mode === 'hidden' || pres.compact
-        ? <FloatMenuButton key="panel-recover" icon="expand" label={expandLabel} title={expandLabel} data={panelToggleData('recover')} onClick={() => pres.expandFull()} />
-        : pres.collision ? <FloatMenuButton key="panel-collapse" icon="up" label="收起看画布" title="收起编辑器，露出画布与相邻节点按钮" data={panelToggleData('collapse')} onClick={() => pres.collapseToCompact()} /> : null)
-    : null;
   // 云端的报价：图片节点的「拆分图层」只按它判可用性（余额不足置灰、悬停说原因），不再显示价格
   const splitQuote = useSplitQuote(node.kind === "image" ? { ...(assetPathOf(outOf(node)?.url || "") ? { assetRef: assetPathOf(outOf(node)?.url || "") } : {}), mode: "auto", text: true } : null);
   const splitOK = splitAvailable(splitQuote);
@@ -637,10 +503,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   }
   // 空状态（还没结果、也没在生成）的文本 / 音频节点不挂这条工具条：这时条上只剩背景色、标记这类零碎入口，
   // 却一直压在节点上方（右键菜单里都有）。生成中要能停止、有结果要能编辑，都不受影响。空图片 / 空视频节点见下面单独的分支。
-  if (isGenKind(node.kind) && !out && !running && node.kind !== "image" && node.kind !== "video") {
-    if (!panelToggleItem) return null;
-    return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>{panelToggleItem}</FloatMenuBar>;
-  }
+  if (isGenKind(node.kind) && !out && !running && node.kind !== "image" && node.kind !== "video") return null;
   // 空图片 / 空视频节点只有一颗「上传」：同一套 dock 容器里的单颗按钮（常显图标 + 文字）。
   // 不走 FloatMenuBar —— 那套「按指针所在那颗长标签」是给一排按钮用的，单颗按钮用它会像一条空条子。
   // 空视频只收视频、空图片只收图片：detail 里带 kind + accept，CanvasApp 打开文件选择前用它收窄类型
@@ -652,7 +515,6 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
     const what = video ? "上传视频" : "上传图片";
     return <div id="ntb" ref={refEl} className="float enter ntb-empty-upload" style={style} onPointerDown={(e) => e.stopPropagation()}>
       <button className="ib tipT lab" data-tb="upload" data-tip={what} aria-label={what} onClick={() => window.dispatchEvent(new CustomEvent("cn:upload", { detail: { target: node.id, at: { x: node.x + 120, y: node.y + 120 }, ...(video ? { kind: "video", accept: "video/*" } : { kind: "image", accept: "image/*" }) } }))}><Icon name="upload" />上传</button>
-      {panelToggleItem ? <FloatMenuButton key="panel-recover" icon="expand" label={expandLabel} title={expandLabel} data={panelToggleData('recover')} onClick={() => pres.expandFull()} /> : null}
     </div>;
   }
   /** 展开态用的短标签（提示文字仍是原来的 tip，data-tb / data-tip 逐字保留给 e2e 与功能） */
@@ -810,9 +672,6 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
       })(),
     ];
   }
-  if (panelToggleItem && pres.mode !== 'hidden' && pres.compact) items.push(panelToggleItem);
-  else if (panelToggleItem && pres.mode === 'hidden') items.push(panelToggleItem);
-  else if (panelToggleItem) items.push(panelToggleItem);
   if (!items.length) return null;
   // 位置仍由 SelectionUI 用屏幕坐标算（pos.tb），这里只换外观/动效；
   // #ntb 在 .cn-root 层、不在画布 world 缩放下，所以显式 scale:1（别被 --zinv 放大）
@@ -849,7 +708,6 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
   // 拆分占位节点没有生成入口：不渲染提示词条 / 发送键，只留节点上的重试 / 关闭
   if (splitPlaceholderOf(node)) return null;
   const ctl = useCtl(); const store = ctl.store;
-  const presentation = usePanelPresentation();
   const doc = useS((s) => s.doc); const run = useS((s) => s.runtime[node.id]); const pick = useS((s) => s.ui.pick); useS((s) => s.models);
   /** 停止能不能点（10 秒内 + 未提交上游）：三处入口共用同一份判定，置灰时 hover / 点击都给原因 */
   const stop = stopGate(run);
@@ -1107,17 +965,6 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     openPop(ta, (close) => <SlashList onPick={(sc) => { close(); put(sc); }} onClose={() => { close(); ta.focus(); }} />);
   };
   const ph = segRetakeOf(node) ? SEG_RETAKE_PH : kind === "text" ? (g.manual ? "这是手写文本节点。写一条指令可以让模型改写它，或双击节点直接编辑" : (p as TextParams).output === "table" ? "描述要拆成哪些行、每行包含什么，上游文字和素材会一起发送" : (p as TextParams).output === "storyboard" ? "描述这条片子的内容，会拆成逐镜头的分镜表" : "写给模型的指令，输入 @ 引用上游节点") : kind === "video" ? "描述镜头运动、主体动作和氛围，输入 @ 引用上游节点" : kind === "audio" ? "描述想要的音乐或声音，输入 @ 引用上游节点" : "描述任何你想要生成的内容，输入 @ 引用上游节点";
-  /** 有批量表的面板由批量摘要自己承担紧凑展示；普通文本 / 图片 / 视频 / 音频用一行摘要 + 展开入口 */
-  const compactSimple = presentation.compact && !expanded && !tables.length;
-  const commitAndExpand = () => { commitPrompt(draft); presentation.expandFull(); };
-  const compactBar = compactSimple ? <div className="gp-compact-summary" data-panel-compact data-panel-kind={kind}>
-    <Icon name={TYPE_ICON[kind] || "sparkle"} size="s" />
-    <span className="gp-compact-title">{g.title || TYPE_LABEL[kind]}</span>
-    <span className="gp-compact-meta" data-panel-compact-meta>{run ? `生成中${typeof run.progress === "number" ? " " + Math.round(run.progress * 100) + "%" : ""}` : g.err ? `失败：${String(g.err).replace(/\s+/g, " ").slice(0, 36)}` : outOf(node) ? "已有结果" : "待生成"}{draft.trim() ? ` · ${draft.trim().replace(/\s+/g, " ").slice(0, 28)}` : ""}</span>
-    {run ? <span className="bp-mini-progress" aria-hidden="true"><i style={{ width: `${Math.round((run.progress || 0) * 100)}%` }} /></span> : null}
-    <span className="sp" />
-    <button type="button" className="linkbtn gp-compact-expand" data-panel-expand title="展开编辑器" onClick={commitAndExpand}><Icon name="expand" size="xs" />展开编辑器</button>
-  </div> : null;
 
   // 视频编辑器：TapNow 排法 —— 顶部参考缩略图（首帧/尾帧）+ 交换 + 「+」，下面提示词；
   // 底部一行左边「模型 · 生成方式 · 比例 · 清晰度 · 时长」文字值，右边 次数 + 圆形发送；音频收成行首图标。
@@ -1211,7 +1058,6 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         ) : (
           <button ref={expandBtnRef} className="pv-open tipB" data-p="preview" data-tip="展开节点编辑器" title="展开节点编辑器" aria-label="展开节点编辑器" onClick={() => setExpanded(true)}><PromptFullscreenIcon size={16} /></button>
         )}
-        {presentation.collision && !presentation.compact && !tables.length ? <button type="button" className="pv-watch" data-panel-collapse title="收起编辑器，露出画布与相邻节点按钮" onClick={presentation.collapseToCompact}><Icon name="up" size="xs" />收起看画布</button> : null}
       </div>
       <div className="gp-mid">
         {promptCollapsed ? null : <PromptEditor ref={edRef} node={node} className="vp-prompt" placeholder={ph} value={draft} onChange={onPrompt} onCommit={commitPrompt} onSend={() => send()} onEscape={expanded ? closeExpanded : () => store.setUI({ sel: new Set(), pick: null })} onLocate={expanded ? (id) => { closeExpanded(); ctl.focusNode(id); } : undefined} />}
@@ -1252,7 +1098,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
           : <button className="vp-send" data-p="send" disabled={Boolean(cloudBlockReason)} title={cloudBlockReason || ("生成 " + keyHint("promptSend"))} onClick={() => send()}><AnimatedSendIcon size={expanded ? 17 : 16} /></button>}
       </div>
     </>, true);
-    return compactSimple ? <>{compactBar}{videoPanelUi}</> : videoPanelUi;
+    return videoPanelUi;
   }
   const pill = (k: string, content: React.ReactNode, on = false, extraCls = "") => <button key={"p-" + k} className={"pill" + (on ? " on" : "") + (extraCls ? " " + extraCls : "")} data-p={k} onClick={(e) => paramPop(ctl, node, k, e.currentTarget)}>{content}</button>;
   const vline = (k: string) => <span key={k} className="vline" />;
@@ -1374,8 +1220,6 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         onCopy={() => void copyPrompt()}
         copied={copiedPrompt}
         extra={promptCollapsed ? <div className="gp-prompt-inline">{collapsedPromptRow}</div> : undefined}
-        collapseWatch={presentation.collision && !presentation.compact && !tables.length}
-        onCollapseWatch={presentation.collapseToCompact}
         peekView={peekView}
       />}
       mid={<>
@@ -1402,7 +1246,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     />,
     false,
   );
-  return compactSimple ? <>{compactBar}{mainPanelUi}</> : mainPanelUi;
+  return mainPanelUi;
 }
 
 /**
@@ -1641,7 +1485,6 @@ function ChipImg({ src }: { src: string }) { return <ThumbImg src={src} width={2
 /* ---------------- 批量（上游连着多维表格） ---------------- */
 function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpts) => void }) {
   const ctl = useCtl(); const store = ctl.store; const doc = useS((s) => s.doc);
-  const presentation = usePanelPresentation();
   const runtime = useS((s) => s.runtime[node.id]);
   const { settings: s, journal } = batchOf(node); const fill = fillTargetOf(doc, node.id, s);
   const rows = batchRows(doc, node.id, fill); const todo = new Set(rowsToRun(rows, s).map((r) => r.row));
@@ -1655,15 +1498,12 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
   const first = rows.filter((r) => todo.has(r.row)).slice(0, s.concurrency).map((r) => r.row);
   const inputWarns = batchInputWarnings(doc, node.id);
   const refWarns = [...new Set(rows.filter((r) => todo.has(r.row)).flatMap((r) => planRow(kind, g.params, m, r, reservedRefs).warnings).filter((w) => w.includes("参考图超过") || w.includes("不支持参考图") || w.includes("参考图名额已被")))];
-  // 相邻节点碰撞时由 SelectionUI 统一收成紧凑摘要；独立复用时保留本地折叠状态
-  const [localCollapsed, setLocalCollapsed] = useState(false);
-  const collapsed = presentation.controlled ? presentation.compact : localCollapsed;
+  const [collapsed, setCollapsed] = useState(false);
   const listScrollRef = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
   const toggleCollapsed = () => {
     if (!collapsed && listRef.current) listScrollRef.current = listRef.current.scrollTop;
-    if (presentation.controlled) presentation.toggleCompact();
-    else setLocalCollapsed((v) => !v);
+    setCollapsed((v) => !v);
   };
   const [view, setView] = useState<{ items: ViewItem[]; start: number } | null>(null);
   const [videoView, setVideoView] = useState<{ src: string; poster?: string; title: string } | null>(null);
@@ -1743,7 +1583,7 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
         <span className="sp" />
         {collapsed && panel.phase === "running" ? <span className="bp-mini-progress" aria-hidden="true"><i style={{ width: `${panel.runTotal ? Math.round((panel.completed / panel.runTotal) * 100) : 0}%` }} /></span> : null}
         {journal ? <button className="linkbtn" data-batch-reset onClick={resetJournal} title="清除上次运行记录，下次从头生成">重置记录</button> : null}
-        <button type="button" className="bp-collapse bp-toggle" data-batch-collapse aria-expanded={!collapsed} aria-label={collapsed ? "展开结果" : "收起看画布"} title={collapsed ? "展开结果" : "收起看画布"} onClick={toggleCollapsed}><Icon name={collapsed ? "down" : "up"} size="xs" /><span>{collapsed ? "展开结果" : "收起看画布"}</span></button>
+        <button type="button" className="bp-collapse" data-batch-collapse aria-expanded={!collapsed} aria-label={collapsed ? "展开任务面板" : "折叠为进度条"} title={collapsed ? "展开任务面板" : "折叠为进度条"} onClick={toggleCollapsed}><Icon name={collapsed ? "down" : "up"} size="xs" /></button>
       </div>
       {plan && panel.phase !== "done" && panel.phase !== "stale" && !collapsed ? <div className="gp-plan">
         <span className="gp-plan-row" data-plan-kind data-plan-tasks>任务 {plan.taskCount} 行{plan.skippedEmpty ? `（已剔除 ${plan.skippedEmpty} 个空行）` : ""}</span>

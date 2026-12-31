@@ -47,55 +47,6 @@
 
 /* 脚本输入面板固定在节点下方后仍保留关闭按钮（此前只在旧停靠模式显示） */
 .cn-root #gp.sn-gp.gp-fixed .sn-dock-close { display: grid; }
-/* 紧凑摘要：完整 / 紧凑共用一个 #gp，紧凑时其余直接子项 display:none（组件仍挂载，草稿 / 滚动 / 任务状态不丢） */
-.cn-root #gp.gp-compact-simple > .gp-in,
-.cn-root #gp.gp-compact-simple > .gp-mid,
-.cn-root #gp.gp-compact-simple > .gp-foot { display: none !important; }
-.cn-root #gp.gp-compact-batch > .gp-in,
-.cn-root #gp.gp-compact-batch > .gp-foot { display: none !important; }
-.cn-root #gp.gp-compact-batch > .gp-mid { overflow: hidden; }
-.cn-root #gp.gp-compact-batch > .gp-mid > :not(.bp) { display: none !important; }
-.cn-root #gp.gp-compact-batch > .vp-top { display: none !important; }
-.cn-root .gp-compact-summary {
-  display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; flex: 0 0 auto;
-  padding: 10px 12px; font: 400 12px/18px var(--sp-font, var(--font)); color: var(--sp-ink-2, var(--fg2));
-}
-.cn-root .gp-compact-summary > svg.i { flex: none; color: var(--sp-ink-2, var(--fg2)); }
-.cn-root .gp-compact-summary .gp-compact-title { font: 500 13px/18px var(--sp-font, var(--font)); color: var(--sp-ink, var(--fg)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42%; }
-.cn-root .gp-compact-summary .gp-compact-meta { min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-.cn-root .gp-compact-summary .sp { flex: 0 0 0; }
-.cn-root .gp-compact-summary .bp-mini-progress { flex: none; }
-.cn-root .gp-compact-summary .gp-compact-expand,
-.cn-root .gp-compact-summary .linkbtn {
-  flex: none; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px; border-radius: 8px;
-  font: 500 12px/1 var(--sp-font, var(--font)); color: var(--sp-ink, var(--fg)); background: var(--sp-fill-2, var(--sunken));
-}
-.cn-root .gp-compact-summary .gp-compact-expand:hover { background: var(--sp-fill-3, var(--hover)); }
-
-/* 批量摘要折叠 / 展开按钮：明确文字入口（保留 data-batch-collapse） */
-.cn-root .bp .bp-collapse.bp-toggle {
-  width: auto; padding: 0 9px; display: inline-flex; align-items: center; gap: 4px;
-  font: 500 12px/1 var(--sp-font, var(--font)); color: var(--sp-ink-2, var(--fg2));
-}
-.cn-root .bp .bp-collapse.bp-toggle:hover { color: var(--sp-ink, var(--fg)); }
-
-/* 用户主动展开暂时覆盖密排区域时，始终露出「收起看画布」 */
-.cn-root #gp .pv-watch {
-  flex: none; display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; margin-left: auto;
-  border-radius: 8px; font: 500 12px/1 var(--sp-font, var(--font)); color: var(--sp-ink, var(--fg));
-  background: var(--sp-fill-2, var(--sunken)); box-shadow: var(--sp-shadow-soft, none);
-}
-.cn-root #gp .pv-watch:hover { background: var(--sp-fill-3, var(--hover)); }
-
-/* 极密排时连摘要都冲突：隐藏 #gp，只在节点上方露出节点自身的恢复入口 */
-.cn-root .panel-recover {
-  display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border-radius: 10px;
-  font: 500 12px/1 var(--sp-font, var(--font)); color: var(--sp-ink, var(--fg));
-  background: color-mix(in srgb, var(--panel) 96%, transparent);
-  -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%);
-  box-shadow: var(--glass-shadow); z-index: 26;
-}
-.cn-root .panel-recover:hover { background: var(--sp-fill-2, var(--hover)); }
 
 .cn-root .bp .sn-candidate-summary { display: none; }
 /* 图片候选：完整等比缩略图 + 紧邻常显操作（不再靠悬停显示，也不再用操作层盖住整张图） */

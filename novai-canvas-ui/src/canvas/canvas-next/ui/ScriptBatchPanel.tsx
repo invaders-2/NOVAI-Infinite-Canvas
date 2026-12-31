@@ -11,7 +11,6 @@ import { stopNode, type RunOpts } from '../engine';
 import { stopGate } from '../restore';
 import { batchActionsOf, deriveBatchView, batchPhaseBadge, type BatchRowInput, type BatchRowView } from '../batchState';
 import { useCtl, useS } from './ctx';
-import { usePanelPresentation } from './panelPresentation';
 import { Icon } from './Icon';
 import { ScriptThumb, previewScriptImage } from './scriptMedia';
 import { ImageViewer, type ViewItem } from './ImageViewer';
@@ -28,16 +27,12 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
   const scriptNode = upstream[0];
   const script = scriptNode ? scriptOf(scriptNode) : null;
   const kind = node.kind as 'image' | 'video';
-  const presentation = usePanelPresentation();
-  const [localCollapsed, setLocalCollapsed] = useState(false);
-  // 相邻节点碰撞时由 SelectionUI 统一收成紧凑摘要；独立复用时保留本地折叠状态
-  const collapsed = presentation.controlled ? presentation.compact : localCollapsed;
+  const [collapsed, setCollapsed] = useState(false);
   const listScrollRef = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
   const toggleCollapsed = () => {
     if (!collapsed && listRef.current) listScrollRef.current = listRef.current.scrollTop;
-    if (presentation.controlled) presentation.toggleCompact();
-    else setLocalCollapsed((v) => !v);
+    setCollapsed((v) => !v);
   };
   const [view, setView] = useState<{ items: ViewItem[]; start: number } | null>(null);
   const [videoView, setVideoView] = useState<{ src: string; poster?: string; title: string } | null>(null);
@@ -276,7 +271,7 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
       {batchPhaseBadge(panel) ? <span className={`bp-state ${phaseClass}`} data-batch-state-label>{batchPhaseBadge(panel)}</span> : null}
       <span className="sp" />
       {collapsed && panel.phase === 'running' ? <span className="bp-mini-progress" aria-hidden="true"><i style={{ width: `${panel.runTotal ? Math.round((panel.completed / panel.runTotal) * 100) : 0}%` }} /></span> : null}
-      <button type="button" className="bp-collapse bp-toggle" data-batch-collapse aria-expanded={!collapsed} aria-label={collapsed ? '展开结果' : '收起看画布'} title={collapsed ? '展开结果' : '收起看画布'} onClick={toggleCollapsed}><Icon name={collapsed ? 'down' : 'up'} size="xs" /><span>{collapsed ? '展开结果' : '收起看画布'}</span></button>
+      <button type="button" className="bp-collapse" data-batch-collapse aria-expanded={!collapsed} aria-label={collapsed ? '展开任务面板' : '折叠为进度条'} title={collapsed ? '展开任务面板' : '折叠为进度条'} onClick={toggleCollapsed}><Icon name={collapsed ? 'down' : 'up'} size="xs" /></button>
     </div>
     {collapsed ? null : <>
       <div className="sn-batch-list bp-body" ref={listRef}>
