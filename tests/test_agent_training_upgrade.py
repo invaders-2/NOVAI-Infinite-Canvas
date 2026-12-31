@@ -124,6 +124,19 @@ class ViewMediaCropTests(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertEqual((out["data"]["width"], out["data"]["height"]), (500, 400))
 
+    def test_builtin_read_tools_view_image_supports_crop(self):
+        from server.agent_core import read_tools
+        canvas = {"nodes": [{"id": "n1", "type": "smart-image", "kind": "image",
+                             "text": "成品3", "url": "/output/sharp.png"}]}
+        res = read_tools.view_image(canvas, node_id="n1", question="看鞋带",
+                                    crop={"x": 0.42, "y": 0.58, "w": 0.34, "h": 0.16})
+        item = res["view_images"][0]
+        self.assertEqual(item["url"], "/output/sharp.png")
+        self.assertEqual(item["crop"], {"x": 0.42, "y": 0.58, "w": 0.34, "h": 0.16})
+        self.assertIn("局部放大", item["label"])
+        with self.assertRaises(read_tools.ReadToolError):
+            read_tools.view_image(canvas, node_id="n1", crop={"x": 0.5, "y": 0.5, "w": 0, "h": 0.2})
+
 
 class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
 

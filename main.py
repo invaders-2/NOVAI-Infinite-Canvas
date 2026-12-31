@@ -67638,9 +67638,42 @@ def _agent_run_collect_images(focus, canvas):
     return picked[:AGENT_VISION_MAX_IMAGES]
 
 
-def _agent_image_payload_url(url):
-    """本地图转成缩到 1024px 的 data URL；外链原样给（上游自己去取）。"""
+def _agent_image_payload_url(url, crop=None):
+    """本地图转成缩到 1024px 的 data URL；带 crop={x,y,w,h} 时先在原图全分辨率裁出局部再缩放。"""
     try:
+        if isinstance(crop, dict):
+            path = _resolve_local_asset_file(url) if "_resolve_local_asset_file" in globals() else ""
+            raw_b64 = ""
+            if path and os.path.isfile(path):
+                with open(path, "rb") as _f:
+                    raw_bytes = _f.read()
+            else:
+                full_url = reference_to_data_url({"url": url}, max_size=8192)
+                if full_url.startswith("data:") and "," in full_url:
+                    raw_bytes = base64.b64decode(full_url.split(",", 1)[1])
+                else:
+                    return full_url
+            im = Image.open(io.BytesIO(raw_bytes))
+            im.load()
+            nw, nh = im.size
+            x0 = max(0.0, min(0.99, float(crop.get("x", 0.0))))
+            y0 = max(0.0, min(0.99, float(crop.get("y", 0.0))))
+            x1 = min(1.0, x0 + max(0.01, float(crop.get("w", 1.0))))
+            y1 = min(1.0, y0 + max(0.01, float(crop.get("h", 1.0))))
+            left = max(0, min(nw - 1, int(round(x0 * nw))))
+            top = max(0, min(nh - 1, int(round(y0 * nh))))
+            right = max(left + 1, min(nw, int(round(x1 * nw))))
+            bottom = max(top + 1, min(nh, int(round(y1 * nh))))
+            im = im.crop((left, top, right, bottom))
+            if max(im.size) > AGENT_VISION_MAX_SIDE:
+                scale = float(AGENT_VISION_MAX_SIDE) / float(max(im.size))
+                im = im.resize((max(1, int(round(im.size[0] * scale))),
+                                max(1, int(round(im.size[1] * scale)))), Image.LANCZOS)
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
         return reference_to_data_url({"url": url}, max_size=AGENT_VISION_MAX_SIDE)
     except Exception as exc:
         print(f"[Agent] 读取参考图失败 {url}: {exc}")
@@ -67650,7 +67683,7 @@ def _agent_image_payload_url(url):
 def _agent_vision_user_content(user_text, images):
     parts = []
     for img in images:
-        data_url = _agent_image_payload_url(img["url"])
+        data_url = _agent_image_payload_url(img["url"], crop=img.get("crop"))
         if not data_url:
             continue
         parts.append({"type": "text", "text": f"图片「{img['label']}」："})
@@ -67669,7 +67702,7 @@ def _agent_vision_direct_ok(chat):
 
 
 def _agent_step_view_images(result):
-    """步骤结果里登记的「下一轮要看这张图」（view_image 工具产出）：[{"url", "label"}]，按 url 去重。
+    """步骤结果里登记的「下一轮要看这张图」（view_image 工具产出）：[{"url", "label", "crop"?}]，按 (url, crop) 去重。
     兼容 canvas_cli 把工具结果再包一层（result / data / value）。"""
     out, seen = [], set()
     holders = [result]
@@ -67682,10 +67715,17 @@ def _agent_step_view_images(result):
             if not isinstance(item, dict):
                 continue
             url = str(item.get("url") or "").strip()
-            if not url or url in seen:
+            if not url:
                 continue
-            seen.add(url)
-            out.append({"url": url, "label": str(item.get("label") or "图片")})
+            crop = item.get("crop") if isinstance(item.get("crop"), dict) else None
+            dedup_key = (url, tuple(sorted((str(k), round(float(v), 4)) for k, v in crop.items())) if crop else ())
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            entry = {"url": url, "label": str(item.get("label") or "图片")}
+            if crop is not None:
+                entry["crop"] = crop
+            out.append(entry)
     return out
 
 
@@ -70216,6 +70256,21 @@ class _CanvasRunContext(_AgentRunContext):
             manual = _agent_store_skill_manual(self.skill_ref)
             if manual:
                 prompt += "\n\n" + manual
+        # 渐进式场景实战手册（与 Codex 引擎共用同一份 playbooks，保证默认内置引擎也同步生效）
+        try:
+            from server.agent_engine import playbooks as _agent_playbooks
+            _pb_focus = ""
+            if isinstance(self.focus, dict) and (self.focus.get("selected_node_ids") or self.focus.get("references") or self.focus.get("reference_images")):
+                _pb_focus = "focus_has_refs"
+            _pb = _agent_playbooks.build_turn_block(
+                getattr(self, "instruction", ""),
+                focus_brief=_pb_focus,
+                autonomy=getattr(self, "autonomy", "collab"),
+            )
+            if _pb:
+                prompt += "\n\n" + _pb
+        except Exception:
+            pass
         return prompt
 
     def steps_are_free(self, steps):
@@ -73843,7 +73898,7 @@ async def _agent_run_producer(req, queue, bus=None):
                     if step_view_images:
                         if _agent_vision_direct_ok(chat):
                             for image in step_view_images:
-                                if all(image["url"] != item["url"] for item in pending_view_images):
+                                if all((image["url"], image.get("crop")) != (item["url"], item.get("crop")) for item in pending_view_images):
                                     pending_view_images.append(image)
                         else:
                             _view_mode, _view_text = await _agent_run_vision_setup(step_view_images, chat, emit)

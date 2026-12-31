@@ -516,11 +516,34 @@ def canvas_diff(old: Optional[Dict[str, Any]], new: Dict[str, Any], access: Opti
     return out
 
 
+def _normalize_view_crop(crop: Any) -> Optional[Dict[str, float]]:
+    if crop is None or crop == "":
+        return None
+    if not isinstance(crop, dict):
+        raise ReadToolError("crop 必须是包含 x/y/w/h 的对象（归一化 0~1）", code="invalid_args")
+    try:
+        x = float(crop.get("x"))
+        y = float(crop.get("y"))
+        w = float(crop.get("w"))
+        h = float(crop.get("h"))
+    except (TypeError, ValueError):
+        raise ReadToolError("crop 的 x/y/w/h 必须是 0~1 的数字", code="invalid_args")
+    if w <= 0.0 or h <= 0.0:
+        raise ReadToolError("crop 的 w 和 h 必须大于 0", code="invalid_args")
+    if x < 0.0 or y < 0.0 or x >= 1.0 or y >= 1.0:
+        raise ReadToolError("crop 的 x 和 y 必须在 [0, 1) 范围内", code="invalid_args")
+    x2, y2 = min(1.0, x + w), min(1.0, y + h)
+    if x2 - x < 0.01 or y2 - y < 0.01:
+        raise ReadToolError("crop 区域过小（宽高至少占原图 1%）", code="invalid_args")
+    return {"x": round(x, 4), "y": round(y, 4), "w": round(x2 - x, 4), "h": round(y2 - y, 4)}
+
+
 def view_image(canvas: Dict[str, Any], node_id: Any = "", url: str = "", question: str = "",
-               access: Optional[CanvasAccess] = None) -> Dict[str, Any]:
+               access: Optional[CanvasAccess] = None, crop: Any = None) -> Dict[str, Any]:
     """登记「下一轮把这张图给模型看」。真正把图挂进消息由循环做（context_engine.attach_images）；
-    模型不能直接看图时，循环按原有的看图转述流程把画面描述写进这条结果。"""
+    传 crop={x,y,w,h} 时从原图全分辨率裁出局部 100% 放大后再送给模型看。"""
     access = access or CanvasAccess()
+    norm_crop = _normalize_view_crop(crop)
     label = ""
     if node_id:
         node = resolve_node(canvas, node_id, access)
@@ -542,8 +565,13 @@ def view_image(canvas: Dict[str, Any], node_id: Any = "", url: str = "", questio
     url = str(url or "").strip()
     if not url:
         raise ReadToolError("要给 node_id 或 url")
-    return {"view_images": [{"url": url, "label": label or "图片"}], "question": str(question or "")[:500],
-            "message": "已安排在下一轮查看「%s」" % (label or "这张图")}
+    entry = {"url": url, "label": label or "图片"}  # type: Dict[str, Any]
+    if norm_crop is not None:
+        entry["crop"] = norm_crop
+        entry["label"] = "%s（局部放大 %.2f,%.2f %.2fx%.2f）" % (
+            label or "图片", norm_crop["x"], norm_crop["y"], norm_crop["w"], norm_crop["h"])
+    return {"view_images": [entry], "question": str(question or "")[:500],
+            "message": "已安排在下一轮查看「%s」" % entry["label"]}
 
 
 def _recall_seen(transcript: Any) -> Optional[set]:
@@ -643,11 +671,14 @@ TOOL_SPECS: Dict[str, Dict[str, Any]] = {
     },
     "view_image": {
         "description": "再看一张图：把某个图片节点的当前结果（视频节点看封面帧）在下一轮交给你看。"
-                       "检查生成结果、对比参考图、读图里的文字或细节时用。question 写你想确认什么。",
+                       "传 crop={x,y,w,h}（归一化 0~1）可直接从原图全分辨率裁出局部 100% 放大检视"
+                       "（核查鞋底、鞋带、Logo、五官、海报文字、墙缝地面等细微瑕疵必用）。question 写你想确认什么。",
         "schema": {"type": "object", "properties": {
             "canvas_id": {"type": "string", "description": "目标画布 ID；不填就用本次运行所属的画布（也就是当前画布）。不要填画布标题。"}, "node_id": {"type": "string"},
             "url": {"type": "string", "description": "没有节点时直接给图片地址（必须是画布快照 / 工具结果里真实出现过的）"},
-            "question": {"type": "string"}}},
+            "question": {"type": "string"},
+            "crop": {"type": "object", "description": "可选：归一化局部放大区域 {x, y, w, h}（范围 0~1），从原图全分辨率裁剪放大查看细节",
+                     "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}}}}},
     },
     "recall_step": {
         "description": "取回本次运行里某个步骤的结果原文（分页）。执行记录里标着「已折叠」或截断的结果，需要原文时用它按 index 取；"
@@ -725,7 +756,9 @@ def tool_entries(load_canvas: Callable[[str], Dict[str, Any]],
         node_id, url = str(args.get("node_id") or "").strip(), str(args.get("url") or "").strip()
         if not node_id and not url:
             raise ReadToolError("要给 node_id 或 url")
-        return {"canvas_id": canvas_id, "node_id": node_id, "url": url, "question": str(args.get("question") or "")}
+        crop = _normalize_view_crop(args.get("crop"))
+        return {"canvas_id": canvas_id, "node_id": node_id, "url": url,
+                "question": str(args.get("question") or ""), "crop": crop}
 
     def v_recall(args):
         try:
@@ -750,8 +783,8 @@ def tool_entries(load_canvas: Callable[[str], Dict[str, Any]],
         "read_table": (v_table, lambda a: read_table(load_canvas(a["canvas_id"]), a["node_id"], a["start"], a["limit"], access),
                        lambda a, c: "读取表格内容"),
         "canvas_diff": (lambda a: {"canvas_id": need_canvas(a)}, r_diff, lambda a, c: "查看画布自上次对话以来的改动"),
-        "view_image": (v_view, lambda a: view_image(load_canvas(a["canvas_id"]), a["node_id"], a["url"], a["question"], access),
-                       lambda a, c: "查看图片"),
+        "view_image": (v_view, lambda a: view_image(load_canvas(a["canvas_id"]), a["node_id"], a["url"], a["question"], access, crop=a.get("crop")),
+                       lambda a, c: "局部放大查看图片" if a.get("crop") else "查看图片"),
         "recall_step": (v_recall, lambda a: recall_step(get_transcript() if get_transcript else None, a["index"], a.get("offset") or 0),
                         lambda a, c: "取回第 %s 步的结果原文" % a.get("index")),
     }
