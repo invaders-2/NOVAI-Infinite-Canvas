@@ -15,6 +15,8 @@ export type PanelLayoutInput = {
   gap?: number;
   /** 节点与面板之间额外插入的条（片段重拍胶片条）高度 */
   stripH?: number;
+  /** 拖动期间只跟随节点、不平移视口（拖动结束再按最终位置最小平移） */
+  noShift?: boolean;
 };
 
 export type PanelLayoutResult = {
@@ -87,6 +89,13 @@ export function layoutPanelBelow(input: PanelLayoutInput): PanelLayoutResult {
   const floorTop = safeBottom - minH;
   if (panelTop0 + shiftY > floorTop) shiftY = floorTop - panelTop0;
   const top = panelTop0 + shiftY;
+  if (input.noShift) {
+    // 拖动期间：面板始终在节点正下方居中，不主动平移视口/不越界修正，松手后再按最终位置重算
+    const rawTop = panelTop0;
+    const rawLeft = panelLeft;
+    const rawMaxH = Math.max(120, safeBottom - rawTop);
+    return { mode: 'below', left: rawLeft, top: rawTop, width, maxHeight: rawMaxH, shiftX: 0, shiftY: 0, gap };
+  }
   const maxHeight = Math.max(120, safeBottom - top);
 
   return { mode: 'below', left, top, width, maxHeight, shiftX, shiftY, gap };

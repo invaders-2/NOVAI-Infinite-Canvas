@@ -26,6 +26,7 @@ import { fixedSeedOf, randomSeedInt, reusedSeedOf, seedEligible, videoGenKey, vi
 import { batchOf, batchRows, channelIndexFromId, channelModesOf, CHANNEL_MODE_LABEL, ensureRowIds, groupInputs, groupNote, growRowsPrompt, inferChannelModesFromRows, keepMediaCells, mergeInputGroups, ownRefCount, padTableRows, parseListPlan, parseTableReply, perRowRowCount, plannedChannelMode, planPrompt, planTextOf, refOrderText, rowIdsOf, tableChannels, tableInputWarnings, trimTableRows, withStoryboardMedia, emptyRunHint, fillTargetOf, planRow, repairPrompt, rowHasFirst, rowsToRun, STORYBOARD_COLUMNS, tableAutoSize, tableGenKindOf, tableOf, tablePrompt, withBatch, withTable, type BatchJournal, type BatchRow, type ChannelMode, type FillTarget, type InputGroupPlan, type ListPlan, type TableChannel, type TableData } from "./table";
 import { applyScriptBatchResult, isScriptNode, scriptOf, withScriptGenerator } from "./scriptGenerator";
 import { downstreamGens, rowRequestKey } from "./tableWorkflow";
+import { currentSafeBottomPx, reserveBottomBelowPanel, panelFootprintRightWorld, currentPanelWidthPx } from "./ui/panelReserve";
 
 /* ---------- 请求组装 ---------- */
 /**
@@ -284,25 +285,58 @@ const runOut = (o?: GenOutput | null) => (o ? { url: o.url, frame: o.frame, text
 
 /* ---------- 放置 ---------- */
 /** 在 n 正下方找一块不和别的节点重叠的位置 */
-export function freeSpotBelow(doc: CanvasDoc, n: CanvasNode, w = n.w, h = n.h) {
-  const x = n.x; let y = n.y + 24 + n.h + 56;
+export function freeSpotBelow(doc: CanvasDoc, n: CanvasNode, w = n.w, h = n.h, minY?: number) {
+  const x = n.x; let y = Math.max(n.y + 24 + n.h + 56, minY ?? n.y + 24 + n.h + 56);
   const hit = (yy: number) => doc.nodes.some((o) => o !== n && o.x < x + w + 20 && o.x + o.w + 20 > x && o.y < yy + h + 44 && o.y + o.h + 44 > yy);
   for (let i = 0; i < 20 && hit(y); i++) y += 60;
   return { x, y };
+}
+
+/**
+ * 新生成的图片 / 视频结果首次自动放置：为来源节点下方展开的浮动编辑器预留空间。
+ * 面板宽度是 CSS px，按当前缩放换算成世界坐标，优先沿用右侧结果列但整列放在面板右边界 + 安全间距之外；
+ * 同一行时既不会压住展开面板，结果也仍在首屏可见。只在创建新结果时调用，不移动任何已有节点。
+ */
+export function panelRightOfNode(store: CanvasStore, n: CanvasNode): number | undefined {
+  if (n.kind !== "image" && n.kind !== "video") return undefined;
+  if (typeof document === "undefined" || typeof window === "undefined") return undefined;
+  const root = document.querySelector(".cn-root");
+  const v = store.state.view;
+  return panelFootprintRightWorld({
+    node: { x: n.x, y: n.y, w: n.w, h: n.h },
+    view: { k: v.k },
+    panelWidthPx: currentPanelWidthPx(root),
+  });
+}
+/** 兼容旧名：同时返回安全底边信息（新增自动排布主用 panelRightOfNode；保留供测试/调用方） */
+export function panelReserveBottomOf(store: CanvasStore, n: CanvasNode): number | undefined {
+  if (n.kind !== "image" && n.kind !== "video") return undefined;
+  if (typeof document === "undefined" || typeof window === "undefined") return undefined;
+  const root = document.querySelector(".cn-root");
+  const stageTop = document.getElementById("stage")?.getBoundingClientRect().top || 0;
+  const v = store.state.view;
+  return reserveBottomBelowPanel({ node: { x: n.x, y: n.y, w: n.w, h: n.h }, view: { k: v.k, x: v.x, y: v.y }, stageTop, safeBottomPx: currentSafeBottomPx(root) });
 }
 /**
  * n 右侧 120px 起找空位（顶边对齐）；被占就推到这一批占位节点里最靠右的右边，最多推 12 次，
  * 整排都占着再掉回自由下方——重复点生成时按「一排接一排」铺开，不往正下方叠。
  */
-export function freeSpotRight(doc: CanvasDoc, n: CanvasNode, w = n.w, h = n.h) {
-  let x = n.x + n.w + 120; const y = n.y;
+export function freeSpotRight(doc: CanvasDoc, n: CanvasNode, w = n.w, h = n.h, opts: { minY?: number; minX?: number } = {}) {
+  let x = Math.max(n.x + n.w + 120, opts.minX ?? -Infinity);
+  // 新生成结果：优先仍放右侧结果列，但整列落在来源节点下方展开面板的右边界 + 安全间距之外；避开所有已有节点
+  const y = Math.max(n.y, opts.minY ?? n.y);
   const blockers = (xx: number) => doc.nodes.filter((o) => o !== n && o.x < xx + w + 20 && o.x + o.w + 20 > xx && o.y < y + h + 20 && o.y + o.h + 20 > y);
   for (let i = 0; i < 12; i++) {
     const blocked = blockers(x);
     if (!blocked.length) return { x, y };
     x = Math.max(...blocked.map((o) => o.x + o.w + 120));
   }
-  return freeSpotBelow(doc, n, w, h);
+  // 右侧整排都占着：沿同一列往下找空位，不压已有节点
+  let yy = y;
+  const hitY = (v: number) => doc.nodes.some((o) => o !== n && o.x < x + w + 20 && o.x + o.w + 20 > x && o.y < v + h + 20 && o.y + o.h + 20 > v);
+  for (let i = 0; i < 30 && hitY(yy); i++) yy = Math.max(...doc.nodes.filter((o) => o !== n && o.x < x + w + 20 && o.x + o.w + 20 > x && o.y < yy + h + 20 && o.y + o.h + 20 > yy).map((o) => o.y + o.h + 24)) + 20;
+  if (!hitY(yy)) return { x, y: yy };
+  return freeSpotBelow(doc, n, w, h, y);
 }
 /** 源节点右侧 120px；已有下游时往下避让（DX OS l6） */
 export function spotRightOf(doc: CanvasDoc, src: CanvasNode, h: number) {
@@ -638,8 +672,21 @@ function applyOutputs(store: CanvasStore, id: string, outs: GenOutput[]) {
     return sized ? { ...n, w: sized.w, h: sized.h } : n;
   };
   if (outs.length > 1 && store.state.ui.batchMode === "spread" && node.kind === "image") {
+    const reserveRight = panelRightOfNode(store, node);
     store.mutate((d) => {
-      const extra = outs.slice(1).map((o, i) => fit(withGen({ ...node, id: uid("n"), x: node.x + (i + 1) * (node.w + 30) }, { ...g, params: cloneParams(g.params), title: g.title + " · " + (i + 2), hist: [o], hi: 0, order: [] }), o));
+      const added: CanvasNode[] = [];
+      const baseX = Math.max(node.x + node.w + 30, reserveRight ?? -Infinity);
+      const baseY = node.y;
+      const extra = outs.slice(1).map((o, i) => {
+        const cand = fit(withGen({ ...node, id: uid("n"), x: baseX + i * (node.w + 30), y: baseY }, { ...g, params: cloneParams(g.params), title: g.title + " · " + (i + 2), hist: [o], hi: 0, order: [] }), o);
+        // 新铺开的结果同样避开已有节点（含本轮前面刚铺开的）与来源节点下方编辑器预留区
+        let yy = cand.y;
+        const overlaps = (v: number) => [...d.nodes, ...added].some((q) => q.id !== id && q.x < cand.x + cand.w + 20 && q.x + q.w + 20 > cand.x && q.y < v + cand.h + 20 && q.y + q.h + 20 > v);
+        for (let n = 0; n < 30 && overlaps(yy); n++) yy = Math.max(...[...d.nodes, ...added].filter((q) => q.id !== id && q.x < cand.x + cand.w + 20 && q.x + q.w + 20 > cand.x && q.y < yy + cand.h + 20 && q.y + q.h + 20 > yy).map((q) => q.y + q.h + 24)) + 20;
+        const placed = { ...cand, y: yy };
+        added.push(placed);
+        return placed;
+      });
       const edges = inputsOf(d, id).flatMap((x) => extra.map((c) => ({ id: uid("e"), from: x.node.id, to: c.id })));
       const withOrder = extra.map((c) => withGen(c, { order: edges.filter((e) => e.to === c.id).map((e) => e.id) }));
       return { ...d, nodes: [...d.nodes.map((n) => (n.id === id ? fit(withGen(n, { hist: [...g.hist, outs[0]], hi: g.hist.length }), outs[0]) : n)), ...withOrder], edges: [...d.edges, ...edges] };
@@ -690,7 +737,7 @@ export function regenAsNew(store: CanvasStore, n: CanvasNode, size?: { w: number
   const linkSelf = opts.linkSelf !== false;
   const fresh = opts.fresh === true;
   const doc = store.state.doc; const g = genOf(n);
-  const { x, y } = freeSpotRight(doc, n);
+  const { x, y } = freeSpotRight(doc, n, n.w, n.h, { minX: panelRightOfNode(store, n) });
   const base = g.title.replace(/ · \d+$/, "");
   const sibs = doc.nodes.filter((o) => { const t = isGenKind(o.kind) ? genOf(o).title : ""; return t === base || t.startsWith(base + " · "); }).length;
   const frozen = (n.data as { frozen?: unknown } | undefined)?.frozen; const rowText = (n.data as { rowText?: string } | undefined)?.rowText;
@@ -1261,11 +1308,13 @@ async function runTableBatchNow(store: CanvasStore, id: string, opts: RunOpts = 
   for (const r of pending) for (const w of plans.get(r.row)?.warnings || []) notes.set(w, [...(notes.get(w) || []), r.row]);
   const noteText = [...notes].slice(0, 2).map(([w, rs]) => `第 ${rs.slice(0, 6).join("、")}${rs.length > 6 ? " 等" : ""} 行：${w}`).join("；");
   store.toast((resumable ? `继续上次未完成的 ${pending.length} 行，已完成的行跳过` : `已开始批量生成：${pending.length} 行，${chain ? "镜头串联逐行生成" : "并发 " + conc}`) + (fill ? "，结果会填回表格" : "") + (noteText ? "。" + noteText : ""), noteText ? 6000 : 2600);
-  // 结果节点：每行一个，排在生成节点右侧一列
-  const doc = store.state.doc; const colX = gen.x + gen.w + 120;
+  // 结果节点：每行一个，排在生成节点右侧一列；首次自动放置时为节点下方展开的编辑器预留空间（按当前缩放换算世界坐标），并避开已有节点
+  const doc = store.state.doc;
+  const colX = Math.max(gen.x + gen.w + 120, panelRightOfNode(store, gen) ?? -Infinity);
   const existingY = doc.nodes.filter((n) => (n.data as any)?.batchOf === id).map((n) => n.y + n.h + 24 + 40);
   let y = Math.max(gen.y, ...existingY);
   const created: CanvasNode[] = []; const edges = [];
+  const overlapsAny = (xx: number, yy: number, ww: number, hh: number) => [...doc.nodes, ...created].some((o) => o.id !== id && o.x < xx + ww + 20 && o.x + o.w + 20 > xx && o.y < yy + hh + 20 && o.y + o.h + 20 > yy);
   // 按（这一行的）比例预估出图后的尺寸来排行间距（出图后节点会按比例长高，按原高度排会互相压住）
   const boxOf = (ratio: unknown) => (gen.kind === "image" || gen.kind === "video") ? fitMediaBox(gen.w, ratioOf(ratio) ?? 0, 1) : null;
   for (const r of pending) {
@@ -1285,8 +1334,13 @@ async function runTableBatchNow(store: CanvasStore, id: string, opts: RunOpts = 
     const rowW = box ? box.w : gen.w; const rowH = box ? box.h : gen.h;
     const rowPlanWarn = plans.get(row.row)?.warnings;
     const rowSig = r.shotId ? "" : rowRequestKey(store.state.doc, id, row);
-    const c = withGen({ id: uid("n"), kind: gen.kind, x: colX, y, w: rowW, h: rowH, text: "", data: { batchOf: id, tableRow: r.row, ...(r.shotId ? { scriptOf: { tableId: row.tableId, shotId: r.shotId, inputVersion: r.inputVersion, runId: jr.runId } } : { tableId: row.tableId, ...(row.rowId ? { tableRowId: row.rowId } : {}), ...(rowSig ? { rowSig } : {}) }), ...(row.text ? { rowText: row.text } : {}), ...(rowPlanWarn && rowPlanWarn.length ? { rowWarn: rowPlanWarn.join("；") } : {}) } }, { title: `${g.title} · ${row.label || "行" + r.row}`, prompt: g.prompt, params: JSON.parse(JSON.stringify(params)), hist: [], hi: 0, order: [] });
-    y += rowH + 24 + 40; r.nodeId = c.id; created.push(c); edges.push({ id: uid("e"), from: id, to: c.id });
+    let rowY = y;
+    for (let tries = 0; tries < 60 && overlapsAny(colX, rowY, rowW, rowH); tries++) {
+      const hits = [...doc.nodes, ...created].filter((o) => o.id !== id && o.x < colX + rowW + 20 && o.x + o.w + 20 > colX && o.y < rowY + rowH + 20 && o.y + o.h + 20 > rowY);
+      rowY = Math.max(...hits.map((o) => o.y + o.h + 24 + 40));
+    }
+    const c = withGen({ id: uid("n"), kind: gen.kind, x: colX, y: rowY, w: rowW, h: rowH, text: "", data: { batchOf: id, tableRow: r.row, ...(r.shotId ? { scriptOf: { tableId: row.tableId, shotId: r.shotId, inputVersion: r.inputVersion, runId: jr.runId } } : { tableId: row.tableId, ...(row.rowId ? { tableRowId: row.rowId } : {}), ...(rowSig ? { rowSig } : {}) }), ...(row.text ? { rowText: row.text } : {}), ...(rowPlanWarn && rowPlanWarn.length ? { rowWarn: rowPlanWarn.join("；") } : {}) } }, { title: `${g.title} · ${row.label || "行" + r.row}`, prompt: g.prompt, params: JSON.parse(JSON.stringify(params)), hist: [], hi: 0, order: [] });
+    y = rowY + rowH + 24 + 40; r.nodeId = c.id; created.push(c); edges.push({ id: uid("e"), from: id, to: c.id });
   }
   if (created.length) store.addNodes(created, edges);
   store.updateNode(id, (n) => withBatch(n, { journal: jr }));

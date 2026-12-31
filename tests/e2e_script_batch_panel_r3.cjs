@@ -26,6 +26,17 @@ ensureRealMp4(path.join(DATA_DIR, 'assets/output/r3-video.mp4'));
 const results = []; const calls = { image: [], video: [], llm: [] }; const dialogs = []; let dialogMode = 'accept'; const pageErrors = [];
 const check = (name, ok, detail) => { results.push({ name, ok: !!ok, detail }); console.log((ok ? 'PASS  ' : 'FAIL  ') + name + (ok || detail === undefined ? '' : '  ' + JSON.stringify(detail).slice(0, 700))); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 新行为：展开会遮挡邻近节点控件时默认先收成紧凑摘要（或隐藏）；需要完整面板时用节点工具条恢复或摘要展开入口主动展开。 */
+const openFullPanel = async (p) => {
+  for (let i = 0; i < 4; i++) {
+    const st = await p.evaluate(() => { const gp = document.querySelector('#gp'); return gp ? { pres: gp.dataset.panelPresentation || '', disp: getComputedStyle(gp).display } : null; });
+    if (!st) return;
+    if (st.disp !== 'none' && st.pres === 'full') return;
+    const clicked = await H.clickInViewport(p, ['.panel-recover[data-panel-recover]', '#ntb [data-panel-recover]', '#gp [data-panel-collapse]', '#gp [data-batch-collapse]']);
+    if (clicked) { await sleep(200); continue; }
+    await sleep(150);
+  }
+};
 const makeGate = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 
 (async () => {
@@ -96,6 +107,7 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
       s.setView({ x: 120, y: 120, k: 0.8 });
       s.setUI({ sel: new Set(['g1']), edge: null });
     });
+    await sleep(150); await openFullPanel(page);
     await page.locator('.sn-batch').waitFor({ state: 'visible', timeout: 8000 });
     const pendingText = await page.locator('.sn-batch').innerText();
     check('待生成：一行摘要 = 分镜图片任务 · 已选 2/3 镜 · 每镜 1 张 · 计划 2 张', pendingText.includes('分镜图片任务') && pendingText.includes('已选 2/3 镜') && pendingText.includes('每镜 1 张') && pendingText.includes('计划 2 张'), pendingText.slice(0, 240));
@@ -205,7 +217,7 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
     // 把视口重新定位到让结果可见、面板下方放不下的位置
     await page.evaluate(() => { const s = window.__cn; const stageW = document.getElementById('stage').getBoundingClientRect().width; const v = s.state.view; const wantGenLeft = Math.min(520, stageW - 360); s.setView({ x: Math.round(wantGenLeft - 700 * 0.8), y: 260, k: 0.8 }); });
     await page.evaluate(() => { window.__cn.setUI({ sel: new Set(['g1']), edge: null }); });
-    await sleep(500);
+    await sleep(200); await openFullPanel(page); await sleep(300);
     const geo = await page.evaluate(() => {
       const gp = document.querySelector('#gp').getBoundingClientRect(); const stage = document.getElementById('stage').getBoundingClientRect();
       const results = window.__cn.state.doc.nodes.filter((n) => n.data && n.data.batchOf === 'g1').map((n) => { const c = window.__cn; const v = c.state.view; const sr = c.rect ? c.rect() : { left: stage.left, top: stage.top }; const a = c.toScreen ? c.toScreen(n.x, n.y) : { x: n.x, y: n.y }; const b = c.toScreen ? c.toScreen(n.x + n.w, n.y + n.h) : { x: n.x + n.w, y: n.y + n.h }; return { l: a.x, t: a.y, r: b.x, b: b.y }; });
@@ -217,7 +229,11 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
     await page.locator('[data-batch-collapse]').click(); await sleep(200);
     const hCollapsed = await page.locator('#gp').evaluate((el) => el.getBoundingClientRect().height);
     check('空间不足/需要时折叠为一行进度条，可再展开', (await page.locator('.sn-batch').getAttribute('data-batch-collapsed')) === '1' && hCollapsed < hBefore && (await page.locator('[data-script-batch-row]').count()) === 0, { hBefore: Math.round(hBefore), hCollapsed: Math.round(hCollapsed) });
-    await page.locator('[data-batch-collapse]').click(); await sleep(200);
+    // 收起后可能是紧凑摘要或隐藏（连摘要也冲突）；隐藏态从节点工具条恢复，紧凑态直接再点展开
+    const afterCollapse = await page.evaluate(() => { const gp = document.querySelector('#gp'); return gp ? getComputedStyle(gp).display : null; });
+    if (afterCollapse === 'none') await page.locator('.panel-recover[data-panel-recover]:visible').first().click();
+    else await page.locator('[data-batch-collapse]').click();
+    await sleep(250);
     check('展开后恢复候选与操作', (await page.locator('[data-batch-collapsed]').count()) === 0 && (await page.locator('[data-script-candidates]').count()) === 2);
 
     /* ---------- 刷新重开恢复 ---------- */
@@ -227,6 +243,7 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
     await sleep(700);
     const postsBeforeReloadOpen = calls.image.length;
     await page.evaluate(() => window.__cn.setUI({ sel: new Set(['g1']), edge: null }));
+    await sleep(200); await openFullPanel(page);
     await page.locator('.sn-batch').waitFor({ state: 'visible', timeout: 8000 });
     const reloadText = await page.locator('.sn-batch').innerText();
     check('刷新重开后恢复已完成状态、候选图、首帧与摘要，打开面板零请求', (await page.locator('.sn-batch').getAttribute('data-batch-state')) === 'done' && reloadText.includes('分镜结果') && (await page.locator('[data-script-candidates]').count()) === 2 && (await page.evaluate(() => window.__cn.node('sg1').data.scriptGenerator.shots[0].firstFrame)) !== '' && calls.image.length === postsBeforeReloadOpen, { state: await page.locator('.sn-batch').getAttribute('data-batch-state'), added: calls.image.length - postsBeforeReloadOpen });
@@ -250,11 +267,13 @@ const makeGate = () => { let resolve; const promise = new Promise((r) => { resol
       s.setView({ x: 100, y: 100, k: 0.8 });
       s.setUI({ sel: new Set(['gv']), edge: null });
     });
+    await sleep(200); await openFullPanel(page);
     await page.locator('.sn-batch').waitFor({ state: 'visible', timeout: 8000 });
     await sleep(500);
     const vMeta = await page.locator('[data-script-video-meta]').innerText().catch(() => '');
     const vFolded = { rows: await page.locator('[data-script-batch-row]').count(), slots: await page.locator('[data-script-first-slot]').count(), last: await page.locator('[data-script-last-slot]').count() };
-    check('视频预览显示入口 / 选中镜头 / 模型 / 时长分辨率音频；未选镜头默认折叠（首尾帧 1 组）', vMeta.includes('入口') && vMeta.includes('手写') && vMeta.includes('已选') && vMeta.includes('1/2') && vMeta.includes('mock-video') && vFolded.rows === 1 && vFolded.slots === 1 && vFolded.last === 1, { vMeta: vMeta.slice(0, 200), vFolded });
+    const vSummary = await page.locator('.sn-batch').innerText(); const vPanelText = await page.locator('#gp').innerText();
+    check('视频预览：摘要区压缩重复说明（只留画幅不一致提醒），已选镜头/模型/行内首尾帧与未选镜头默认折叠保持', vMeta.includes('画幅不一致') && vSummary.includes('已选 1/2 镜') && vPanelText.includes('mock-video') && vFolded.rows === 1 && vFolded.slots === 1 && vFolded.last === 1, { vMeta: vMeta.slice(0, 200), vFolded });
     await page.locator('[data-batch-show-all]').click(); await sleep(150);
     check('查看全部后另一镜首尾帧出现，且不显示无关缺首帧红字', (await page.locator('[data-script-first-slot]').count()) === 2 && (await page.locator('[data-script-last-slot]').count()) === 2 && (await page.locator('[data-script-batch-row="v2"] [data-script-row-warnings]').count()) === 0);
     await page.locator('[data-batch-show-all]').click(); await sleep(150);

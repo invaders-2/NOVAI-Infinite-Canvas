@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import { useAssetUrl } from "./useAsset";
 
-export type ViewItem = { src: string; title: string; ratio?: string };
+export type ViewItem = { src: string; title: string; ratio?: string; kind?: 'image' | 'video'; poster?: string };
 const MIN = 0.25, MAX = 4;
 
 /**
@@ -61,6 +61,7 @@ export function ImageViewer({ items, start = 0, onClose }: { items: ViewItem[]; 
     return () => el.removeEventListener("wheel", onWheel);
   }, [scale]);
 
+  const isVideo = item?.kind === 'video';
   const onPointerDown = (e: RPointerEvent<HTMLImageElement>) => {
     if (scale <= 1) return;
     e.preventDefault();
@@ -83,17 +84,21 @@ export function ImageViewer({ items, start = 0, onClose }: { items: ViewItem[]; 
       <span className="cnt">{idx + 1} / {items.length}</span>
     </div>
     <div className="chview-body">
-      <img src={url} alt="" data-ch-view-img draggable={false} className={dragging ? "drag" : ""}
-        onLoad={(e) => { const t = e.currentTarget; setNat({ w: t.naturalWidth, h: t.naturalHeight }); }}
-        style={{ ...fit, transform: `translate(${pos.x}px, ${pos.y}px) scale(${scale})` }}
-        onClick={stop}
-        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}
-        onDoubleClick={(e) => { e.stopPropagation(); if (scale === 1) zoomAt(e.clientX, e.clientY, 2); else reset(); }} />
+      {isVideo
+        ? <video key={url} src={url} poster={item?.poster || undefined} data-ch-view-video controls autoPlay playsInline preload="metadata" onClick={stop} onDoubleClick={stop} />
+        : <img src={url} alt="" data-ch-view-img draggable={false} className={dragging ? "drag" : ""}
+          onLoad={(e) => { const t = e.currentTarget; setNat({ w: t.naturalWidth, h: t.naturalHeight }); }}
+          style={{ ...fit, transform: `translate(${pos.x}px, ${pos.y}px) scale(${scale})` }}
+          onClick={stop}
+          onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag}
+          onDoubleClick={(e) => { e.stopPropagation(); if (scale === 1) zoomAt(e.clientX, e.clientY, 2); else reset(); }} />}
     </div>
     <div className="chview-ctrl" onClick={stop}>
-      <button className="chview-ib" data-ch-view-zoom="out" aria-label="缩小" title="缩小" onClick={() => zoomCenter(1 / 1.25)}><Icon name="minus" size="s" /></button>
-      <button className="chview-ib" data-ch-view-zoom="fit" aria-label="适应窗口" title="适应窗口" onClick={reset}><Icon name="fit" size="s" /></button>
-      <button className="chview-ib" data-ch-view-zoom="in" aria-label="放大" title="放大" onClick={() => zoomCenter(1.25)}><Icon name="zoomin" size="s" /></button>
+      {!isVideo ? <>
+        <button className="chview-ib" data-ch-view-zoom="out" aria-label="缩小" title="缩小" onClick={() => zoomCenter(1 / 1.25)}><Icon name="minus" size="s" /></button>
+        <button className="chview-ib" data-ch-view-zoom="fit" aria-label="适应窗口" title="适应窗口" onClick={reset}><Icon name="fit" size="s" /></button>
+        <button className="chview-ib" data-ch-view-zoom="in" aria-label="放大" title="放大" onClick={() => zoomCenter(1.25)}><Icon name="zoomin" size="s" /></button>
+      </> : null}
       <button className="chview-ib" data-ch-view-zoom="close" aria-label="关闭" title="关闭" onClick={onClose}><Icon name="x" size="s" /></button>
     </div>
     {items.length > 1 ? <>

@@ -161,6 +161,21 @@ async function openScenarioPage(browser, canvasId, env) {
 }
 
 /* ---------- UI 动作 ---------- */
+/** 新行为：展开面板会盖住邻近节点控件时默认先收成紧凑摘要/隐藏；表格回归需要完整面板时用节点工具条/摘要入口主动展开。 */
+async function openFullPanel(page) {
+  for (let i = 0; i < 4; i++) {
+    const st = await page.evaluate(() => { const gp = document.querySelector('#gp'); return gp ? { pres: gp.dataset.panelPresentation || '', disp: getComputedStyle(gp).display } : null; });
+    if (!st) return;
+    if (st.disp !== 'none' && st.pres === 'full') return;
+    const clicked = await H.clickInViewport(page, ['.panel-recover[data-panel-recover]', '#ntb [data-panel-recover]', '#gp [data-panel-collapse]', '#gp [data-batch-collapse]']);
+    if (clicked) { await page.waitForTimeout(200); continue; }
+    await page.waitForTimeout(150);
+  }
+}
+async function clickSend(page) {
+  await openFullPanel(page);
+  await page.locator('#gp [data-p="send"]:visible').first().click();
+}
 async function viewNode(page, id, k = 0.9) {
   await page.evaluate(({ id, k }) => {
     const s = window.__cn; const n = s.node(id); if (!n) return;
@@ -190,7 +205,7 @@ async function createTableThroughUi(page, env, prompt = TABLE_PROMPT) {
   await ed.click(); await ed.fill(prompt);
   await page.waitForTimeout(150);
   const before = env.llm.length;
-  await page.locator('#gp [data-p="send"]:visible').first().click();
+  await clickSend(page);
   await page.waitForFunction((n) => {
     const s = window.__cn; const t = s.state.doc.nodes.find((x) => x.kind === 'table');
     return !!t && Object.keys(s.state.runtime || {}).length === 0 && s.state.doc.nodes.some((x) => x.kind === 'text');
@@ -348,7 +363,7 @@ async function scenarioMain(browser) {
     await page.screenshot({ path: path.join(SHOT_DIR, '02-batch-preview.png') });
 
     /* 4) 生成 → 只处理选中两行 → 结果回填 / 查看结果 */
-    await page.locator('#gp [data-p="send"]:visible').first().click();
+    await clickSend(page);
     await waitBatchCompleted(page, genId, 45000);
     check(scene, '生成仅发出 2 个图片 POST（第 1、3 行），第 2 行零请求', env.imagePosts.length === 2, { posts: env.imagePosts.length });
     const prompts = env.imagePosts.map(promptOf);
@@ -411,7 +426,7 @@ async function scenarioMain(browser) {
     const beforeRerun = env.imagePosts.length;
     let dismissed = '';
     const dialog1 = new Promise((resolve) => page.once('dialog', async (d) => { dismissed = d.message(); await d.dismiss(); resolve(d.message()); }));
-    await page.locator('#gp [data-p="send"]:visible').first().click();
+    await clickSend(page);
     await dialog1;
     await page.waitForTimeout(700);
     check(scene, '已有结果重跑弹出确认（含行数与积分提示），取消时零请求', /2\s*行/.test(dismissed) && /已全部生成完成|重新生成/.test(dismissed) && /积分/.test(dismissed) && env.imagePosts.length === beforeRerun && Object.keys(await page.evaluate(() => window.__cn.state.runtime || {})).length === 0, { dismissed, posts: env.imagePosts.length - beforeRerun });
@@ -419,7 +434,7 @@ async function scenarioMain(browser) {
     check(scene, '取消后提示未重新生成、积分未消耗', /已取消/.test(toast) && /积分未消耗/.test(toast), toast);
     let accepted = '';
     const dialog2 = new Promise((resolve) => page.once('dialog', async (d) => { accepted = d.message(); await d.accept(); resolve(d.message()); }));
-    await page.locator('#gp [data-p="send"]:visible').first().click();
+    await clickSend(page);
     await dialog2;
     await waitBatchCompleted(page, genId, 45000);
     const rerunPosts = env.imagePosts.slice(beforeRerun);
@@ -439,6 +454,7 @@ async function scenarioMain(browser) {
     await page.waitForFunction((tid) => { const s = window.__cn; return s.state.doc.edges.some((e) => e.from === tid && s.node(e.to) && s.node(e.to).kind === 'video'); }, tableId, { timeout: 10000 });
     await page.waitForTimeout(700);
     const videoGen = await page.evaluate((tid) => { const s = window.__cn; const e = s.state.doc.edges.find((x) => x.from === tid && s.node(x.to) && s.node(x.to).kind === 'video'); const g = s.node(e.to); const img = s.state.doc.edges.find((x) => x.from === tid && s.node(x.to) && s.node(x.to).kind === 'image'); return { id: e.to, kind: g.kind, imgSel: s.node(img.to).data.batch.settings.selected, cols: s.node(tid).data.table.columns }; }, tableId);
+    await openFullPanel(page); await page.waitForTimeout(250);
     const vBatch = await page.locator('.gp-batch').innerText().catch(() => '');
     check(scene, '视频批量入口保留：连接后显示批量面板 3 行任务，不改图片选择与普通表列', !!videoGen.id && vBatch.includes('任务 3 行') && JSON.stringify(videoGen.imgSel) === JSON.stringify([1, 3]) && JSON.stringify(videoGen.cols) === JSON.stringify(COLS) && env.imagePosts.length === beforeRerun + 2, { videoGen, vBatch: vBatch.slice(0, 300) });
     await page.screenshot({ path: path.join(SHOT_DIR, '06-video-batch-entry.png') });
@@ -467,6 +483,7 @@ async function scenarioMultiCount(browser) {
     await page.waitForFunction((tid) => window.__cn.node(tid).data.table.rows.length === 4, tableId, { timeout: 5000 });
     await page.waitForTimeout(250);
     const { genId } = await configureRowsAndConnectImage(page, tableId, [0, 2]);
+    await openFullPanel(page);
     await page.locator('#gp [data-p="count"]').first().click();
     await page.locator('#pop .mi', { hasText: '2×' }).first().click();
     await page.waitForTimeout(400);
@@ -477,7 +494,7 @@ async function scenarioMultiCount(browser) {
     check(scene, '计划 4 张：配置范围 2 行 × 每行 2 张，任务 3 行（已剔除 1 个空行）与产物 4 张分开', /配置范围\s*2\s*行/.test(planText) && /原行号\s*1、3/.test(planText) && /每行\s*2\s*张/.test(planText) && /计划\s*4\s*张/.test(planText) && /(?:任务|共)\s*3\s*行/.test(batchText) && /已剔除\s*1\s*个空行/.test(planText), { planText, batchText: batchText.slice(0, 400) });
     check(scene, '预览阶段零发单', env.imagePosts.length === 0 && env.imagePolls.length === 0, { posts: env.imagePosts.length });
     await page.screenshot({ path: path.join(SHOT_DIR, '07-plan-4-images.png') });
-    await page.locator('#gp [data-p="send"]:visible').first().click();
+    await clickSend(page);
     await waitBatchCompleted(page, genId, 45000);
     const bodies = env.imagePosts;
     check(scene, '2 个选中行只发 2 个 POST（任务数 2），每个请求 n=2（产物 4 张）', bodies.length === 2 && bodies.every((b) => Number(b.n) === 2), bodies.map((b) => ({ n: b.n, prompt: promptOf(b).slice(0, 40) })));
@@ -516,7 +533,7 @@ async function scenarioMidRunView(browser) {
     const rowIds = await page.evaluate((tid) => window.__cn.node(tid).data.table.rowIds.slice(), tableId);
     let release; const gate = new Promise((r) => { release = r; });
     env.gate = { promise: gate, resolve: release }; env.holdPolls = true;
-    await page.locator('#gp [data-p="send"]:visible').first().click();
+    await clickSend(page);
     const deadline = Date.now() + 15000;
     while ((env.imagePosts.length < 2 || env.imagePolls.length < 1) && Date.now() < deadline) await page.waitForTimeout(100);
     check(scene, '运行中：已发出 2 个图片 POST（第 1、3 行），任务尚未返回', env.imagePosts.length === 2 && env.imagePolls.length >= 1, { posts: env.imagePosts.length, polls: env.imagePolls.length });
@@ -619,7 +636,7 @@ async function scenarioRefsRows(browser) {
     check(scene, '共享参考组存在时预览仍只计划所选 2 行（原行号 1、3）', /配置范围\s*2\s*行/.test(planRefs) && /原行号\s*1、3/.test(planRefs) && /计划\s*2\s*张/.test(planRefs) && /(?:任务|共)\s*3\s*行/.test(batchRefs), { planRefs, batchRefs: batchRefs.slice(0, 400) });
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(SHOT_DIR, '10-refs-preview.png') });
-    await page.locator('#gp [data-p="send"]:visible').first().click();
+    await clickSend(page);
     await waitBatchCompleted(page, genId, 45000);
     const two = env.imagePosts;
     check(scene, '只发 2 个 POST（第 1、3 行），空行 / 第 2 行零请求', two.length === 2 && two.some((b) => promptOf(b).includes('白色陶瓷杯')) && two.some((b) => promptOf(b).includes('粉色马克杯')) && two.every((b) => !promptOf(b).includes('蓝色玻璃杯')), { posts: two.length });
@@ -676,7 +693,7 @@ async function scenarioResumeFailed(browser) {
     const { tableId } = await createTableThroughUi(page, env);
     await openTableDoc(page, tableId);
     const { genId } = await configureRowsAndConnectImage(page, tableId, [0, 2]);
-    await page.locator('#gp [data-p="send"]:visible').first().click();
+    await clickSend(page);
     await page.waitForFunction((gid) => {
       const s = window.__cn; const g = s.node(gid); const j = g && g.data.batch && g.data.batch.journal;
       return j && j.rows.length === 2 && j.rows.some((r) => r.row === 1 && r.status === 'completed') && j.rows.some((r) => r.row === 3 && r.status === 'failed') && Object.keys(s.state.runtime || {}).length === 0;
@@ -695,7 +712,7 @@ async function scenarioResumeFailed(browser) {
     await page.screenshot({ path: path.join(SHOT_DIR, '12-partial-failure.png') });
     const firstRowNode = firstRun.journal.find((r) => r.row === 1).nodeId;
     const beforeRetry = env.imagePosts.length;
-    await page.locator('#gp [data-p="send"]:visible').first().click();
+    await clickSend(page);
     await waitBatchCompleted(page, genId, 45000);
     const retryPosts = env.imagePosts.slice(beforeRetry);
     check(scene, '续跑只重发失败行：第二次仅 1 个 POST，提示词只含第 3 行（第 3 行粉色马克杯）', retryPosts.length === 1 && promptOf(retryPosts[0]).includes('粉色马克杯') && !promptOf(retryPosts[0]).includes('白色陶瓷杯') && !promptOf(retryPosts[0]).includes('蓝色玻璃杯'), retryPosts.map((b) => promptOf(b).slice(0, 120)));

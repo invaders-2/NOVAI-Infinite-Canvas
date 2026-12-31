@@ -55,9 +55,22 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
     await page.waitForFunction(() => !!(window.__cn && window.__cn.state && window.__cn.state.doc), null, { timeout: 30000 }); await sleep(500);
     await page.evaluate(() => window.__cn.setUI({ theme: 'light', themePref: 'light', agentOpen: false })); await sleep(200);
     if (seedFn) { await page.evaluate(seedFn); await sleep(500); }
+    await openFullPanel(page);
     return { cid, context, page };
   };
-  const playInfo = (page) => page.evaluate(async () => {
+  /** 新行为：展开面板会遮挡相邻节点控件时默认先收成紧凑摘要/隐藏；测试需要看完整视频结果时用节点工具条恢复入口主动展开。 */
+  const openFullPanel = async (p) => {
+    for (let i = 0; i < 4; i++) {
+      const st = await p.evaluate(() => { const gp = document.querySelector('#gp'); return gp ? { pres: gp.dataset.panelPresentation || '', disp: getComputedStyle(gp).display } : null; });
+      if (!st) return;
+      if (st.disp !== 'none' && st.pres === 'full') return;
+      const clicked = await H.clickInViewport(p, ['.panel-recover[data-panel-recover]', '#ntb [data-panel-recover]', '#gp [data-panel-collapse]', '#gp [data-batch-collapse]']);
+      if (clicked) { await sleep(200); continue; }
+      await sleep(150);
+    }
+  };
+  const playInfo = async (page) => { await openFullPanel(page); return playInfoRaw(page); };
+  const playInfoRaw = (page) => page.evaluate(async () => {
     const v = document.querySelector('[data-script-video-result] video') || document.querySelector('[data-script-video-result] [data-script-video]');
     const cover = document.querySelector('[data-script-video-cover-only]');
     const bad = document.querySelector('[data-script-video-unavailable]');
@@ -101,6 +114,7 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
     // seed empty script with one shot, then real generation
     await page.evaluate(() => { const s = window.__cn; const t = Date.now(); const shot = { id: 's1', duration: '5', description: '纸飞机滑落', shotSize: '中景', lighting: '清晨', dialogue: '', sound: '', camera: '轻摇', staticPrompt: '', videoPrompt: '', staticPurpose: 'representative', startState: '', endState: '', firstFrame: '/assets/input/r3-square.png', lastFrame: '', refs: [], assetIds: [], createdAt: t, updatedAt: t }; const script = { kind: 'scriptGenerator', version: 1, title: '视频+封面', entry: 'manual', sourceScript: '', requirement: '', character: { name: '', description: '', image: '' }, refs: [], imageLinks: [], model: 'mock::mock-text', stage: 3, activeShotId: 's1', shots: [shot], assets: [], suggestions: {}, split: { status: 'idle' }, pendingReplace: null, aiRun: null, createdAt: t, updatedAt: t }; s.addNodes([{ id: 'sg', kind: 'table', x: 60, y: 60, w: 350, h: 320, text: '视频+封面', data: { scriptGenerator: script, table: { kind: 'table', version: 1, title: '视频+封面', columns: [], rows: [] } } }], [], { history: false }); const g = s.newNode('video', 520, 110, { id: 'gv', title: '分镜视频', params: { model: 'mock::mock-video', ratio: '21:9', res: '720p', dur: 5, sound: false, times: 1, mode: '首帧' } }); g.data = { ...g.data, batch: { settings: { manual: true, selected: [], shotIds: ['s1'], concurrency: 1, failure: 'continue' }, journal: null } }; s.addNodes([g], [{ id: 'e', from: 'sg', to: 'gv' }], { history: false }); s.setView({ x: 80, y: 120, k: 0.72 }); s.setUI({ sel: new Set(['gv']), edge: null }); });
     try {
+      await sleep(200); await openFullPanel(page);
       await page.locator('.sn-batch').waitFor({ state: 'visible', timeout: 8000 }); await sleep(300);
       await page.locator('#gp [data-p="send"]').click();
       await page.waitForFunction(() => { const s = window.__cn; const n = s.node('gv'); const j = n && n.data.batch && n.data.batch.journal; return j && j.rows.length === 1 && j.rows[0].status === 'completed' && !s.state.runtime['gv']; }, null, { timeout: 20000 });
@@ -113,7 +127,7 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
       const callsBefore = calls.video.length;
       await page.reload({ waitUntil: 'domcontentloaded' });
       await page.waitForFunction(() => !!(window.__cn && window.__cn.state && window.__cn.state.doc), null, { timeout: 30000 }); await sleep(600);
-      await page.evaluate(() => { window.__cn.setUI({ theme: 'light', themePref: 'light', agentOpen: false, sel: new Set(['gv']), edge: null }); }); await sleep(500);
+      await page.evaluate(() => { window.__cn.setUI({ theme: 'light', themePref: 'light', agentOpen: false, sel: new Set(['gv']), edge: null }); }); await sleep(500); await openFullPanel(page);
       const p2 = await playInfo(page);
       check('刷新后重新播放：仍加载真实 MP4、尺寸/时长正确、可播放、时间推进、暂停后重播', p2.video && p2.ready && p2.w === 992 && p2.duration > 5 && p2.played && p2.t1 > 0.08 && p2.paused && p2.t3 > p2.t2 && p2.errorCode === 0, p2);
       check('刷新后不产生新的视频请求 / 不自动重新生成', calls.video.length === callsBefore, { before: callsBefore, after: calls.video.length });
@@ -126,6 +140,7 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
     const { cid, context, page } = await open('VIDEO-ONLY-' + Date.now(), () => {
       const s = window.__cn; const t = Date.now(); const shot = { id: 's1', duration: '5', description: '只有视频', shotSize: '中景', lighting: '清晨', dialogue: '', sound: '', camera: '轻摇', staticPrompt: '', videoPrompt: '', staticPurpose: 'representative', startState: '', endState: '', firstFrame: '/assets/input/r3-square.png', lastFrame: '', refs: [], assetIds: [], createdAt: t, updatedAt: t }; const script = { kind: 'scriptGenerator', version: 1, title: '只有视频', entry: 'manual', sourceScript: '', requirement: '', character: { name: '', description: '', image: '' }, refs: [], imageLinks: [], model: 'mock::mock-text', stage: 3, activeShotId: 's1', shots: [shot], assets: [], suggestions: {}, split: { status: 'idle' }, pendingReplace: null, aiRun: null, createdAt: t, updatedAt: t }; s.addNodes([{ id: 'sg', kind: 'table', x: 60, y: 60, w: 350, h: 320, text: '只有视频', data: { scriptGenerator: script, table: { kind: 'table', version: 1, title: '只有视频', columns: [], rows: [] } } }], [], { history: false }); const g = s.newNode('video', 520, 110, { id: 'gv', title: '分镜视频', params: { model: 'mock::mock-video', ratio: '21:9', res: '720p', dur: 5, sound: false, times: 1, mode: '首帧' } }); g.data = { ...g.data, batch: { settings: { manual: true, selected: [], shotIds: ['s1'], concurrency: 1, failure: 'continue' }, journal: null } }; s.addNodes([g], [{ id: 'e', from: 'sg', to: 'gv' }], { history: false }); s.setView({ x: 80, y: 120, k: 0.72 }); s.setUI({ sel: new Set(['gv']), edge: null }); });
     try {
+      await sleep(200); await openFullPanel(page);
       await page.locator('.sn-batch').waitFor({ state: 'visible', timeout: 8000 }); await sleep(300);
       await page.locator('#gp [data-p="send"]').click();
       await page.waitForFunction(() => { const s = window.__cn; const n = s.node('gv'); const j = n && n.data.batch && n.data.batch.journal; return j && j.rows.length === 1 && j.rows[0].status === 'completed' && !s.state.runtime['gv']; }, null, { timeout: 20000 });

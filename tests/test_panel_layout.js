@@ -11,6 +11,8 @@ function load(entry) {
   return module.exports;
 }
 const L = load('novai-canvas-ui/src/canvas/canvas-next/ui/panelLayout.ts');
+const A = load('novai-canvas-ui/src/canvas/canvas-next/ui/panelAdaptive.ts');
+const R = load('novai-canvas-ui/src/canvas/canvas-next/ui/panelReserve.ts');
 let passed = 0; const fails = [];
 const check = (name, ok, detail) => { if (ok) { passed += 1; console.log('PASS  ' + name); } else { fails.push(name); console.log('FAIL  ' + name + (detail === undefined ? '' : '  ' + JSON.stringify(detail))); } };
 const near = (a, b, eps = 0.01) => Math.abs(a - b) <= eps;
@@ -114,6 +116,42 @@ const centerDiff = (o, node) => Math.abs((o.left + o.width / 2) - (node.left + n
     const o = layout({ stage: { width: w, height: h }, safe: { top: 62, bottom: safeB, left: 76, right: 8 }, node });
     check(w + '×' + h + '：正下方、居中、底边在安全区、按钮区未被占用', o.mode === 'below' && near(o.top - node.bottom, 14) && centerDiff(o, node) <= 2 && o.top + o.maxHeight <= safeB + 0.01 && o.left >= 76 && o.left + o.width <= w - 8, o);
   }
+}
+// 12. 拖动期间 noShift：仍在节点正下方居中，但不主动平移视口、不做越界修正
+{
+  const node = { left: 1260, top: 620, right: 1420, bottom: 800 };
+  const o = L.layoutPanelBelow({ stage: { width: 1440, height: 900 }, node, safe: { top: 62, bottom: 760, left: 76, right: 8 }, naturalWidth: 640, gap: 14, noShift: true });
+  check('拖动 noShift：不产生视口平移', o.shiftX === 0 && o.shiftY === 0, o);
+  check('拖动 noShift：仍在节点正下方居中且宽度 640', near(o.left + o.width / 2, (node.left + node.right) / 2) && near(o.top - node.bottom, 14) && o.width === 640, o);
+}
+// 13. 碰撞检测（纯几何）：与邻近交互区域矩形相交即命中，边界不误报
+{
+  const panel = { left: 100, top: 100, right: 740, bottom: 440 };
+  const targets = [
+    { id: 'a', kind: 'script', label: '节点 脚本（继续编辑）', rect: { left: 40, top: 120, right: 160, bottom: 160 }, controls: ['继续编辑'] },
+    { id: 'b', kind: 'image', label: '节点 结果', rect: { left: 760, top: 110, right: 940, bottom: 340 } },
+    { id: 'c', kind: 'video', label: '节点 结果下缘', rect: { left: 700, top: 438, right: 900, bottom: 600 }, controls: ['播放'] },
+  ];
+  const hit = A.collisionsFromTargets(panel, targets);
+  check('碰撞：覆盖上游「继续编辑」与下缘播放都命中', hit.length === 2 && hit[0].id === 'a' && hit[1].id === 'c', hit.map((x) => x.id));
+  check('碰撞：面板右侧之外的节点不误报', !hit.some((x) => x.id === 'b'), hit.map((x) => x.id));
+  check('碰撞：零面积面板不产生碰撞', A.collisionsFromTargets({ left: 0, top: 0, right: 0, bottom: 0 }, targets).length === 0);
+  check('碰撞：描述输出包含目标与控件数', A.describeCollisions(hit).includes('节点 脚本（继续编辑）') && A.describeCollisions(hit).includes('播放'), A.describeCollisions(hit));
+}
+// 14. 新生成结果自动放置：面板足迹按当前缩放换算世界坐标，优先保持右侧结果列
+{
+  const node = { x: 470, y: 0, w: 240, h: 240 };
+  const k = 0.68;
+  const right = R.panelFootprintRightWorld({ node, view: { k }, panelWidthPx: 640, gapPx: 20 });
+  const center = node.x + node.w / 2;
+  check('排布：结果列右边界 = 节点中心 + (640/2 + 间距)/缩放', near(right, center + (320 + 20) / k), { right, center });
+  check('排布：结果列在节点右侧并与展开面板保持安全间距', right > node.x + node.w && near((right - center) * k - 320, 20), right);
+  const right100 = R.panelFootprintRightWorld({ node, view: { k: 1 }, panelWidthPx: 640, gapPx: 20 });
+  check('排布：100% 缩放与 68% 缩放按世界坐标正确换算', near(right100, center + 340) && right > right100, { right, right100 });
+  const small = R.panelFootprintRightWorld({ node, view: { k }, panelWidthPx: 420, gapPx: 20 });
+  check('排布：窄舞台面板收窄后结果列同步收窄安全间距', near(small, center + (210 + 20) / k), small);
+  const reserve = R.reserveBottomBelowPanel({ node, view: { k, x: 0, y: 0 }, safeBottomPx: 900, panelHeightPx: 400, gapPx: 14, marginPx: 20 });
+  check('预留区：世界坐标底边随缩放换算且大于节点底边', reserve > node.y + 24 + node.h && near(reserve, node.y + 24 + node.h + (14 + 400 + 20) / k), reserve);
 }
 console.log('\n[PASS] 浮动编辑器固定下方定位：' + passed + ' 条通过' + (fails.length ? '，' + fails.length + ' 条失败' : ''));
 if (fails.length) { console.log(fails.join('\n')); process.exit(1); }

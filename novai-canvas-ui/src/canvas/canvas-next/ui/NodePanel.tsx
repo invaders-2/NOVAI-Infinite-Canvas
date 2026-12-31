@@ -21,18 +21,22 @@ export type NodePanelTopProps = {
   onCollapse: () => void;
   onCopy?: () => void;
   copied?: boolean;
+  /** 展开面板临时覆盖密排区域时，固定露出「收起看画布」 */
+  collapseWatch?: boolean;
+  onCollapseWatch?: () => void;
   peekView?: ReactNode;
   rootAttrs?: Record<string, string>;
   expandAttrs?: Record<string, string>;
 };
 
-export function NodePanelTop({ pick, strip, stripRef, stripClass, onStripScroll, add, extra, expanded, expandBtnRef, onExpand, onCollapse, onCopy, copied, peekView, rootAttrs, expandAttrs }: NodePanelTopProps) {
+export function NodePanelTop({ pick, strip, stripRef, stripClass, onStripScroll, add, extra, expanded, expandBtnRef, onExpand, onCollapse, onCopy, copied, collapseWatch, onCollapseWatch, peekView, rootAttrs, expandAttrs }: NodePanelTopProps) {
   return <div className="gp-in" {...(rootAttrs || {})}>
     <button className={"sq tipT" + (pick.active ? " on" : "")} data-p={pick.dataP || "pick"} data-tip={pick.tip || "从画布选择输入"} aria-label={pick.ariaLabel} onClick={pick.onClick} {...pick.extraData}><Icon name="cursor" size="s" /></button>
     <div className={"vp-strip" + (stripClass ? " " + stripClass : "")} ref={stripRef} onScroll={onStripScroll} role="group" aria-label="输入缩略图，可横向滑动查看更多">{strip}</div>
     {add ? <button className="sq tipT" data-p="addin" data-tip={add.tip || "添加输入"} aria-label={add.ariaLabel} onClick={add.onClick} {...add.extraData}><Icon name="plus" size="s" /></button> : null}
     <span className="grow" />
     {extra}
+    {collapseWatch && onCollapseWatch ? <button type="button" className="pv-watch" data-panel-collapse title="收起编辑器，露出画布与相邻节点按钮" onClick={onCollapseWatch}><Icon name="up" size="xs" />收起看画布</button> : null}
     {expanded ? (
       <div className="gp-exp-tools">
         {onCopy ? <button className="pv-open tipB" data-p="copy-prompt" data-tip="复制提示词" aria-label="复制提示词" onClick={onCopy}>{copied ? <Icon name="check" size="s" /> : <Icon name="copy" size="s" />}</button> : null}

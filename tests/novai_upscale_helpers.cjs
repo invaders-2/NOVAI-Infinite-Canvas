@@ -222,10 +222,25 @@ async function waitToast(page, text, timeout = 10000) {
     return toastText(page);
 }
 
+/** 只在视口内点击：:visible 仍会匹配被移到屏幕外（如 -9999px）的工具栏按钮，点击它会触发浏览器滚动、污染后续坐标测量。 */
+async function clickInViewport(page, selectors) {
+    const vp = page.viewportSize() || { width: 1280, height: 720 };
+    for (const sel of selectors) {
+        const loc = page.locator(sel); const n = await loc.count();
+        for (let i = 0; i < n; i++) {
+            const b = await loc.nth(i).boundingBox().catch(() => null);
+            if (!b || b.width < 2 || b.height < 2) continue;
+            if (b.x < 0 || b.y < 0 || b.x + b.width > vp.width || b.y + b.height > vp.height) continue;
+            const ok = await loc.nth(i).click({ timeout: 3000 }).then(() => true).catch(() => false);
+            if (ok) return true;
+        }
+    }
+    return false;
+}
 module.exports = {
     BASE, DATA_DIR, OUT_DIR, ASSETS_DIR, ART_DIR, fileForUrl,
     pngBuffer, writePng, readPngInfo,
     chromiumExecutable, launchBrowser, checker,
     createCanvas, deleteCanvas, openCanvasPage, addImageNode, nodeGen, waitNodeHist,
-    openMoreMenu, openEnhanceFlyout, toastText, waitToast,
+    openMoreMenu, openEnhanceFlyout, toastText, waitToast, clickInViewport,
 };

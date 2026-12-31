@@ -121,13 +121,30 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
       s.setView({ x: 0, y: 0, k: 0.68 });
     });
 
+    // 相邻节点开关：新行为下默认会收成紧凑摘要（甚至隐藏）；布局回归测量完整面板时用节点工具条的「展开」入口主动展开，
+    // 默认紧凑 / 隐藏与外部命中断言由专项遮挡回归和下方折叠段分别验证。
+    const ensureFullPanel = async () => {
+      for (let i = 0; i < 3; i++) {
+        const st = await page.evaluate(() => { const p = document.querySelector('#gp'); return p ? { pres: p.dataset.panelPresentation || '', disp: getComputedStyle(p).display, mode: p.dataset.panelMode || '' } : null; });
+        if (st && st.disp !== 'none' && st.pres === 'full' && st.mode === 'below') return;
+        const clicked = await H.clickInViewport(page, ['.panel-recover[data-panel-recover]', '#ntb [data-panel-recover]', '#gp [data-panel-collapse]', '#gp [data-batch-collapse]']);
+        if (!clicked) { await sleep(120); continue; }
+        await sleep(180);
+      }
+    };
     const select = async (id) => {
       await page.evaluate((nid) => window.__cn.setUI({ sel: new Set([nid]), edge: null }), id);
+      try { await page.waitForFunction((nid) => { const p = document.querySelector('#gp'); const n = window.__cn.node(nid); return !!p && !!n; }, id, { timeout: 8000 }); }
+      catch (e) { console.log('SELFAIL', id, JSON.stringify(await page.evaluate((nid) => ({ gp: !!document.querySelector('#gp'), sel: [...window.__cn.state.ui.sel], node: !!window.__cn.node(nid), root: !!document.querySelector('.cn-root'), body: document.body.innerHTML.slice(0, 120), vp: innerWidth + 'x' + innerHeight }), id)), 'ERRS', JSON.stringify(pageErrors.slice(-3))); throw e; }
+      await sleep(120);
+      await ensureFullPanel();
+      if (process.env.DEBUG_SEL) console.log('SEL', id, JSON.stringify(await page.evaluate(() => { const p = document.querySelector('#gp'); const recs = Array.from(document.querySelectorAll('[data-panel-recover]')).map((e) => ({ inNtb: !!e.closest('#ntb'), r: e.getBoundingClientRect().toJSON(), disp: getComputedStyle(e).display })); return { pres: p && p.dataset.panelPresentation, mode: p && p.dataset.panelMode, disp: p && getComputedStyle(p).display, rect: p && p.getBoundingClientRect().toJSON(), recs, ntb: !!document.querySelector('#ntb'), sel: [...window.__cn.state.ui.sel] }; })));
       await page.waitForFunction((nid) => { const p = document.querySelector('#gp'); const n = window.__cn.node(nid); return !!p && !!n && p.getAttribute('data-panel-mode') === 'below' && p.getBoundingClientRect().height > 40; }, id, { timeout: 8000 });
       await sleep(260);
     };
     const place = async (id, k, where) => {
-      await page.evaluate(({ id, k, where }) => {
+      await page.evaluate(() => { window.scrollTo(0, 0); const r = document.querySelector('.cn-root'); if (r) { r.scrollLeft = 0; r.scrollTop = 0; } const stg = document.querySelector('#stage'); if (stg) { stg.scrollLeft = 0; stg.scrollTop = 0; } });
+      const raw = await page.evaluate(({ id, k, where }) => {
         const s = window.__cn; const n = s.node(id); const stage = document.querySelector('#stage').getBoundingClientRect();
         const w = innerWidth; const h = innerHeight;
         let cx = stage.left + stage.width / 2; let top = Math.max(100, h * 0.16);
@@ -135,9 +152,11 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
         if (where === 'right') cx = stage.right - 12;
         if (where === 'bottom') top = stage.bottom + 20;
         s.setView({ k, x: cx - (n.x + n.w / 2) * k, y: top - n.y * k });
+        return { ...s.state.view };
       }, { id, k, where });
-      const raw = await page.evaluate(() => ({ ...window.__cn.state.view }));
-      await sleep(340);
+      await sleep(300);
+      await ensureFullPanel();
+      await sleep(80);
       return raw;
     };
     const measure = (id) => page.evaluate((gid) => {
@@ -228,7 +247,8 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
     const runningState = await page.evaluate(() => { const n = window.__cn.node('g_ir'); return (n.data.batch.journal.rows || []).map((r) => r.status); });
 
     /* ---------- A. 三视口 × 主要节点类型（浅色/深色、侧栏、缩放） ---------- */
-    const viewports = [[1280, 800], [1440, 900], [1920, 1080]];
+    // 验收矩阵：12 种状态 × 5 组视口/位置（1280×720 居中、1440×900 居中、1280×800 靠左、1280×720 靠右、1920×1080 居中）
+    const viewports = [[1280, 720, 'center'], [1440, 900, 'center'], [1280, 800, 'left'], [1280, 720, 'right'], [1920, 1080, 'center']];
     const baseNodes = [
       ['普通文本', 'txt', { videoParams: false }],
       ['普通图片', 'img', {}],
@@ -243,13 +263,13 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
       ['通用表格批量图片·完成', 'g_ti', { batch: true }],
       ['通用表格批量视频·完成', 'g_tv', { batch: true, videoParams: true }],
     ];
-    for (const [w, h] of viewports) {
+    for (const [w, h, where] of viewports) {
       await page.setViewportSize({ width: w, height: h }); await sleep(250);
       for (const [name, id, opts] of baseNodes) {
         await select(id);
-        await place(id, 0.68, 'center');
+        await place(id, 0.68, where);
         const before = await page.evaluate(() => ({ ...window.__cn.state.view }));
-        const m = validate(name + ' @ ' + w + '×' + h + ' 68% 浅色', await measure(id), opts);
+        const m = validate(name + ' @ ' + w + '×' + h + ' ' + where + ' 68% 浅色', await measure(id), opts);
         // 状态矩阵检查：完成/部分/运行中/待生成
         if (id === 'g_id') check(name + '：完成态=done、提示词区收起、候选图存在', m.batchState === 'done' && m.promptCollapsed && m.batchLabel.includes('已完成'), { state: m.batchState, collapsed: m.promptCollapsed, label: m.batchLabel });
         if (id === 'g_if') check(name + '：部分失败态=partial 且失败行可见', m.batchState === 'partial' && m.batchLabel.includes('部分完成'), { state: m.batchState, label: m.batchLabel });
@@ -347,12 +367,28 @@ const check = (name, ok, detail) => { results.push({ name, ok: !!ok, ...(ok ? {}
     {
       await select('g_id'); await place('g_id', 0.68, 'center');
       const before = await measure('g_id');
-      await page.locator('#gp [data-batch-collapse]').click(); await sleep(250);
+      // 面板外命中：展开时确认原节点与邻近节点控件仍可见；收起（紧凑摘要 / 隐藏）后原上游「继续编辑」必须可直接点中
+      const hitOf = (sel) => page.evaluate((s) => { const el = document.querySelector(s); if (!el) return null; const b = el.getBoundingClientRect(); if (b.width < 1 || b.height < 1) return { ok: false, missing: true }; const pts = [[b.left + b.width / 2, b.top + b.height / 2], [b.left + 4, b.top + 4], [b.right - 4, b.top + 4], [b.left + 4, b.bottom - 4], [b.right - 4, b.bottom - 4]]; const out = pts.map(([x, y]) => { const h = document.elementFromPoint(x, y); return { x: +x.toFixed(1), y: +y.toFixed(1), ok: !!h && (h === el || el.contains(h) || h.contains(el)), hit: h ? (h.className || h.tagName) : null }; }); out.rect = { l: +b.left.toFixed(1), t: +b.top.toFixed(1), r: +b.right.toFixed(1), b: +b.bottom.toFixed(1), vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY, cn: (() => { const r = document.querySelector('.cn-root'); return r ? { sl: r.scrollLeft, st: r.scrollTop } : null; })(), stage: (() => { const r = document.querySelector('#stage').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width }; })(), agent: window.__cn.state.ui.agentOpen, sel: [...window.__cn.state.ui.sel], view: { ...window.__cn.state.view } }; return out; }, sel);
+      await page.locator('#gp [data-batch-collapse]').click(); await sleep(300);
       const collapsed = await measure('g_id');
-      check('折叠为进度条：面板 left/top 不漂移，宽度不变', Math.abs(collapsed.panel.l - before.panel.l) <= 1 && Math.abs(collapsed.panel.t - before.panel.t) <= 1 && Math.abs(collapsed.panel.w - before.panel.w) <= 1, { before: { l: before.panel.l, t: before.panel.t, w: before.panel.w, h: before.panel.h }, collapsed: { l: collapsed.panel.l, t: collapsed.panel.t, w: collapsed.panel.w, h: collapsed.panel.h } });
-      await page.locator('#gp [data-batch-collapse]').click(); await sleep(250);
-      const expanded = await measure('g_id');
-      check('再次展开：面板仍在节点正下方居中', Math.abs(expanded.centerDiff) <= 2 && expanded.gap >= 12 && expanded.gap <= 16 && Math.abs(expanded.panel.l - before.panel.l) <= 1 && Math.abs(expanded.panel.t - before.panel.t) <= 1, { before: before.panel, expanded: expanded.panel });
+      await page.evaluate(() => { window.scrollTo(0, 0); const r = document.querySelector('.cn-root'); if (r) { r.scrollLeft = 0; r.scrollTop = 0; } const stg = document.querySelector('#stage'); if (stg) { stg.scrollLeft = 0; stg.scrollTop = 0; } });
+      const collapsedState = await page.evaluate(() => { const gp = document.querySelector('#gp'); return gp ? { pres: gp.dataset.panelPresentation, disp: getComputedStyle(gp).display, collapsed: !!gp.querySelector('.bp.collapsed') || gp.dataset.panelPresentation === 'hidden' } : null; });
+      check('收起看画布：完整面板退出，转为下方紧凑摘要或隐藏（不再留大块透明层）', !!collapsedState && collapsedState.collapsed && (collapsedState.disp === 'none' || collapsed.panel.h < before.panel.h), { before: before.panel, collapsed: collapsed.panel, collapsedState });
+      // 收起后原上游「继续编辑」真实命中：用未被拖走的同布局节点 g_vf 验证（g_id 已在前一段真实拖到右侧，脚本节点不在当前视口）
+      await select('g_vf'); await place('g_vf', 0.68, 'center');
+      const vfBefore = await measure('g_vf');
+      await page.locator('#gp [data-batch-collapse]').click(); await sleep(300);
+      await page.evaluate(() => { window.scrollTo(0, 0); const r = document.querySelector('.cn-root'); if (r) { r.scrollLeft = 0; r.scrollTop = 0; } const stg = document.querySelector('#stage'); if (stg) { stg.scrollLeft = 0; stg.scrollTop = 0; } });
+      const scriptHit = await hitOf('.node[data-id="sg_vf"] [data-script-open]');
+      check('收起后原上游「继续编辑」中心与四个内缩点都直接命中所属控件', Array.isArray(scriptHit) && scriptHit.length === 5 && scriptHit.every((x) => x.ok), scriptHit);
+      // 再展开当前 g_vf：隐藏态从节点自身/工具条恢复，紧凑态直接点「展开结果」
+      const vfCollapsed = await page.evaluate(() => { const gp = document.querySelector('#gp'); return gp ? { pres: gp.dataset.panelPresentation, disp: getComputedStyle(gp).display } : null; });
+      if (vfCollapsed && vfCollapsed.disp === 'none') await H.clickInViewport(page, ['.panel-recover[data-panel-recover]', '#ntb [data-panel-recover]']);
+      else await page.locator('#gp [data-batch-collapse]').click();
+      await sleep(280);
+      const expanded = await measure('g_vf');
+      check('再次展开：面板仍在节点正下方居中', Math.abs(expanded.centerDiff) <= 2 && expanded.gap >= 12 && expanded.gap <= 16 && Math.abs(expanded.panel.l - vfBefore.panel.l) <= 1 && Math.abs(expanded.panel.t - vfBefore.panel.t) <= 1, { before: vfBefore.panel, expanded: expanded.panel, vfCollapsed });
+      check('主动展开覆盖密排区域时始终露出「收起看画布」入口', await page.locator('#gp [data-panel-collapse], #gp [data-batch-collapse]').filter({ hasText: '收起看画布' }).count() > 0);
       // 底部操作真实点击（重新生成会先确认，取消后不发请求）
       const beforeCalls = calls.image.length;
       await page.locator('#gp [data-batch-action]').first().click(); await sleep(250);

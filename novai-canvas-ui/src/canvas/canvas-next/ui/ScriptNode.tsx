@@ -17,6 +17,7 @@ import { OptimizeButton } from './OptimizeButton';
 import { keyHint } from './shortcuts';
 import { openModelMenu } from './ModelMenu';
 import { NodePanel, NodePanelTop, NodePanelPortal, PresetAction, SendAction } from './NodePanel';
+import { usePanelPresentation } from './panelPresentation';
 import './script-config.css';
 
 const setScript = (store: ReturnType<typeof useCtl>['store'], id: string, fn: (s: ScriptGeneratorData) => ScriptGeneratorData, history = false) => {
@@ -156,6 +157,7 @@ function ScriptDraftOptimizeDialog({ draft, entry, modelId, modelName, onConfirm
 /* ---------- 输入面板（公共节点编辑器） ---------- */
 export function ScriptInputPanel({ node }: { node: CanvasNode }) {
   const ctl = useCtl(); const store = ctl.store;
+  const presentation = usePanelPresentation();
   const doc = useS((s) => s.doc); useS((s) => s.models);
   const pick = useS((s) => s.ui.pick);
   const script = useMemo(() => scriptOf(node), [node]);
@@ -409,6 +411,8 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
       onCollapse={closeExpanded}
       onCopy={() => void copyDraft()}
       copied={copied}
+      collapseWatch={presentation.collision && !presentation.compact}
+      onCollapseWatch={presentation.collapseToCompact}
       rootAttrs={{ 'data-script-panel': node.id, 'data-entry': mode }}
       expandAttrs={{ 'data-script-expand': '' }}
     />}
@@ -449,8 +453,15 @@ export function ScriptInputPanel({ node }: { node: CanvasNode }) {
       <SendAction expanded={expanded} disabled={blocked} busy={busy} title={sendTitle} ariaLabel={sendTitle} onClick={() => void submit()} className={blocked ? 'sn-send-blocked' : undefined} extraData={{ 'data-script-submit': '' }} />
     </>}
   />;
+  const compactBar = presentation.compact && !expanded ? <div className="gp-compact-summary" data-panel-compact data-panel-kind="script">
+    <Icon name="list" size="s" />
+    <span className="gp-compact-title">{script.title || '脚本生成器'}</span>
+    <span className="gp-compact-meta" data-panel-compact-meta>{filled ? `${script.shots.length} 个镜头` : '待输入'}{script.shots.length ? ` · 已合成 ${script.shots.filter((s) => !!s.imageResult?.urls?.length || !!s.videoResult?.urls?.length).length} / ${script.shots.length}` : ''}{draftValue.trim() ? ` · ${draftValue.trim().replace(/\s+/g, ' ').slice(0, 24)}` : ''}</span>
+    <span className="sp" />
+    <button type="button" className="linkbtn gp-compact-expand" data-panel-expand title="展开编辑器" onClick={() => presentation.expandFull()}><Icon name="expand" size="xs" />展开编辑器</button>
+  </div> : null;
   const panelNode = <NodePanelPortal expanded={expanded} onClose={closeExpanded}>{panelUi}</NodePanelPortal>;
-  return panelNode;
+  return <>{compactBar}{panelNode}</>;
 }
 
 /* ---------- 下游配置弹窗 ---------- */

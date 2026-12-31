@@ -454,8 +454,16 @@ export function Viewport() {
       vp.style.backgroundPosition = `${v.x}px ${v.y}px`;
     };
     apply();
-    const off = store.subscribe(() => { if (!raf) raf = requestAnimationFrame(apply); });
-    return () => { off(); if (raf) cancelAnimationFrame(raf); clearTimeout(zoomVarsTimer); resetVisibleNodes(); };
+    // view 变化走微任务合并：保证一次 setView 之后、同一任务结束前 DOM 变换已落地，不依赖下一帧 rAF（后台/节流时也不会留下旧帧画面）；
+    // 纯文档内容变化仍用 rAF 合并，避免每个文档事件都扫一遍可见节点。
+    let lastView = store.state.view; let micro = false; let disposed = false;
+    const applyNow = () => { micro = false; if (disposed) return; if (raf) { cancelAnimationFrame(raf); raf = 0; } apply(); };
+    const off = store.subscribe(() => {
+      const v = store.state.view;
+      if (v !== lastView) { lastView = v; if (!micro) { micro = true; queueMicrotask(applyNow); } }
+      else if (!raf) raf = requestAnimationFrame(() => { raf = 0; apply(); });
+    });
+    return () => { disposed = true; off(); if (raf) cancelAnimationFrame(raf); clearTimeout(zoomVarsTimer); resetVisibleNodes(); };
   }, [ctl]);
 
   // 空格拖动画布

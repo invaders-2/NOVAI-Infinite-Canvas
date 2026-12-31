@@ -1,8 +1,8 @@
 /** 脚本节点下游的批量任务面板：按镜头展示任务状态、候选图、首帧与单镜重试。状态只从真实任务记录推导。 */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CanvasNode } from '../../react-canvas/reactCanvasStore';
 import { genOf, outOf, type GenKind } from '../model';
-import { batchOf, batchRows, ownRefCount, planRow, rowsToRun, withBatch } from '../table';
+import { batchOf, batchRows, ownRefCount, planRow, previewThumbUrl, rowsToRun, withBatch } from '../table';
 import { taskPlanOf } from '../tableWorkflow';
 import { applyScriptVideoRecovery, isScriptNode, scriptOf, shotPromptStatus, durationWarningOf, withScriptGenerator, type ScriptImageResult, type ScriptShot } from '../scriptGenerator';
 import { resolveScriptVideos, isLikelyVideoUrl, type ScriptVideoResolution } from '../scriptVideo';
@@ -11,9 +11,11 @@ import { stopNode, type RunOpts } from '../engine';
 import { stopGate } from '../restore';
 import { batchActionsOf, deriveBatchView, batchPhaseBadge, type BatchRowInput, type BatchRowView } from '../batchState';
 import { useCtl, useS } from './ctx';
+import { usePanelPresentation } from './panelPresentation';
 import { Icon } from './Icon';
 import { ScriptThumb, previewScriptImage } from './scriptMedia';
 import { ImageViewer, type ViewItem } from './ImageViewer';
+import { openPop } from './overlay';
 import { ratioLabelOfWH, ratioMismatch, ratioValueOf } from '../aspectRatio';
 import './batch-panel.css';
 
@@ -26,16 +28,49 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
   const scriptNode = upstream[0];
   const script = scriptNode ? scriptOf(scriptNode) : null;
   const kind = node.kind as 'image' | 'video';
-  const [collapsed, setCollapsed] = useState(false);
+  const presentation = usePanelPresentation();
+  const [localCollapsed, setLocalCollapsed] = useState(false);
+  // 相邻节点碰撞时由 SelectionUI 统一收成紧凑摘要；独立复用时保留本地折叠状态
+  const collapsed = presentation.controlled ? presentation.compact : localCollapsed;
+  const listScrollRef = useRef(0);
+  const listRef = useRef<HTMLDivElement>(null);
+  const toggleCollapsed = () => {
+    if (!collapsed && listRef.current) listScrollRef.current = listRef.current.scrollTop;
+    if (presentation.controlled) presentation.toggleCompact();
+    else setLocalCollapsed((v) => !v);
+  };
   const [view, setView] = useState<{ items: ViewItem[]; start: number } | null>(null);
+  const [videoView, setVideoView] = useState<{ src: string; poster?: string; title: string } | null>(null);
+  const [candPx, setCandPx] = useState(176);
   const [openDetails, setOpenDetails] = useState(false);
   const [aspectMode, setAspectMode] = useState<'source' | 'target'>('source');
   const [measuredRatios, setMeasuredRatios] = useState<Record<string, string>>({});
-  const listRef = useRef<HTMLDivElement>(null);
   /** 未参与本次生成的镜头默认折叠；查看全部时只做中性展示，不显示无关错误 */
   const [showAllRows, setShowAllRows] = useState(false);
   const [videoReread, setVideoReread] = useState(0);
-  useEffect(() => { setShowAllRows(false); setVideoReread(0); }, [node.id, kind, scriptNode?.id]);
+  useEffect(() => { setShowAllRows(false); setVideoReread(0); listScrollRef.current = 0; }, [node.id, kind, scriptNode?.id]);
+  // 紧凑 ↔ 展开切换保留列表滚动位置
+  useLayoutEffect(() => { if (!collapsed && listRef.current) listRef.current.scrollTop = listScrollRef.current; }, [collapsed]);
+  // 候选图按结果区可用高度等比适配：矮窗口用可辨认的小方图 + 始终可见的更多入口，高窗口给足 140–176px
+  useLayoutEffect(() => {
+    if (collapsed) return;
+    const el = listRef.current; if (!el) return;
+    const measure = () => {
+      // 用面板最大可用高度而不是当前 clientHeight：图片尺寸反过来会改变面板高度，直接读 clientHeight 会形成观察器自激循环
+      const gp = el.closest('#gp') as HTMLElement | null;
+      const maxH = gp ? (parseFloat(gp.style.maxHeight || '0') || gp.clientHeight) : el.clientHeight;
+      const gr = gp ? gp.getBoundingClientRect() : null; const er = el.getBoundingClientRect();
+      const above = gr ? er.top - gr.top : 0;
+      const below = gr ? Math.max(0, gr.bottom - er.bottom) : 0;
+      const maxBodyH = Math.max(80, maxH - above - below);
+      const min = (typeof window !== 'undefined' && window.innerHeight >= 850) ? 140 : 64;
+      const next = Math.max(min, Math.min(176, Math.floor(maxBodyH) - 52));
+      setCandPx(next);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null; ro?.observe(el);
+    return () => { ro?.disconnect(); };
+  }, [collapsed, node.id]);
   // 异步结果回来时只改内容，不抢焦点；收起状态由用户控制，不因状态变化自动展开/折叠
   const liveRunningRef = useRef(false);
   useEffect(() => { liveRunningRef.current = !!runtime; }, [runtime]);
@@ -234,22 +269,19 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
   };
 
   const phaseClass = panel.phase;
-  return <div className={`sn-batch bp${collapsed ? ' collapsed' : ''}`} data-script-batch-preview={kind} data-script-id={scriptNode.id} data-batch-state={panel.phase} data-batch-collapsed={collapsed ? '1' : undefined}>
+  return <div className={`sn-batch bp${collapsed ? ' collapsed' : ''}`} data-script-batch-preview={kind} data-script-id={scriptNode.id} data-batch-state={panel.phase} data-batch-collapsed={collapsed ? '1' : undefined} style={{ '--sn-cand-px': `${candPx}px` } as React.CSSProperties}>
     <div className="bp-head sn-batch-head">
       <Icon name={kind === 'image' ? 'image' : 'video'} size="s" />
       <span className="bp-summary" data-script-batch-plan>{panel.summary}</span>
       {batchPhaseBadge(panel) ? <span className={`bp-state ${phaseClass}`} data-batch-state-label>{batchPhaseBadge(panel)}</span> : null}
       <span className="sp" />
       {collapsed && panel.phase === 'running' ? <span className="bp-mini-progress" aria-hidden="true"><i style={{ width: `${panel.runTotal ? Math.round((panel.completed / panel.runTotal) * 100) : 0}%` }} /></span> : null}
-      <button type="button" className="bp-collapse" data-batch-collapse aria-expanded={!collapsed} aria-label={collapsed ? '展开任务面板' : '折叠为进度条'} title={collapsed ? '展开任务面板' : '折叠为进度条'} onClick={() => setCollapsed((v) => !v)}><Icon name={collapsed ? 'down' : 'up'} size="xs" /></button>
+      <button type="button" className="bp-collapse bp-toggle" data-batch-collapse aria-expanded={!collapsed} aria-label={collapsed ? '展开结果' : '收起看画布'} title={collapsed ? '展开结果' : '收起看画布'} onClick={toggleCollapsed}><Icon name={collapsed ? 'down' : 'up'} size="xs" /><span>{collapsed ? '展开结果' : '收起看画布'}</span></button>
     </div>
     {collapsed ? null : <>
       <div className="sn-batch-list bp-body" ref={listRef}>
-        {kind === 'video' && script.shots.length ? <div className="bp-video-meta" data-script-video-meta>
-          <span>入口 <b>{script.entry === 'character' ? '角色' : script.entry === 'manual' ? '手写' : '剧本'}</b></span>
-          <span>已选 <b>{selected.length}/{script.shots.length}</b> 镜</span>
-          <span>模型 <b>{m?.name || '未选择'}</b></span>
-          {videoMismatches.length ? <span className="bp-video-warn" data-script-mismatch-list>画幅不一致：{videoMismatches.map((x) => `镜头 ${script.shots.indexOf(x.shot) + 1}`).join('、')}</span> : null}
+        {kind === 'video' && script.shots.length && videoMismatches.length ? <div className="bp-video-meta" data-script-video-meta>
+          <span className="bp-video-warn" data-script-mismatch-list>画幅不一致：{videoMismatches.map((x) => `镜头 ${script.shots.indexOf(x.shot) + 1}`).join('、')}</span>
         </div> : null}
         {kind === 'video' && missingFirstCount > 0 ? <div className={'sn-hint bp-hint' + (noT2V ? ' warn' : '')} data-script-missing-frames><Icon name="alert" size="xs" /><span>{noT2V ? `${missingFirstCount} 镜缺少首帧，当前模型不支持文生视频：请先选首帧或换支持文生视频的模型（不会自动生图）` : `${missingFirstCount} 镜未选首帧：将按文生视频无图路径生成，不会自动生图`}</span>{noT2V ? <button type="button" className="linkbtn" data-script-fix-first onClick={openEditor}><Icon name="frame" size="xs" />去选首帧</button> : null}</div> : null}
         {!m ? <div className="sn-hint bp-hint warn"><Icon name="alert" size="xs" /><span>还没有选择{kind === 'image' ? '图片' : '视频'}模型，请先在下方模型菜单选择</span></div> : null}
@@ -316,34 +348,43 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
             <button type="button" className="linkbtn" data-video-audio-retry={shot.id} disabled={!!runtime} onClick={() => void retryVideoWithoutAudio(shot.id, v, plannedOne)}><Icon name="audio" size="xs" />关闭音频并重试此镜</button>
           </div> : null;
           const candidatesBlock = kind === 'image' && urls.length ? <div className="sn-candidates" data-script-candidates={shot.id}>
-            <div className="sn-candidates-head">
-              <span className="sn-label">{stale ? '上次候选（输入已变更，仅参考）' : `这一镜的候选图 · ${urls.length} 张`}</span>
-              {stale ? <span className="sn-state stale">待更新</span> : null}
-              {v.status === 'completed' && urls.some((u) => u === shot.firstFrame) ? <span className="sn-state done">已选首帧</span> : null}
-              <span className="sp" />
-              {resultNodeId && store.node(resultNodeId) ? <button type="button" className="linkbtn" data-script-locate-result={shot.id} onClick={() => ctl.focusNode(resultNodeId)}><Icon name="search" size="xs" />定位节点</button> : null}
-            </div>
+            <div className="sn-candidate-summary"><span className="sn-label">{stale ? '上次候选（输入已变更，仅参考）' : `这一镜的候选图 · ${urls.length} 张`}</span>{stale ? <span className="sn-state stale">待更新</span> : null}{v.status === 'completed' && urls.some((u) => u === shot.firstFrame) ? <span className="sn-state done">已选首帧</span> : null}</div>
             <div className={`sn-candidate-list${urls.length === 1 ? ' single' : ''}`}>{urls.map((u, k) => {
-              const isFirst = shot.firstFrame === u;
+              const isFirst = shot.firstFrame === u; const isLast = shot.lastFrame === u;
               const canUse = candidateOk && !runtime;
               return <div key={u + k} className={'sn-candidate' + (isFirst ? ' selected' : '')} data-script-candidate={k + 1}>
-                <button type="button" className="sn-candidate-img" onClick={() => openCandidateViewer(shot, k)} aria-label={`放大 镜头 ${i + 1} 候选 ${k + 1}`} title="查看大图">
-                  <ScriptThumb url={u} title={`候选 ${k + 1}`} size={urls.length === 1 ? 176 : 152} />
+                <button type="button" className="sn-candidate-img" onClick={() => openCandidateViewer(shot, k, urls)} aria-label={`放大 镜头 ${i + 1} 候选 ${k + 1}`} title="查看大图">
+                  <ScriptThumb url={u} title={`候选 ${k + 1}`} size={176} />
                 </button>
-                <div className="sn-candidate-foot">
-                  <span className="tnum">候选 {k + 1}</span>
-                  {isFirst ? <span className="sn-state done">当前首帧</span> : canUse ? <button type="button" className="linkbtn" data-script-set-first={shot.id + ':' + (k + 1)} onClick={() => void setFrame(shot.id, u)}>设为首帧</button> : null}
-                  {!isFirst && canUse && kind === 'image' ? <button type="button" className="linkbtn bp-last" data-script-set-last={shot.id + ':' + (k + 1)} onClick={() => void setFrame(shot.id, u, 'last')}>设为尾帧</button> : null}
+                <div className="sn-candidate-side">
+                  <div className="sn-candidate-foot">
+                    <span className="tnum">候选 {k + 1}</span>
+                    {stale ? <span className="sn-state stale">上次候选</span> : null}
+                    {isFirst ? <span className="sn-state done">当前首帧</span> : canUse ? <button type="button" className="linkbtn" data-script-set-first={shot.id + ':' + (k + 1)} onClick={() => void setFrame(shot.id, u)}>设为首帧</button> : null}
+                    {!isFirst && canUse && kind === 'image' ? <button type="button" className="linkbtn bp-last" data-script-set-last={shot.id + ':' + (k + 1)} onClick={() => void setFrame(shot.id, u, 'last')}>设为尾帧</button> : null}
+                    {isLast ? <span className="sn-state done">当前尾帧</span> : null}
+                  </div>
+                  <div className="sn-cand-actions">
+                    <button type="button" className="linkbtn" data-script-view-candidate={shot.id + ':' + (k + 1)} onClick={() => openCandidateViewer(shot, k, urls)}><Icon name="zoomin" size="xs" />查看大图</button>
+                    <button type="button" className="linkbtn" data-script-more-candidate={shot.id + ':' + (k + 1)} aria-haspopup="dialog" onClick={(e) => openPop(e.currentTarget, (close) => <div className="sn-cand-pop" data-script-candidate-pop>
+                      <div className="mh">镜头 {i + 1} · 候选 {k + 1}</div>
+                      <button type="button" className="mi" data-script-pop-view={k + 1} onClick={() => { close(); openCandidateViewer(shot, k, urls); }}><Icon name="zoomin" size="s" /><span>查看大图</span></button>
+                      {canUse && !isFirst ? <button type="button" className="mi" data-script-pop-first={k + 1} onClick={() => { close(); void setFrame(shot.id, u); }}><Icon name="frame" size="s" /><span>设为首帧</span></button> : null}
+                      {canUse && !isLast ? <button type="button" className="mi" data-script-pop-last={k + 1} onClick={() => { close(); void setFrame(shot.id, u, 'last'); }}><Icon name="frame" size="s" /><span>设为尾帧</span></button> : null}
+                      {urls.length > 1 ? <div className="mh">其他候选</div> : null}
+                      {urls.map((u2, k2) => k2 === k ? null : <button key={u2 + k2} type="button" className="mi" data-script-pop-pick={k2 + 1} onClick={() => { close(); openCandidateViewer(shot, k2, urls); }}><Icon name="image" size="s" /><span>查看候选 {k2 + 1}</span></button>)}
+                    </div>, 'down', 'left')}><Icon name="more" size="xs" />更多</button>
+                  </div>
                 </div>
               </div>;
             })}</div>
           </div> : null;
           const vres = kind === 'video' ? videoResolutionByShot.get(shot.id) : undefined;
           const videoLocateId = resultNodeId || vres?.locateNodeId;
+          const firstVideo = vres?.items.find((it) => it.state === 'video' || it.state === 'unresolved');
           const videoBlock = kind === 'video' && vres && vres.items.length ? <div className="sn-video-result" data-script-video-result={shot.id}>
-            <div className="sn-candidates-head"><span className="sn-label">这一镜的视频结果 · {vres.items.length} 条</span><span className="sp" />{videoLocateId && store.node(videoLocateId) ? <button type="button" className="linkbtn" data-script-locate-result={shot.id} onClick={() => ctl.focusNode(videoLocateId)}><Icon name="search" size="xs" />定位节点</button> : null}</div>
             <div className="sn-video-list">{vres.items.slice(0, 4).map((item, k) => (item.state === 'video' || item.state === 'unresolved'
-              ? <ScriptVideoPlayer key={item.src + k} src={item.src} poster={item.poster} index={k + 1} shotId={shot.id} onLocate={videoLocateId && store.node(videoLocateId) ? () => ctl.focusNode(videoLocateId) : undefined} />
+              ? <ScriptVideoPlayer key={item.src + k} src={item.src} poster={item.poster} index={k + 1} shotId={shot.id} onOpenFull={() => setVideoView({ src: item.src, poster: item.poster, title: `镜头 ${i + 1} · 视频 ${k + 1}` })} onLocate={videoLocateId && store.node(videoLocateId) ? () => ctl.focusNode(videoLocateId) : undefined} />
               : <div key={item.stored + k} className="sn-video-unavailable sn-video-cover" data-script-video-cover-only={k + 1} data-video-cover-reason={item.state}>
                   <img src={item.poster || item.stored} alt="视频封面" />
                   <span>{item.state === 'ambiguous-cover' ? '有多条历史视频都匹配这张封面，无法唯一确定视频文件；已保留原记录。请定位原结果节点核对。' : '暂未获取到视频文件：这条结果目前只保存了封面图，暂时无法播放。'}<br /><span className="sn-video-note">不会自动重新生成，也不会产生新的扣费；首帧 / 尾帧保持不变。</span></span>
@@ -351,7 +392,7 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
                   {videoLocateId && store.node(videoLocateId) ? <button type="button" className="linkbtn" data-script-video-locate={shot.id} onClick={() => ctl.focusNode(videoLocateId)}><Icon name="search" size="xs" />定位原结果节点</button> : null}
                 </div>
             ))}</div>
-            <div className="sn-video-foot"><button type="button" className="linkbtn" data-script-locate-shot={shot.id} onClick={() => { const el = listRef.current?.querySelector(`[data-script-batch-row="${shot.id}"]`) as HTMLElement | null; el?.scrollIntoView({ block: 'nearest' }); setOpenDetails(true); }}><Icon name="frame" size="xs" />定位对应镜头</button></div>
+            <div className="sn-video-foot">{videoLocateId && store.node(videoLocateId) ? <button type="button" className="linkbtn" data-script-locate-result={shot.id} onClick={() => ctl.focusNode(videoLocateId)}><Icon name="search" size="xs" />定位节点</button> : null}<button type="button" className="linkbtn" data-script-locate-shot={shot.id} onClick={() => { const el = listRef.current?.querySelector(`[data-script-batch-row="${shot.id}"]`) as HTMLElement | null; el?.scrollIntoView({ block: 'nearest' }); setOpenDetails(true); }}><Icon name="frame" size="xs" />定位对应镜头</button></div>
           </div> : null;
           const frameCandidates = kind === 'video' && shot.imageResult?.urls.length ? <div className="sn-frame-candidates" data-script-frame-candidates={shot.id}>
             <span className="sn-label">首帧候选</span>
@@ -378,6 +419,7 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
               <div className="sn-brow-actions">
                 {v.inRun && inThisRun && (v.status === 'completed' || v.status === 'stale' || v.status === 'failed') && (v.status === 'failed' || panel.runTotal > 1) ? <button type="button" className="linkbtn" data-script-row-retry={shot.id} disabled={!!runtime} onClick={() => void retryOne(v, plannedOne)}><Icon name="refresh" size="xs" />{v.status === 'failed' ? '重试此镜' : '重跑此镜'}</button> : null}
                 {kind === 'image' && urls.length ? <button type="button" className="linkbtn" data-script-locate-shot={shot.id} onClick={() => openCandidateViewer(shot, 0, urls)}><Icon name="zoomin" size="xs" />查看大图</button> : null}
+                {resultNodeId && store.node(resultNodeId) ? <button type="button" className="linkbtn" data-script-locate-result={shot.id} onClick={() => ctl.focusNode(resultNodeId)}><Icon name="search" size="xs" />定位节点</button> : null}
                 <span className="sp" />
                 <button type="button" className="linkbtn bp-toggle-details" data-script-row-details aria-expanded={openDetails} onClick={() => setOpenDetails((x) => !x)}><Icon name={openDetails ? 'up' : 'down'} size="xs" />{openDetails ? '收起提示词' : '提示词与参数'}</button>
               </div>
@@ -408,22 +450,60 @@ export function ScriptBatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (e
       </div>
     </>}
     {view ? <ImageViewer items={view.items} start={view.start} onClose={() => setView(null)} /> : null}
+    {videoView ? <ImageViewer items={[{ src: videoView.src, poster: videoView.poster, title: videoView.title, kind: 'video' }]} start={0} onClose={() => setVideoView(null)} /> : null}
   </div>;
 }
 
-/** 单个视频结果：真实视频地址 + 封面 poster；加载失败给明确状态与「重新读取」，不自动重新生成 */
-function ScriptVideoPlayer({ src, poster, index, shotId, onLocate }: {
-  src: string; poster?: string; index: number; shotId: string; onLocate?: () => void;
+/** 单个视频结果：真实视频地址 + 独立封面 poster；按结果区可用高度等比适配首条预览，控制条放不下时改用完整封面 + 可见播放键 + 放大播放器 */
+function ScriptVideoPlayer({ src, poster, index, shotId, onLocate, onOpenFull }: {
+  src: string; poster?: string; index: number; shotId: string; onLocate?: () => void; onOpenFull?: () => void;
 }) {
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [fitH, setFitH] = useState(0);
+  const [coverMode, setCoverMode] = useState(false);
   useEffect(() => { setFailed(false); }, [src]);
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current; if (!wrap) return;
+    const scroller = wrap.closest('.bp-body') as HTMLElement | null;
+    const measure = () => {
+      if (!scroller) { setFitH(220); setCoverMode(false); return; }
+      const wr = wrap.getBoundingClientRect(); const sr = scroller.getBoundingClientRect();
+      // 用滚动内容里的真实位置判断首屏可见高度（默认 scrollTop=0 时无需盲滚即可看到完整控制条）
+      // 用 #gp 的 maxHeight + 固定页脚高度求结果区可用高度：避免预览自身高度改变 clientHeight 导致 ResizeObserver 自激循环
+      const gp = wrap.closest('#gp') as HTMLElement | null;
+      const gr = gp ? gp.getBoundingClientRect() : null;
+      const maxH = gp ? (parseFloat(gp.style.maxHeight || '0') || gp.clientHeight) : 0;
+      const bodyOffset = gr ? sr.top - gr.top : 0;
+      const below = gr ? Math.max(0, gr.bottom - sr.bottom) : 0;
+      const maxBodyH = maxH > 0 && gr ? Math.max(80, maxH - bodyOffset - below) : scroller.clientHeight;
+      const offset = (wr.top - sr.top) + scroller.scrollTop;
+      const avail = maxBodyH - offset - 4;
+      const cap = avail > 0 ? Math.max(48, Math.min(320, avail)) : 160;
+      setFitH(cap);
+      setCoverMode(avail > 0 && avail < 128);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null; if (scroller) ro?.observe(scroller); ro?.observe(wrap);
+    window.addEventListener('resize', measure);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [src, poster, retry]);
   if (failed) return <div className="sn-video-unavailable" data-script-video-unavailable={index} data-video-failure="load">
     {poster ? <img src={poster} alt="视频封面" /> : null}
     <span>视频无法播放：地址可能已失效，或文件无法解码。不会自动重新生成，也不会产生新的扣费。<br /><span className="sn-video-note">当前视频地址：{src}</span></span>
     <button type="button" className="linkbtn" data-script-video-reread={shotId} onClick={() => { setFailed(false); setRetry((n) => n + 1); }}><Icon name="refresh" size="xs" />重新读取</button>
     {onLocate ? <button type="button" className="linkbtn" data-script-video-locate={shotId} onClick={onLocate}><Icon name="search" size="xs" />定位原结果节点</button> : null}
   </div>;
-  return <video key={src + ':' + retry} src={src} poster={poster || undefined} controls preload="metadata" playsInline
-    data-script-video={index} data-video-url-kind={isLikelyVideoUrl(src) ? 'video-url' : 'unknown-url'} onError={() => setFailed(true)} />;
+  return <div className="sn-video-player" ref={wrapRef} data-video-fit={fitH} data-video-cover-mode={coverMode ? '1' : undefined}>
+    {coverMode && onOpenFull ? <button type="button" className="sn-video-cover-btn" data-script-video-cover={index} onClick={onOpenFull} aria-label="播放视频" title="播放视频" style={fitH ? { height: Math.min(fitH, 220) + 'px' } : undefined}>
+      {poster ? <img src={poster} alt="视频封面" /> : <video src={src} preload="metadata" muted playsInline />}
+      <span className="sn-video-play"><Icon name="play" size="s" /></span>
+      <span className="sn-video-cover-tip">播放视频</span>
+    </button> : null}
+    <video key={src + ':' + retry} src={src} poster={poster || undefined} controls preload="metadata" playsInline
+      style={coverMode ? { position: 'absolute', width: '1px', height: '1px', opacity: 0, pointerEvents: 'none' } : (fitH ? { maxHeight: fitH + 'px' } : undefined)}
+      data-script-video={index} data-video-url-kind={isLikelyVideoUrl(src) ? 'video-url' : 'unknown-url'} onError={() => setFailed(true)} />
+    {!coverMode && onOpenFull ? <button type="button" className="linkbtn sn-video-enlarge" data-script-video-enlarge={index} data-script-video-open={shotId} title="放大播放" onClick={onOpenFull}><Icon name="expand" size="xs" />放大播放</button> : null}
+  </div>;
 }
