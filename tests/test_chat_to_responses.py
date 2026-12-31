@@ -394,6 +394,27 @@ class MainIntegrationResponsesTests(unittest.TestCase):
         self.assertIsInstance(detail, str)
         self.assertNotIn("raw_text", detail)
 
+    def test_image_error_detail_translates_gateway_prompt_sift_codes(self):
+        # 网关生成前的内容复核（Prompt Sift）不是上游生图模型报错：必须显示网关的可读原因，
+        # 不能落进「上游生图接口错误：{原始 JSON}」的兜底文案。
+        cases = {
+            "prompt_needs_review": "内容需要复核，请修改描述后再试，未扣费",
+            "prompt_blocked": "该内容不符合 Shotpad 使用规范，未能生成，未扣除积分",
+            "prompt_sift_unavailable": "内容安全检查暂不可用，请稍后重试，未扣费",
+        }
+        for code, detail_text in cases.items():
+            body = json.dumps({"code": code, "detail": detail_text, "message": detail_text},
+                              ensure_ascii=False)
+            detail = main.friendly_image_error_detail(body, "3:4", "gemini-nano-banana-3")
+            self.assertEqual(detail, detail_text)
+            self.assertNotIn("上游生图接口错误", detail)
+            self.assertNotIn("{", detail)
+
+    def test_image_error_detail_prompt_sift_falls_back_when_gateway_detail_missing(self):
+        body = json.dumps({"code": "prompt_needs_review"})
+        detail = main.friendly_image_error_detail(body, "3:4", "gemini-nano-banana-3")
+        self.assertEqual(detail, "内容需要复核，请修改描述后再试，未扣费")
+
 
 if __name__ == "__main__":
     unittest.main()

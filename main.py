@@ -19630,9 +19630,22 @@ def friendly_upstream_common_error(text):
         return "上游账户余额或额度不足，请到对应平台充值或更换 API Key。"
     return ""
 
+# 网关生成前内容复核（Waffo Prompt Sift）的专用错误码：这不是上游生图接口报错。
+# 网关已经把中文原因放在 detail/message 里；优先透传网关文案，缺字段时再用兜底文案。
+_GATEWAY_PROMPT_SIFT_MESSAGES = {
+    "prompt_needs_review": "内容需要复核，请修改描述后再试，未扣费",
+    "prompt_blocked": "该内容不符合使用规范，未能生成，未扣除积分",
+    "prompt_sift_unavailable": "内容安全检查暂不可用，请稍后重试，未扣费",
+}
+
 def friendly_image_error_detail(text, size="", model=""):
     text = str(text or "")
     lower_text = text.lower()
+    gateway_payload = parse_error_payload_text(text)
+    gateway_code = str(gateway_payload.get("code") or "").strip()
+    if gateway_code in _GATEWAY_PROMPT_SIFT_MESSAGES:
+        gateway_detail = str(gateway_payload.get("detail") or gateway_payload.get("message") or "").strip()
+        return gateway_detail or _GATEWAY_PROMPT_SIFT_MESSAGES[gateway_code]
     if re.search(r"\b413\b", lower_text) or "payload too large" in lower_text or "entity too large" in lower_text:
         return ("上游平台拒收了这次请求：参考图太多或太大，超过了它单个请求 1MB 的体积上限（413）。"
                 "这是上游网关的限制，不是本机出错。请减少参考图数量，或换更小的参考图后重试。")
