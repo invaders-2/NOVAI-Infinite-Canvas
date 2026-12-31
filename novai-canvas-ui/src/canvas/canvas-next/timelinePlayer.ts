@@ -93,6 +93,8 @@ export class TimelinePlayer {
     }));
     if (current !== this.clips) return;
     for (const [id, s] of this.slots) if (!keep.has(id)) this.drop(s);
+    // 等新加载的素材拿到真实像素尺寸：自动清晰度、W/H 输入、竖屏素材的等比包围框都要用真实宽高，不能退回工程比例
+    await Promise.all([...this.slots.values()].map((s) => s.ready));
   }
   private drop(s: Slot) { try { if (s.img) s.img.src = ""; else { s.el.pause(); s.el.removeAttribute("src"); s.el.load(); } } catch { /* ignore */ } this.slots.delete(s.clip.id); }
   /** 预览 / 导出共用的字幕样式（改了立刻重画当前帧） */

@@ -2172,7 +2172,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           {field("开始", Math.round(st * 10) / 10, (v) => patchSel({ start: v, end: Math.max(v + 0.1, en) }), { min: 0, max: 3600, step: 0.1, unit: "秒", key: "substart" })}
           {field("结束", Math.round(en * 10) / 10, (v) => patchSel({ end: Math.max(st + 0.1, v) }), { min: 0.1, max: 3600, step: 0.1, unit: "秒", key: "subend" })}
         </>)}
-        {sec("字幕样式", subStyleRows, <span className="tle-dim">对全部字幕生效</span>)}
+        {sec("字幕样式", subStyleRows)}
         <div className="tle-side-acts">{delBtn}</div>
       </>;
     }
@@ -2212,7 +2212,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           {row("出场", <select className="tle-sel" data-tl="text-out" value={c.animOut || "none"} onChange={(e) => patchSel({ animOut: e.target.value }, true)}><option value="none">无</option><option value="fade">淡出</option><option value="sink">下沉淡出</option></select>)}
           {row("循环", <select className="tle-sel" data-tl="text-loop" value={c.animLoop || "none"} onChange={(e) => patchSel({ animLoop: e.target.value }, true)}><option value="none">无</option><option value="pulse">轻微呼吸</option></select>)}
         </>)}
-        <div className="tle-side-acts"><button className="pill" data-tl="dup" onClick={() => dup()}><Icon name="copy" size="xs" />复制</button>{delBtn}</div>
+        <div className="tle-side-acts">{delBtn}</div>
       </>;
     }
     if (selOne) {
@@ -2232,15 +2232,15 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         {c.tf || nk ? <button className="tle-mini" data-tl="tf-reset" title="恢复默认位置和大小" onClick={() => resetTf(c)}><Icon name="undo" size="xs" /></button> : null}
       </span> : null;
       return <>
-        <div className="tle-side-hd">
-          <span className="tle-kind">{tr === "overlay" ? "画中画" : MEDIA_LABEL[c.mediaKind]}</span>
-          <b title={c.title}>{c.title || MEDIA_LABEL[c.mediaKind]}</b>
+        {(() => { const kindLabel = tr === "overlay" ? "画中画" : MEDIA_LABEL[c.mediaKind]; const showTitle = !!c.title && c.title !== kindLabel; return <div className="tle-side-hd">
+          <span className="tle-kind">{kindLabel}</span>
+          {showTitle ? <b title={c.title}>{c.title}</b> : null}
           <span className="tle-dim tnum">{selPlaced ? fmtTC(selPlaced.start) + " 开始 · " : ""}时长 {lenOf(c).toFixed(1)} 秒</span>
-        </div>
+        </div>; })()}
         {src ? <div className="tle-rt-acts">
           <button className="pill strong" data-tl="retake" title={c.mediaKind === "video" ? "在胶片条上截出要改的片段，写改法后重新生成，出片自动换进时间线" : "重新生成这张图，出新版本自动替换"} onClick={() => openRetake(c)}><Icon name="camera" size="xs" />{c.mediaKind === "video" ? "片段重拍" : "重拍"}</button>
           {takes > 1 ? <select className="tle-sel" data-tl="take" title="切换来源节点的版本" value={String(g!.hi)} onChange={(e) => { const i = Number(e.target.value); if (g!.hist[i]?.url) store.patchGen(src.id, { hi: i }, { history: true }); }}>{g!.hist.map((x, i) => (x.url ? <option key={i} value={String(i)}>第 {i + 1} 版</option> : null))}</select> : null}
-        </div> : c.mediaKind !== "audio" ? <p className="tle-note">{orphan ? "来源节点已删除：片段还能用，但不能重拍" : "这个片段不是画布上生成的，不能重拍"}</p> : null}
+        </div> : orphan ? <p className="tle-note">来源节点已删除：片段还能用，但不能重拍</p> : null}
         {(() => {
           const activeTab: "video" | "audio" | "color" | "speed" = propTab === "video" && tr === "audio" ? "audio" : propTab;
           const tabs: Array<["video" | "audio" | "color" | "speed", string]> = [["video", "视频"], ["audio", "音频"], ["color", "色彩"], ["speed", "变速"]];
@@ -2270,7 +2270,6 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
                 {dims ? <div className="tle-row"><span className="tle-rl">尺寸</span><div className="tle-rc">{numBox(dims.w, (v) => setDim("w", v), { min: 8, max: 20000, step: 1, unit: "px", key: "tf-w" }, "W")}{numBox(dims.h, (v) => setDim("h", v), { min: 8, max: 20000, step: 1, unit: "px", key: "tf-h" }, "H")}</div></div> : null}
                 {pct("不透明", "o", f.o, { min: 0, max: 100, step: 5 })}
                 {pct("旋转", "r", f.r, { min: -360, max: 360, step: 1, mul: 1, unit: "°" })}
-                <p className="tle-note">也可以在预览画面里直接拖动、滚轮或边缘控制点缩放。点 ◆ 打关键帧做动画。</p>
               </>, kfBar) : null}
             </> : null}
             {activeTab === "audio" && c.mediaKind !== "image" ? sec(tr === "audio" ? "声音" : "原声", <>
@@ -2279,7 +2278,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
               {field("淡入", Math.round(fadeOf(c).in * 10) / 10, (v) => patchSel({ fadeIn: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "fadein" })}
               {field("淡出", Math.round(fadeOf(c).out * 10) / 10, (v) => patchSel({ fadeOut: Math.round(v * 1000) }), { min: 0, max: 5, step: 0.1, unit: "秒", key: "fadeout" })}
               {tr === "audio" ? row("自动压低", <select className="tle-sel" data-tl="duck" title="画面里的视频有声音时，把这段（通常是背景音乐）自动降下去" value={String(c.duck && c.duck < 1 ? c.duck : 1)} onChange={(e) => { const v = Number(e.target.value); patchSel({ duck: v < 1 ? v : undefined }, true); }}><option value="1">关</option><option value="0.4">人声时降到 40%</option><option value="0.25">人声时降到 25%</option><option value="0.1">人声时降到 10%</option></select>) : null}
-            </>, tr !== "audio" ? <span className="tle-dim">视频自带的声音</span> : null) : null}
+            </>) : null}
             {activeTab === "color" && vis ? sec("调色", <>
               {field("亮度", Number(c.color?.b ?? 100), (v) => patchSel({ color: { ...(c.color || {}), b: v } }), { min: 0, max: 200, step: 5, unit: "%", key: "col-b" })}
               {field("对比", Number(c.color?.c ?? 100), (v) => patchSel({ color: { ...(c.color || {}), c: v } }), { min: 0, max: 200, step: 5, unit: "%", key: "col-c" })}
@@ -2293,7 +2292,6 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         <div className="tle-side-acts">
           {c.sourceNodeId && !orphan ? <button className="pill" data-tl="locate" onClick={() => locate(c.id)}><Icon name="fit" size="xs" />定位源节点</button> : null}
           {vis ? <button className="pill" data-tl="layer" onClick={() => toggleLayer(c)}><Icon name="layers" size="xs" />{tr === "overlay" ? "移回主画面" : "改成画中画"}</button> : null}
-          <button className="pill" data-tl="dup" onClick={() => dup()}><Icon name="copy" size="xs" />复制</button>
           {delBtn}
         </div>
       </>;
@@ -2625,7 +2623,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
   const inlinePreview = !full;
   const annotVisible = annots.filter((a) => Math.abs(a.t - t) < 0.6 || a.id === activeAnnot);
   const clampZoom = monZoom !== 100;
-  return <div className={"tle" + (quick ? " tle-canvas-preview" : "") + (!full && !quick ? " tle-inline-node tle-canvas-preview" : "") + (full ? " full" : "") + (studio ? " tle-studio" : "") + (!clips.length ? " tle-blank" : "") + (resizing ? " tle-resizing" : "") + (zoomBusy ? " tle-zooming" : "")} ref={root}
+  return <div className={"tle" + (quick ? " tle-canvas-preview" : "") + (!full && !quick ? " tle-inline-node tle-canvas-preview" : "") + (full ? " full" : "") + (studio ? " tle-studio" : "") + (w < h ? " tle-portrait" : "") + (!clips.length ? " tle-blank" : "") + (resizing ? " tle-resizing" : "") + (zoomBusy ? " tle-zooming" : "")} ref={root}
     onDragOver={(e) => { e.stopPropagation(); e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }} onDrop={dropMedia} data-act="timeline" data-drag={full ? undefined : ""} tabIndex={0} onWheel={stop} onKeyDown={onKey}
     onDoubleClick={(e) => { stop(e); if (!full && !(e.target as HTMLElement).closest("button,input,select,textarea,.tle-clip,.tle-ruler,.tle-side,.tle-va,.tle-hint")) { if (onQuick && !quick) onQuick(); else onFull?.(true); } }}>
     <input type="file" hidden multiple ref={fileInput} accept="audio/*,video/*,image/*" onChange={(e) => {

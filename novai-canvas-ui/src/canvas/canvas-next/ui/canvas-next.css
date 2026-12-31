@@ -5225,3 +5225,22 @@ body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 .cn-root .tle-studio .tle-tbar .ib:disabled svg.i,.cn-root .tle-studio .tle-tbtn:disabled svg.i{opacity:.7}
 .cn-root .tle-studio .tle-tbtn:disabled{opacity:.46}
 
+/* 6) 第六轮 P1：单轨上下留白、竖屏工程预览适配（不改变工程画幅）、属性输入统一 */
+.cn-root .tle-studio .tle-lanes.tle-single{display:flex;align-items:center}
+.cn-root .tle-studio .tle-bottom .tle-lanes.tle-single{padding-top:8px;padding-bottom:8px}
+.cn-root .tle-studio .tle-lanes.tle-single .tle-inner{flex:0 0 auto;padding-top:14px;padding-bottom:16px}
+.cn-root .tle-studio .tle-lanes.tle-single .tle-track{margin-top:8px}
+.cn-root .tle-studio .tle-lanes.tle-single .tle-ruler{height:26px}
+.cn-root .tle-studio.tle-portrait .tle-mon{padding:34px 20px 18px}
+.cn-root .tle-side .tle-rl{width:48px;color:var(--fg2)}
+.cn-root .tle-side .tle-num{width:64px;height:28px;padding:0 8px;border-radius:8px;background:var(--hover);text-align:right;font-variant-numeric:tabular-nums}
+.cn-root .tle-side .tle-numbox{flex:none}
+.cn-root .tle-side .tle-numbox .tle-num{width:64px;text-align:right}
+.cn-root .tle-side .tle-numbox .tag{width:14px;flex:none;text-align:left}
+.cn-root .tle-side .tle-unit{flex:none;min-width:12px;text-align:left}
+.cn-root .tle-side .tle-rc{gap:6px}
+.cn-root .tle-side .tle-rc>.tle-sel{flex:1;width:100%}
+.cn-root .tle-side .tle-rc>.tle-seg{flex:1;width:100%}
+.cn-root .tle-side .tle-rc>.tle-seg button{flex:1}
+.cn-root .tle-side .tle-sec[data-sec="尺寸"] .tle-rc{gap:6px}
+
