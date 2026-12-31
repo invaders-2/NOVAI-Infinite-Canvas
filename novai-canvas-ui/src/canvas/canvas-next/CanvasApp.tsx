@@ -15,6 +15,7 @@ import { repairAgentRefBoxes, repairSkewedMediaBoxes } from "./mediaBoxRepair";
 import { AgentPanel } from "../tapnow/AgentPanel";
 import type { CanvasBackend } from "./backend/types";
 import { CanvasStore } from "./store";
+import { CanvasTooltip } from "./ui/CanvasTooltip";
 import { Chrome, Lightbox, Toasts } from "./ui/Chrome";
 import { Ctl, CtlCtx, useS, type HostActions } from "./ui/ctx";
 import { Editors } from "./ui/Editors";
@@ -78,7 +79,7 @@ function Root({ children, inset }: { children: React.ReactNode; inset?: number }
     try { parent.postMessage({ type: "novai:canvas-chrome-request" }, "*"); } catch { /* 普通窗口里 parent 就是自己 */ }
     return () => removeEventListener("message", onMsg);
   }, []);
-  return <div ref={ref} className={"cn-root" + (inset ? " in-win" : "")} data-theme={theme} data-perf={perf.mode} data-skill-tone={SKILL_TONE} style={inset ? ({ ["--win-inset" as string]: inset + "px" } as React.CSSProperties) : undefined}>{children}</div>;
+  return <div ref={ref} className={"cn-root" + (inset ? " in-win" : "")} data-theme={theme} data-perf={perf.mode} data-skill-tone={SKILL_TONE} style={inset ? ({ ["--win-inset" as string]: inset + "px" } as React.CSSProperties) : undefined}>{children}<CanvasTooltip /></div>;
 }
 
 /** 文件选择框的默认类型；个别上传入口（空视频节点的「上传视频」）用 detail.accept 收窄成单一类型 */

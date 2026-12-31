@@ -107,7 +107,7 @@ assert.ok(panel.includes('data-draft-final-note'), '成片节点说明只发草�
 console.log('[PASS] Seedance 草稿两段式 UI：caps 门槛（flash 无入口）/ 草稿 480p 固定档 / 成片档 1080p·4k / 3 天有效期 / 禁用其它分辨率 / 出成片入口 / 胶囊开关与磨砂规范');
 
 // ---- 6. 参数弹层统一走「小弹层加厚底」的磨砂玻璃（param-pop）----
-assert.ok(panel.includes('cls ? "param-pop " + cls : "param-pop"'), '参数弹层默认挂 param-pop（和模型菜单同一套磨砂底）');
+assert.ok(panel.includes('["param-pop", "node-picker", cls].filter(Boolean).join(" ")'), '参数弹层默认挂 param-pop（和模型菜单同一套磨砂底）');
 assert.ok(panel.includes('const pop = (render: (close: () => void) => React.ReactNode, cls?: string'), 'pop 辅助函数仍是单一出口（2026-12-18 音频面板加了可选 capHeight 参数）');
 assert.ok(/\.cn-root #pop\.param-pop\{padding:12px 14px 14px\}/.test(css), '参数弹层外层四边距 12/14/14');
 assert.ok(/\.cn-root #pop\.param-pop \.mh\{padding:8px 0 6px\}/.test(css), '分组标题不再自带左右缩进');

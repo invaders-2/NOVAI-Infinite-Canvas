@@ -16,7 +16,7 @@
 .cn-root .ev-label { font-size: 11px; line-height: 1.2; color: var(--fg3); font-weight: 400; }
 .cn-root .ev-value { font-size: 13px; line-height: 1.2; color: var(--fg2); font-weight: 400; transition: color var(--d-quick) var(--e-std); }
 .cn-root .ev-value.is-on { color: var(--fg); font-weight: 500; }
-/* 「?」外层：承接右对齐，tooltip 以它为定位基准 */
+/* 「?」外层：承接右对齐 */
 .cn-root .ev-info-wrap { position: relative; display: inline-flex; flex: none; margin-left: auto; }
 .cn-root .ev-info {
   flex: none;
@@ -27,32 +27,6 @@
 }
 .cn-root .ev-info:hover { background: rgba(var(--ink), .07); color: var(--fg2); }
 .cn-root .ev-info svg.i { width: 14px; height: 14px; }
-/* 说明：hover / focus 出的项目内 tooltip（原生 title 已移除），定位在图标右上方 */
-.cn-root .ev-tip {
-  position: absolute;
-  right: -2px;
-  bottom: calc(100% + 8px);
-  z-index: 6;
-  width: max-content;
-  max-width: 220px;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: 9px;
-  background: var(--s3);
-  color: var(--fg);
-  font-size: 11.5px;
-  line-height: 1.5;
-  font-weight: 400;
-  text-align: left;
-  white-space: normal;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, .22), 0 2px 8px rgba(0, 0, 0, .1);
-  opacity: 0;
-  visibility: hidden;
-  transform: translateY(2px);
-  pointer-events: none;
-  transition: opacity .12s var(--e-std), transform .12s var(--e-std), visibility .12s var(--e-std);
-}
-.cn-root .ev-tip[data-show] { opacity: 1; visibility: visible; transform: translateY(0); }
 .cn-root .ev-caption { display: flex; justify-content: space-between; font-size: 11px; line-height: 1.2; color: var(--fg3); }
 
 /* 轨道 28px / 完整胶囊（两端半圆）/ 软底；拖动时 touch-action 关掉页面滚动，指针捕获跟手 */
@@ -161,6 +135,5 @@
   .cn-root .ev-fill-wrap,
   .cn-root .ev-thumb,
   .cn-root .ev-dot,
-  .cn-root .ev-value,
-  .cn-root .ev-tip { transition: none; }
+  .cn-root .ev-value { transition: none; }
 }

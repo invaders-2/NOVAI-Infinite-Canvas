@@ -2,7 +2,7 @@
 /* 2026-11-13：视频时长从「一排秒数按钮」改成拖动条（DurationSlider）。
    契约：
    1. 档位来自后端能力表 ModelSpec.durs（/api/model-caps）：-1 排最左、标签「自动」；
-      正数按秒升序；只有一档 / 没有档位时不渲染滑轨，给只读说明（veo3.1 固定 8 秒这类）。
+      正数按秒升序；只有一档 / 没有档位时不渲染滑轨，只显示当前值（veo3.1 固定 8 秒这类）。
    2. 轨道 / 拇指 / 键盘 / 吸附全部复用 EffortSlider（usage="duration"），视觉与模型强度滑块一致：
       28px 胶囊软底、零边框零发丝线、38×24 白色拇指、500ms spring。
    3. 「生成时长」不再有任何秒数按钮：GenPanel 里不允许再出现 data-vopt="dur:…" 的 chip。
@@ -50,8 +50,8 @@ assert.ok(dur.includes('export function DurationSlider('), 'DurationSlider 组�
 assert.ok(dur.includes('<EffortSlider') && dur.includes('usage="duration"'), '复用 EffortSlider（usage=duration）');
 assert.ok(dur.includes('durationSliderLevels(model.durs)'), '档位来自能力表 durs');
 assert.ok(dur.includes('recommended={null}') && dur.includes('showRestore={false}'), '时长没有「推荐档 / 恢复默认」');
-assert.ok(dur.includes('data-dur-note="fixed"') && dur.includes('该模型只有这一档'), '单档模型给只读说明');
-assert.ok(dur.includes('data-dur-note="auto"') && dur.includes('由模型自动决定'), '没有档位声明的模型保持原文案');
+assert.ok(dur.includes('data-dur-note="fixed"') && dur.includes('<b>{labels[levels[0]]}</b>') && !dur.includes('该模型只有这一档'), '单档模型只显示当前时长');
+assert.ok(dur.includes('data-dur-note="auto"') && dur.includes('<b>自动</b>'), '没有档位声明时显示自动');
 assert.ok(dur.includes('store.patchGen(node.id') && dur.includes('dur: Number(level)'), '拖动结果写回 VideoParams.dur');
 assert.ok(dur.includes('useS((s) => s.doc.nodes.find((x) => x.id === node.id))'), '订阅节点，拖动时数值跟手（弹层不会因父组件重渲染）');
 

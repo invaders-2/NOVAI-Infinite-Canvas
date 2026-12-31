@@ -160,7 +160,7 @@ export function SelectionUI() {
     // 节点工具条跟随节点（不是浮动编辑器，不参与下方布局）
     let tbBox: { left: number; top: number } | null = null;
     if (tbEl) {
-      const tw = Number(tbEl.dataset.fmBaseW) || tbEl.offsetWidth, th = tbEl.offsetHeight;
+      const tw = tbEl.offsetWidth, th = tbEl.offsetHeight;
       const ty = nodeRect.top - 60;
       tbBox = ty > sr.height - 60 || nodeRect.bottom < 0
         ? { left: -9999, top: -9999 }
@@ -483,7 +483,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 这张源图正在拆：只留「拆分中」+ 停止；停止 = abort 请求（拿到 jobId 时再通知后端取消云端任务）
   if (splitRunKey) {
     const [pid, label] = splitRunKey.split("\u0000");
-    return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
+    return <FloatMenuBar id="ntb" ref={refEl} show className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
       <span className="est" data-running="1">{label || "拆分中"}</span>
       <FloatMenuButton icon="x" label="停止" title="停止这次拆分（同时取消云端任务）" data={{ "data-tb": "stop", "data-tip": "停止这次拆分" }} onClick={() => stopNode(store, pid)} />
     </FloatMenuBar>;
@@ -492,7 +492,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 失败态用节点遮罩上的「重试 / 关闭」，不挂上传 / 生成 / 编辑这些普通入口
   if (splitPlaceholderOf(node)) {
     if (!running) return null;
-    return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
+    return <FloatMenuBar id="ntb" ref={refEl} show className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>
       <FloatMenuButton icon="x" label="停止" title="停止这次拆分（同时取消云端任务）" data={{ "data-tb": "stop", "data-tip": "停止这次拆分" }} onClick={() => stopNode(store, node.id)} />
     </FloatMenuBar>;
   }
@@ -500,7 +500,6 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   // 却一直压在节点上方（右键菜单里都有）。生成中要能停止、有结果要能编辑，都不受影响。空图片 / 空视频节点见下面单独的分支。
   if (isGenKind(node.kind) && !out && !running && node.kind !== "image" && node.kind !== "video") return null;
   // 空图片 / 空视频节点只有一颗「上传」：同一套 dock 容器里的单颗按钮（常显图标 + 文字）。
-  // 不走 FloatMenuBar —— 那套「按指针所在那颗长标签」是给一排按钮用的，单颗按钮用它会像一条空条子。
   // 空视频只收视频、空图片只收图片：detail 里带 kind + accept，CanvasApp 打开文件选择前用它收窄类型
   // （拖拽 / 粘贴等别的入口选错类型，仍由 addFiles 的类型守卫挡住并说明原因）。
   // 片段重拍节点还没出片：正文在播来源视频，不给「上传」（上传会把它变成普通视频节点）
@@ -508,11 +507,11 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   if (isGenKind(node.kind) && !out && !running) {
     const video = node.kind === "video";
     const what = video ? "上传视频" : "上传图片";
-    return <div id="ntb" ref={refEl} className="float enter ntb-empty-upload" style={style} onPointerDown={(e) => e.stopPropagation()}>
+    return <FloatMenuBar id="ntb" ref={refEl} className="float enter ntb-empty-upload" style={style} onPointerDown={(e) => e.stopPropagation()}>
       <button className="ib tipT lab" data-tb="upload" data-tip={what} aria-label={what} onClick={() => window.dispatchEvent(new CustomEvent("cn:upload", { detail: { target: node.id, at: { x: node.x + 120, y: node.y + 120 }, ...(video ? { kind: "video", accept: "video/*" } : { kind: "image", accept: "image/*" }) } }))}><Icon name="upload" />上传</button>
-    </div>;
+    </FloatMenuBar>;
   }
-  /** 展开态用的短标签（提示文字仍是原来的 tip，data-tb / data-tip 逐字保留给 e2e 与功能） */
+  /** 悬停提示用的短标签（提示文字仍是原来的 tip，data-tb / data-tip 逐字保留给 e2e 与功能） */
   const LABEL: Record<string, string> = { mask: "局部", adjust: "调色", lossless: "无损", more: "更多", bg: "背景色", pin: "标记", lib: "素材库", dl: "下载", full: "全屏", frame: "截帧", stop: "停止", upload: "上传", copy: "复制", trim: "修剪", smartclip: "切分", final: "出成片" };
   const B = (act: string, ic: IconName, tip: string, lab = "", on?: (el: HTMLElement) => void) => <FloatMenuButton key={act} icon={ic} label={lab || LABEL[act] || tip} title={tip} data={{ "data-tb": act, "data-tip": tip }} onClick={(e) => on ? on(e.currentTarget) : edit(act, e.currentTarget)} />;
   const hasModel = !!out && !!(g?.params as { model?: string } | undefined)?.model;
@@ -670,7 +669,7 @@ function Toolbar({ node, running, progress, style, refEl }: { node: CanvasNode; 
   if (!items.length) return null;
   // 位置仍由 SelectionUI 用屏幕坐标算（pos.tb），这里只换外观/动效；
   // #ntb 在 .cn-root 层、不在画布 world 缩放下，所以显式 scale:1（别被 --zinv 放大）
-  return <FloatMenuBar id="ntb" ref={refEl} show compensate className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>{items}</FloatMenuBar>;
+  return <FloatMenuBar id="ntb" ref={refEl} show className="float enter" style={{ ...style, scale: 1 }} onPointerDown={(e) => e.stopPropagation()}>{items}</FloatMenuBar>;
 }
 
 /**
@@ -1446,7 +1445,7 @@ function videoMore(ctl: Ctl, node: CanvasNode, anchor: Element) {
         const seen = new Set<string>();
         const picked = [...upstream, ...others].filter((n): n is CanvasNode => !!n && !!outOf(n)?.url && !seen.has(n.id) && (seen.add(n.id), true)).slice(0, 6);
         return <>
-          <div className="mh">套用哪个视频的原声<span className="d"> · 本机贴音轨，画质不动</span></div>
+          <div className="mh">套用哪个视频的原声</div>
           {picked.length ? picked.map((src) => (
             <button key={src.id} className="mi" data-audio-from={src.id} onClick={() => { close2(); close(); void applyAudio(ctl, node, src); }}>
               <Icon name="audio" size="s" /><span style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{genOf(src).title || "视频"}</span>
@@ -1654,9 +1653,9 @@ function BatchPanel({ node, onRun }: { node: CanvasNode; onRun?: (extra?: RunOpt
           {kind === "image" && !fillCandidates(doc, node.id).length ? <span className="tg muted" data-fill-none title="表内没有图片列，结果只保留在画布的结果节点">结果在画布查看</span> : null}
           {kind === "image" && fillCandidates(doc, node.id).length ? <button className={"tg" + (fill ? " on" : "")} data-act="fill" title="出图后把每行的结果填回表格的图片列，下游视频节点就能按行读到首帧" onClick={(e) => openPop(e.currentTarget, (close) => <>
             <div className="mh">结果填回表格</div>
-            <button className={"mi" + (s.fill === undefined ? " on" : "")} onClick={() => { close(); setS({ fill: undefined }); }}><span>自动<span className="d">有空着的「首帧」列就填回去</span></span></button>
+            <button className={"mi" + (s.fill === undefined ? " on" : "")} onClick={() => { close(); setS({ fill: undefined }); }}><span>自动</span></button>
             {fillCandidates(doc, node.id).map((c) => <button key={c.table + c.col} className={"mi" + (s.fill && s.fill.table === c.table && s.fill.col === c.col ? " on" : "")} onClick={() => { close(); setS({ fill: { table: c.table, col: c.col } }); }}><span>填回「{c.name}」列</span></button>)}
-            <button className={"mi" + (s.fill === null ? " on" : "")} onClick={() => { close(); setS({ fill: null }); }}><span>不回填<span className="d">表格里的图都当参考图</span></span></button>
+            <button className={"mi" + (s.fill === null ? " on" : "")} onClick={() => { close(); setS({ fill: null }); }}><span>不回填</span></button>
           </>, "up")}>{fill ? `填回「${fillName}」` : "不回填"}</button> : null}
         </div>
         <div className="bp-actions">
@@ -1718,27 +1717,27 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   const pop = (render: (close: () => void) => React.ReactNode, cls?: string, capHeight?: number) => openPop(anchor, (close) => <>
     {dis ? <>
       <div className="mh">{TYPE_LABEL[kind]}参数</div>
-      <div className="gp-nomodel" data-nomodel><Icon name="alert" size="s" /><span>还没有可用的{TYPE_LABEL[kind]}模型：下面是可调档位（灰显），添加模型后即可修改。</span></div>
+      <div className="gp-nomodel" data-nomodel><Icon name="alert" size="s" />暂无可用的{TYPE_LABEL[kind]}模型</div>
       {ctl.host.openModelSettings ? <button className="mi" data-k="open-models" onClick={() => { close(); ctl.host.openModelSettings?.(); }}><Icon name="settings" size="s" />打开模型设置</button> : null}
       <div className="msep" />
     </> : null}
     {!dis && mm.capsUnverified ? <div className="gp-nomodel" data-caps-unverified><Icon name="alert" size="s" /><span>能力未校验：能力表（/api/model-caps）这次没拿到，下面的参数是按模型名兜底的；后台拿到真数据后会自动重载。</span></div> : null}
     {render(close)}
-  </>, "up", "left", cls ? "param-pop " + cls : "param-pop", capHeight);
+  </>, "up", "left", ["param-pop", "node-picker", cls].filter(Boolean).join(" "), capHeight);
   if (k === "think") return pop((close) => {
     const levels = thinkLevelsFor(store.modelOf(node));
     const curThink = String((cur().g.params as TextParams).think || "");
     return <>
-      <div className="mh">模型强度 · {mm.name}</div>
+      <div className="mh">模型强度</div>
       {levels.map((lv) => <button key={lv} className={"mi" + (curThink === lv ? " on" : "")} data-think={lv} aria-pressed={curThink === lv} onClick={() => { close(); set({ think: lv }); }}>
         <span className="ic"><Icon name="gauge" size="s" /></span>
-        <span>{thinkLevelLabel(lv)}<span className="d">{lv.toUpperCase()} · 越强越慢，推理更深</span></span>
+        <span>{thinkLevelLabel(lv)}</span>
         {curThink === lv ? <span className="k"><Icon name="check" size="s" /></span> : null}
       </button>)}
       <div className="msep" />
       <button className={"mi" + (curThink ? "" : " on")} data-think="default" aria-pressed={!curThink} onClick={() => { close(); set({ think: undefined }); }}>
         <span className="ic"><Icon name="gauge" size="s" /></span>
-        <span>默认<span className="d">不指定强度，交给模型自己决定</span></span>
+        <span>默认</span>
         {curThink ? null : <span className="k"><Icon name="check" size="s" /></span>}
       </button>
     </>;
@@ -1763,18 +1762,18 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
   }, "quality-pop");
   if (k === "thinking") return pop((close) => {
     const curThinking = (cur().g.params as ImageParams).thinking;
-    const rows: Array<{ key: string; label: string; desc: string; value: boolean | undefined }> = [
-      { key: "default", label: "默认", desc: "由模型决定，不发这个参数", value: undefined },
-      { key: "on", label: "开", desc: "先想一遍再画，细节更准、更慢", value: true },
-      { key: "off", label: "关", desc: "跳过思考直接出图，更快", value: false },
+    const rows: Array<{ key: string; label: string; value: boolean | undefined }> = [
+      { key: "default", label: "默认", value: undefined },
+      { key: "on", label: "开", value: true },
+      { key: "off", label: "关", value: false },
     ];
     return <>
-      <div className="mh">先思考 · {mm.name}</div>
-      {rows.map(({ key, label, desc, value }) => {
+      <div className="mh">先思考</div>
+      {rows.map(({ key, label, value }) => {
         const picked = key === "default" ? curThinking !== true && curThinking !== false : curThinking === value;
         return <button key={key} className={"mi" + (picked ? " on" : "")} data-thinking={key} aria-pressed={picked} onClick={() => { close(); set({ thinking: value }); }}>
           <span className="ic"><Icon name="brain" size="s" /></span>
-          <span>{label}<span className="d">{desc}</span></span>
+          <span>{label}</span>
           {picked ? <span className="k"><Icon name="check" size="s" /></span> : null}
         </button>;
       })}
@@ -1785,7 +1784,7 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
     const currentSkill = String((cur().g.params as ImageParams).skill || "").toLowerCase();
     const picked = skills.includes(currentSkill) ? currentSkill : skills[0];
     return <>
-      <div className="mh">用途 · {mm.name}</div>
+      <div className="mh">用途</div>
       {skills.map((value) => <button key={value} className={"mi" + (picked === value ? " on" : "")} data-skill={value} aria-pressed={picked === value} onClick={() => { close(); set(value === "webpage" ? { skill: value, length: undefined } : { skill: value }); }}>
         <span className="ic"><Icon name="layout" size="s" /></span>
         <span>{LONG_SKILL_LABEL[value] || value}<span className="d">{value === "webpage" ? "网页长图：参考图按角色给（1 张风格图 + 1 张主体图）" : "电商长图：可用参考图（≤" + (mm.maxRefs || 3) + " 张）"}</span></span>
@@ -1811,7 +1810,7 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
     const currentSeries = Math.floor(Number((cur().g.params as ImageParams).seriesImages)) || 0;
     if (!counts.length) return null;
     return <>
-      <div className="mh">系列模式 · {counts[0]}–{counts[counts.length - 1]} 张同一组</div>
+      <div className="mh">系列模式</div>
       {counts.map((count) => <button key={count} className={"mi" + (currentSeries === count ? " on" : "")} data-series={count} aria-pressed={currentSeries === count} onClick={() => { close(); set({ seriesImages: count }); }}>
         <span className="ic"><Icon name="layers" size="s" /></span>
         <span>{count} 张<span className="d">同一个系列连着出，不按张数拆任务</span></span>
@@ -1864,19 +1863,16 @@ function paramPop(ctl: ReturnType<typeof useCtl>, node: CanvasNode, k: string, a
     const options = mm.batchUnknown ? [1] : [...(mm.batch?.length ? mm.batch : [1])].sort((a, b) => b - a);
     // SVG 上游强制 n=1；openai-video-proxy 一次只回一张：面板不能还让选 2 / 4
     const oneOnly = outputFormatForRequest((cur().g.params as ImageParams).outputFormat) === "svg" || mm.imageRequestMode === "openai-video-proxy";
-    return <><div className="mh">一次生成几张</div>{options.map((c) => <button key={c} className={"mi" + ((cur().g.params as ImageParams).count === c ? " on" : "")} disabled={dis || !mm.batch?.includes(c) || (oneOnly && c > 1)} onClick={() => { close(); set({ count: c }); }}>{c}×<span className="k">{!dis && mm.batch?.includes(c) ? (oneOnly && c > 1 ? "SVG / 代理模式固定 1 张" : c > 1 ? (store.state.ui.batchMode === "stack" ? "堆叠在本节点" : "铺开成新节点") : "") : "该模型不支持"}</span></button>)}
-      {/* MJ 上游一次就回 4 张单图、只扣一次费：这里选的只是「取几张进画布」，不是发几次任务 */}
-      {mm.mj ? <div className="mh">上游一次出 4 张候选 + 1 张四宫格，这里决定入画布几张；四宫格免费附带</div> : null}
-      {seriesCounts(mm).includes(Math.floor(Number((cur().g.params as ImageParams).seriesImages)) || 0) ? <div className="mh">系列模式开启中：张数由「系列模式」决定，这里选的张数不会下发</div> : null}
+    return <><div className="mh">一次生成几张</div>{options.map((c) => <button key={c} className={"mi" + ((cur().g.params as ImageParams).count === c ? " on" : "")} disabled={dis || !mm.batch?.includes(c) || (oneOnly && c > 1)} onClick={() => { close(); set({ count: c }); }}>{c}×</button>)}
     </>;
   });
   if (k === "vtimes") return pop((close) => {
     // 只列 caps 声明的次数档（没有 times 的模型面板根本不渲染这个入口）
     const choices = [...new Set((mm.times || []).map(Number).filter((n) => Number.isFinite(n) && n >= 1))].sort((a, b) => b - a);
-    return <><div className="mh">一次生成几条</div>{choices.map((c) => <button key={c} className={"mi" + (((cur().g.params as VideoParams).times || 1) === c ? " on" : "")} disabled={dis} onClick={() => { close(); set({ times: c }); }}>{c}×<span className="k">{c > 1 ? `按次数循环发 ${c} 次请求` : "只发一次"}</span></button>)}</>;
+    return <><div className="mh">一次生成几条</div>{choices.map((c) => <button key={c} className={"mi" + (((cur().g.params as VideoParams).times || 1) === c ? " on" : "")} disabled={dis} onClick={() => { close(); set({ times: c }); }}>{c}×</button>)}</>;
   });
   // 生成方式只列这个模型真支持的：caps.modes 里没有的（如 magi-2 的视频编辑 / 延长）不渲染，更不下发
-  if (k === "mode") return pop((close) => <><div className="mh">生成方式 · 会按输入自动选择</div>{((Object.keys(VMODES) as Array<keyof typeof VMODES>).filter((x) => (mm.modes || []).includes(x))).map((x) => <button key={x} className={"mi" + ((cur().g.params as VideoParams).mode === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ mode: x }); }}><span style={{ flex: 1 }}>{x}<span className="d">{x === "参考生视频" ? "最多 " + mm.maxRefs + " 张参考图" : VMODES[x].need}</span></span><span className="k tnum">{VMODES[x].api}</span></button>)}</>);
+  if (k === "mode") return pop((close) => <><div className="mh">生成方式</div>{((Object.keys(VMODES) as Array<keyof typeof VMODES>).filter((x) => (mm.modes || []).includes(x))).map((x) => <button key={x} className={"mi" + ((cur().g.params as VideoParams).mode === x ? " on" : "")} disabled={dis} onClick={() => { close(); set({ mode: x }); }}><span style={{ flex: 1 }}>{x}<span className="d">{x === "参考生视频" ? "最多 " + mm.maxRefs + " 张参考图" : VMODES[x].need}</span></span><span className="k tnum">{VMODES[x].api}</span></button>)}</>);
   if (k === "vratio") return pop(() => <VRatioPop node={node} m={mm} disabled={dis} />);
   // 视频参数是最高的一层（方式 / 分辨率 / 草稿 / 比例 / 时长 / 音频），单独放宽高度上限，别被 420 截掉
   if (k === "vset") return pop(() => <VideoSetPop node={node} m={mm} disabled={dis} />, "vset-pop");
@@ -1937,7 +1933,6 @@ function DraftRow({ on, disabled = false, res, finals, expiresDays, onToggle }: 
     data-draft-res={res} data-draft-finals={finals.join(",")} data-locked={locked ? "" : undefined} title={caption} onClick={() => { if (!locked) onToggle(); }}>
     <span className="tx">
       <span className="t">草稿模式</span>
-      <span className="d">{caption}</span>
     </span>
     <button type="button" className={"sw" + (on ? " on" : "")} role="switch" aria-checked={on}
       aria-label="草稿模式" disabled={locked}
@@ -1985,11 +1980,11 @@ function GifFrameRows({ model, params, disabled, onPatch }: { model?: ModelSpec;
   const spec = gifFrameSpec(model);
   return <>
     <div className="mh">GIF 帧</div>
-    <GifNumberRow dataP="gif-frame-count" label="帧数" value={gifFrameCountFor(params.frameCount, model)} min={spec.min} max={spec.max} step={1} unit={spec.min + "–" + spec.max + " 帧"} disabled={disabled}
+    <GifNumberRow dataP="gif-frame-count" label="帧数" value={gifFrameCountFor(params.frameCount, model)} min={spec.min} max={spec.max} step={1} unit="帧" disabled={disabled}
       normalize={(raw) => gifFrameCountFor(raw, model)} onCommit={(next) => onPatch({ frameCount: next })} />
     <GifNumberRow dataP="gif-frame-duration" label="每帧时长" value={gifFrameDurationFor(params.frameDuration, model)}
       min={GIF_FRAME_FALLBACK.durationMin} max={GIF_FRAME_FALLBACK.durationMax} step={GIF_FRAME_FALLBACK.durationStep}
-      unit={"ms · " + GIF_FRAME_FALLBACK.durationMin + "–" + GIF_FRAME_FALLBACK.durationMax} disabled={disabled}
+      unit="ms" disabled={disabled}
       normalize={(raw) => gifFrameDurationFor(raw, model)} onCommit={(next) => onPatch({ frameDuration: next })} />
   </>;
 }
@@ -2162,7 +2157,7 @@ function VideoSetPop({ node, m, disabled = false }: { node: CanvasNode; m: Model
   const followsFirstFrame = videoRatioFollowsFirstFrame(m, p.mode);
   const ratios = videoRatioOptions(m, p.mode);
   return <div className="vset" data-vset={m.id}>
-    <div className="vset-model"><span className="n">{m.name}</span>{m.specSource === "guess" ? <span className="d">参数按名字推断</span> : <span className="d">这个模型支持的参数</span>}</div>
+    <div className="vset-model"><span className="n">{m.name}</span></div>
     {modes.length ? <><div className="mh">生成方式</div><div className="seg wrap">{modes.map((x) => <button key={x} data-vopt={"mode:" + x} className={p.mode === x ? "on" : ""} disabled={disabled} title={VMODES[x].need} onClick={() => set({ mode: x })}>{x}</button>)}</div></> : null}
     {refHint ? <div className="vset-note" data-vset-refs={[m.imageRefMax, m.videoRefMax, m.audioRefMax].map((n) => Number(n) || 0).join("/")}>{refHint}</div> : null}
     {m.refsInferred ? <div className="vset-note" data-vset-refs-unverified>参考图上限服务商没有声明：按保守值 {m.maxRefs} 张发送（实际以服务端为准，超出部分不会发送）</div> : null}

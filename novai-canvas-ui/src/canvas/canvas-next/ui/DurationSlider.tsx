@@ -23,8 +23,8 @@ export function DurationSlider({ node, model, disabled = false }: Props) {
     const tiers = durationTiers(model.durs);
     const positive = tiers.positive;
     const { levels, labels } = durationSliderLevels(model.durs);
-    if (!levels.length) return <div className="ds-note" data-dur-note="auto"><span>生成时长</span><em>由模型自动决定</em></div>;
-    if (levels.length === 1) return <div className="ds-note" data-dur-note="fixed"><span>生成时长</span><b>{labels[levels[0]]}</b><em>该模型只有这一档</em></div>;
+    if (!levels.length) return <div className="ds-note" data-dur-note="auto"><span>生成时长</span><b>自动</b></div>;
+    if (levels.length === 1) return <div className="ds-note" data-dur-note="fixed"><span>生成时长</span><b>{labels[levels[0]]}</b></div>;
     const current = String(Number(params.dur));
     const value = levels.includes(current) ? current : levels[tiers.auto ? 1 : 0];
     return <EffortSlider
@@ -55,8 +55,8 @@ export function AudioDurationSlider({ node, model, disabled = false }: Props) {
     const live = useS((s) => s.doc.nodes.find((x) => x.id === node.id)) || node;
     const params = genOf(live).params as AudioParams;
     const levels = Array.from(new Set((model.adurs || []).map((item) => String(item).trim()).filter(Boolean)));
-    if (!levels.length) return <div className="ds-note" data-dur-note="auto"><span>生成时长</span><em>由模型决定</em></div>;
-    if (levels.length === 1) return <div className="ds-note" data-dur-note="fixed"><span>生成时长</span><b>{levels[0]}</b><em>该模型只有这一档</em></div>;
+    if (!levels.length) return <div className="ds-note" data-dur-note="auto"><span>生成时长</span><b>自动</b></div>;
+    if (levels.length === 1) return <div className="ds-note" data-dur-note="fixed"><span>生成时长</span><b>{levels[0]}</b></div>;
     const value = levels.includes(String(params.dur)) ? String(params.dur) : levels[0];
     const labels = Object.fromEntries(levels.map((item) => [item, item + "s"]));
     const quick = [30, 60, 120].filter((n) => levels.includes(String(n)));

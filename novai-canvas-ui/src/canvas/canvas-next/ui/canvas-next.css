@@ -230,11 +230,6 @@
 .cn-root .ib:hover{background:var(--hover);color:var(--hi)}
 .cn-root .ib.on{background:rgba(var(--ink),.14);color:var(--hi)}
 .cn-root .tip,.cn-root [data-tip]{position:relative}
-.cn-root [data-tip]:after{content:attr(data-tip);position:absolute;white-space:nowrap;pointer-events:none;z-index:90;background:var(--s3);color:var(--hi);font-size:12px;font-weight:400;padding:4px 8px;border-radius:7px;box-shadow:0 6px 18px #0006;opacity:0;visibility:hidden;transition:opacity var(--d-feedback) var(--e-std),visibility 0s linear var(--d-feedback);bottom:calc(100% + 8px);left:50%;transform:translate(-50%)}
-.cn-root [data-tip]:hover:after{opacity:1;visibility:visible;transition:opacity var(--d-feedback) var(--e-std) .5s,visibility 0s linear .5s}
-.cn-root [data-tip]:active:after,.cn-root [data-tip]:disabled:after,.cn-root [data-tip][aria-disabled="true"]:after,.cn-root [data-tip][aria-expanded="true"]:after{opacity:0;visibility:hidden;transition-delay:0s}
-.cn-root .tipR[data-tip]:after{left:calc(100% + 10px);top:50%;bottom:auto;transform:translateY(-50%)}
-.cn-root .tipB[data-tip]:after{top:calc(100% + 8px);bottom:auto}
 /* 标题栏上边距跟随外壳（mac 6px），与红绿灯同一条水平线；左边距 84（灯后 20px），对齐 TapNow */
 .cn-root #tl{left:max(16px,var(--cn-chrome-left,0px));top:calc(var(--cn-chrome-top,16px) + env(safe-area-inset-top,0px));height:40px;display:flex;align-items:center;gap:8px;padding:0 10px 0 6px}
 .cn-root #tl .logo{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;flex:none;padding:0;border:0;background:none}
@@ -367,7 +362,7 @@
 .cn-root .linkbtn{font-size:12px;color:var(--fg2);padding:4px 8px;border-radius:8px;display:flex;align-items:center;gap:5px}
 .cn-root .linkbtn:hover{background:var(--hover);color:var(--hi)}
 .cn-root .linkbtn.on{color:var(--hi);background:var(--hover)}
-.cn-root #gpPrompt{width:100%;min-height:64px;max-height:180px;resize:none;padding:8px 16px;font-size:14px;line-height:1.55}
+.cn-root #gpPrompt{width:100%;min-height:64px;max-height:180px;resize:none;padding:8px 16px;font-size:13px;line-height:1.55}
 .cn-root #gpPrompt::placeholder{color:var(--fg3)}
 .cn-root .gp-warn{margin:0 12px 6px;padding:7px 10px;border-radius:10px;background:#ffd60a14;color:var(--warn-fg);font-size:12px;display:flex;gap:8px;align-items:flex-start}
 .cn-root .gp-warn.cloud-block{background:color-mix(in srgb,var(--bad) 12%,transparent);color:var(--bad)}
@@ -410,8 +405,6 @@
 .cn-root .node:hover .node-replace,.cn-root .node.sel.chrome .node-replace,.cn-root .node[data-pz-hover] .node-replace{display:inline-flex}
 .cn-root .node-replace:hover{background:#000000c7}
 .cn-root #orb{position:absolute;right:18px;bottom:18px;width:56px;height:56px;border-radius:50%;z-index:24;display:grid;place-items:center}
-.cn-root #orb .orb-name{position:absolute;right:68px;top:50%;transform:translateY(-50%);padding:3px 8px;border-radius:7px;background:#000000b3;color:#fff;font-size:11px;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .12s}
-.cn-root #orb:hover .orb-name{opacity:1}
 .cn-root .trim{position:absolute;left:10px;right:10px;bottom:32px;height:16px;z-index:3}
 .cn-root .trim-rail{position:absolute;left:0;right:0;top:7px;height:2px;border-radius:2px;background:#ffffff59}
 .cn-root .trim-sel{position:absolute;top:6px;height:4px;border-radius:2px;background:#fff}
@@ -543,7 +536,6 @@
 .cn-root .draft-mode{display:flex;align-items:center;gap:10px;width:100%;margin:0;padding:2px 2px 8px;cursor:pointer}
 .cn-root .draft-mode .tx{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
 .cn-root .draft-mode .t{font-size:12px;line-height:1.25;color:var(--fg2);transition:color var(--d-std) var(--e-std)}
-.cn-root .draft-mode .d{font-size:10.5px;line-height:1.35;color:var(--fg3)}
 .cn-root .draft-mode .sw{flex:none;cursor:pointer}
 .cn-root .draft-mode[data-on] .t{color:var(--fg);font-weight:500}
 .cn-root .draft-mode:hover:not([data-locked]) .t{color:var(--fg)}
@@ -872,7 +864,7 @@
 .cn-root #orb{right:calc(18px + env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px))}
 /* 抬升阴影由 beat-avatar.css 的 --lift 统一给（浅色、随 --gs 缩尺寸），这里不再单独压一层 */
 /* 触屏 / 窄屏把球放大一档；头像尺寸由 AgentOrb 量这个宽度得到，不另写一份媒体条件 */
-@media (hover:none),(max-width:720px){.cn-root #orb{width:64px;height:64px}.cn-root #orb .orb-name{right:76px}}
+@media (hover:none),(max-width:720px){.cn-root #orb{width:64px;height:64px}}
 /* 收起对话时的轮播提醒：球左侧，升起的柔影卡片（不用描边做分隔） */
 .cn-root #orbTip{right:calc(92px + env(safe-area-inset-right,0px));bottom:calc(28px + env(safe-area-inset-bottom,0px));display:flex;align-items:center;gap:8px;padding:9px 8px 9px 14px;border-radius:14px;background:var(--raised);box-shadow:0 14px 34px #00000059,0 4px 12px #00000033,0 1px 2px #00000026;font-size:13px;line-height:1.35;cursor:pointer;max-width:calc(100vw - 110px);z-index:24}
 .cn-root #orbTip .orb-tip-text{min-width:0;animation:orbTipIn 200ms var(--e-std)}
@@ -880,7 +872,6 @@
 .cn-root #orbTip .orb-tip-x:hover{background:var(--hover);color:var(--fg)}
 @keyframes orbTipIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 /* 气泡自己就是标签的替代：气泡在时不再冒'Agent'小黑条，免得压在一起 */
-.cn-root #orb.has-tip:hover .orb-name{opacity:0}
 @media(prefers-reduced-motion:reduce){.cn-root #orbTip,.cn-root #orbTip .orb-tip-text{animation:none}}
 .cn-root #files{left:50%;top:16px;transform:translate(-50%);width:min(360px,calc(100% - 32px));border-radius:14px;background:var(--s1);box-shadow:0 12px 32px #0006;padding:8px;z-index:22}
 .cn-root #files .fh{display:flex;align-items:center;gap:6px;padding:4px 6px 8px;font-weight:600}
@@ -1121,7 +1112,7 @@
 .cn-root[data-theme=light] .nbody{outline-color:#0000001a;box-shadow:0 1px 3px #0000000f}
 
 .cn-root[data-theme=light] .modal-bg{background:#00000040}
-.cn-root[data-theme=light] .toast,.cn-root[data-theme=light] [data-tip]:after{box-shadow:0 0 0 0.5px rgba(0,0,0,0.06),0 10px 26px -8px rgba(0,0,0,0.14)}
+.cn-root[data-theme=light] .toast{box-shadow:0 0 0 0.5px rgba(0,0,0,0.06),0 10px 26px -8px rgba(0,0,0,0.14)}
 .cn-root .tnode{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden;border-radius:14px;background:var(--card)}
 .cn-root .tgrid{flex:1;min-height:0;overflow:auto;scrollbar-width:thin}
 .cn-root .tgrid table{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:100%;font-size:12px}
@@ -1761,9 +1752,11 @@
 /* 40px 桥接挂在条自己身上：条可见（.cn-fm.on）时它才可命中，隐藏时不会在节点头顶留一条隐形悬停带 */
 .cn-root .stack-tools:after{content:"";position:absolute;left:0;right:0;top:100%;height:40px}
 /* 堆叠工具条常压在封面图上：按小工具条「加厚底」配方，模糊和两层柔和投影都保留，不描边；只影响这一条 */
-.cn-root .cn-fm.stack-tools{background:rgba(24,24,24,.95);-webkit-backdrop-filter:blur(44px) saturate(190%);backdrop-filter:blur(44px) saturate(190%);box-shadow:0 20px 48px rgba(0,0,0,.30),0 6px 16px rgba(0,0,0,.18)}
-.cn-root[data-theme=dark] .cn-fm.stack-tools{background:rgba(24,24,24,.95)}
-.cn-root[data-theme=light] .cn-fm.stack-tools{background:rgba(255,255,255,.96);box-shadow:0 20px 48px rgba(0,0,0,.16),0 6px 16px rgba(0,0,0,.10)}
+.cn-root :is(.cn-fm.stack-tools,.cn-fm-tip[data-stack]){background:rgba(24,24,24,.95)}
+.cn-root .cn-fm.stack-tools{-webkit-backdrop-filter:blur(44px) saturate(190%);backdrop-filter:blur(44px) saturate(190%);box-shadow:0 20px 48px rgba(0,0,0,.30),0 6px 16px rgba(0,0,0,.18)}
+.cn-root[data-theme=dark] :is(.cn-fm.stack-tools,.cn-fm-tip[data-stack]){background:rgba(24,24,24,.95)}
+.cn-root[data-theme=light] :is(.cn-fm.stack-tools,.cn-fm-tip[data-stack]){background:rgba(255,255,255,.96)}
+.cn-root[data-theme=light] .cn-fm.stack-tools{box-shadow:0 20px 48px rgba(0,0,0,.16),0 6px 16px rgba(0,0,0,.10)}
 /* 隐藏已由 StackBody 的 show 判断接管（拖拽时不给 .cn-fm 加点 .on）；这条保留是防将来有人重新挂
    .dragging-any / .drop 类，别删（同组的 .snode.drop 一并留着） */
 .cn-root .dragging-any .stack-tools-wrap,.cn-root .snode.drop .stack-tools-wrap{display:none}
@@ -2706,7 +2699,7 @@
 /* 大面板（弹出菜单 / 抽屉 / 弹窗 / 计划卡 / 模型浮层 / 模板面板 / 工具栏 / 助手面板）统一走降级后的变量，
    半径大的那几处（40/42/44px）也一并收进来。.cn-fm 是节点工具栏那一层（#ntb / 多选条 / 分组 / 堆叠共用），
    玻璃底一样要降到 10px，别留在 44px 白采样。 */
-.cn-root[data-perf="low"] :is(#pop,#ctx,.modal,.drawer,.plan,.model-flyout,.model-flyout.model-flyout-portal,.tpl,.tpl-lib-box,.tpl-lib-side,.campop .cam-card,.style-dlg,.style-peek,.pm-menu,.pm-prev.card,#ntb,.cn-fm,#agent,.cn-drag-ghost,.modal.save-lib-modal,.modal.folder-dialog-modal,.modal.search){-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur)}
+.cn-root[data-perf="low"] :is(#pop,#ctx,.modal,.drawer,.plan,.model-flyout,.model-flyout.model-flyout-portal,.tpl,.tpl-lib-box,.tpl-lib-side,.campop .cam-card,.style-dlg,.style-peek,.pm-menu,.pm-prev.card,#ntb,.cn-fm,.cn-fm-tip,#agent,.cn-drag-ghost,.modal.save-lib-modal,.modal.folder-dialog-modal,.modal.search){-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur)}
 /* 常驻装饰动效（生成中连线的流动虚线 / 骨架扫光 / 加载扫光 / 缩略图占位流光）在 low 模式停掉：
    它们是纯装饰，base 样式本身可见，停下来只是不动，不会消失。状态类动画（生成中 spinner、
    保存中圆点、文本光标闪烁）保留 —— 停掉会让「正在生成 / 正在保存」失去指示。 */
@@ -2884,18 +2877,24 @@
    mac 下 --cn-chrome-right 为 0、不挂 has-win-controls，规则不生效，保持 #stage 相对定位。 */
 .cn-root.has-win-controls #tr { position: fixed; }
 
-/* 全屏查看器底栏图标：悬停提示要在 0.5s 内出来，且贴在工具栏上方 */
-.cn-root .lightbox .lb-btn[data-tip]:hover:after,
-.cn-root .lightbox .lb-pct[data-tip]:hover:after {
-  transition: opacity var(--d-feedback) var(--e-std) 0.12s, visibility 0s linear 0.12s;
-}
-.cn-root .lightbox .lb-tools [data-tip]:after { font-size: 11.5px; }
-
-
 /* 助手卡片里的参数弹层：宽度跟助手面板走，左右各留 8px，和卡片对齐；窄面板里不会被挤出屏幕 */
 .cn-root #pop.param-pop { min-width: 0; width: min(380px, calc(var(--agent-w, 380px) - 16px)); }
 
 
+
+.cn-root #pop.node-picker .d,.cn-root #pop.node-picker .mtags,.cn-root #pop.node-picker .mi .k.tnum{display:none}
+/* 节点编辑器的模型和参数菜单，独立于助手卡片 */
+.cn-root #pop.node-picker{width:min(310px,calc(100vw - 24px));min-width:0;font-size:12px}
+.cn-root #pop.node-picker .mi{min-height:30px;padding-block:5px;font-size:12px;gap:8px}
+.cn-root #pop.node-picker .combo-s input{font-size:12px}
+.cn-root #pop.node-picker.param-pop{padding:10px 12px}
+.cn-root #pop.node-picker .mh{padding-block:5px 4px}
+.cn-root #pop.node-picker .opt-grid{gap:4px;padding-bottom:5px}
+.cn-root #pop.node-picker .opt-grid button{min-height:44px;padding:3px 2px;gap:2px}
+.cn-root #pop.node-picker .seg{gap:4px;padding-bottom:5px;flex-wrap:wrap}
+.cn-root #pop.node-picker .seg button{padding:5px 8px}
+.cn-root #pop.node-picker .vset{width:100%}
+.cn-root #pop.node-picker .vset-model .n{font-size:12px;overflow-wrap:anywhere}
 
 /* ---------- 拆分图层（工具条入口 + 节点内联编辑器） ---------- */
 /* 结果节点只剩编辑器内容：没有标题栏 / 外部关闭键，整块 body 透明地贴在画布上 */

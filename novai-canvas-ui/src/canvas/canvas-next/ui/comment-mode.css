@@ -144,7 +144,3 @@
   .cn-root .cmm-card { left: 12px !important; right: 12px; width: auto !important; top: auto !important; bottom: 158px; }
   .cn-root .cmm-all { bottom: 158px; }
 }
-
-/* 评论态下工具栏正上方是子工具条，图标气泡提示会和它叠在一起：评论态里先不放 tip */
-.cn-root .lightbox.commenting [data-tip]:hover:after { opacity: 0; visibility: hidden; }
-

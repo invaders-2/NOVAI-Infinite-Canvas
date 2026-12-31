@@ -204,7 +204,6 @@ import { Button } from "@/components/hexta/button";
 import { ButtonGroup } from "@/components/hexta/button-group";
 import { Message, MessageContent } from "@/components/hexta/message";
 import { Skeleton } from "@/components/hexta/skeleton";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/hexta/tooltip";
 
 /** 自动选模型（GET/PUT /api/agent/model-route）：档位存在后端 settings，这里只读它做展示、写它改两档。
  *  读失败返回 null（调用方保留上一次结果）；写失败抛出后端原因，由菜单 toast。 */
@@ -2936,10 +2935,10 @@ function MsgInner({ m, i, isNew, isLastAssistant, a, ctl, models, onRetry, onQ, 
     {showDone && m.task?.engineFallback ? <div className="ap2-done-note" data-engine-fallback>这次用的是旧版助手：{m.task.engineFallback.text}</div> : null}
     {/* 操作条常驻占位：忙碌/流式时只隐藏不卸载。以前是条件渲染，a.busy 每翻一次，所有助手消息就矮 31px，
         整列消息跟着上下跳（实测 750ms 轮询与旧 watcher 抢 busy 时最明显）。 */}
-    <TooltipProvider><ButtonGroup className={"ap2-mact" + (live || a.busy ? " is-ghost" : "")}>
-      <Tooltip><TooltipTrigger render={<Button aria-label="复制" className="ap2-act" onClick={copy} size="icon-sm" variant="ghost"><ProtoIcon name="copy" small /></Button>} /><TooltipContent>复制</TooltipContent></Tooltip>
-      <Tooltip><TooltipTrigger render={<Button aria-label="重新生成" className="ap2-act" onClick={onRetry} size="icon-sm" variant="ghost"><ProtoIcon name="redo" small /></Button>} /><TooltipContent>重新生成</TooltipContent></Tooltip>
-    </ButtonGroup></TooltipProvider>
+    <ButtonGroup className={"ap2-mact" + (live || a.busy ? " is-ghost" : "")}>
+      <Button data-tip="复制" aria-label="复制" className="ap2-act" onClick={copy} size="icon-sm" variant="ghost"><ProtoIcon name="copy" small /></Button>
+      <Button data-tip="重新生成" aria-label="重新生成" className="ap2-act" onClick={onRetry} size="icon-sm" variant="ghost"><ProtoIcon name="redo" small /></Button>
+    </ButtonGroup>
     {/* 检查点：每轮做完在末尾留一条（时间 = 这轮结束）。「回到这里」要后端能回到那一轮之前的画布，
         现有接口只能整轮撤销最近一次，接不上多轮回退，所以先只显示、不出按钮 */}
     {checkpointAt ? <div className="ap2-ckpt" data-checkpoint><ProtoIcon name="flag" small /><span>检查点 {checkpointAt}</span></div> : null}

@@ -8,7 +8,7 @@
  * 档位数组来自后端 /api/config 的 model_caps[模型].think；空串 = 默认（停在推荐档，标题显示「默认」）。
  * 同一套组件也用于图片「质量」档（labels / hint / 左右文案 / recommended=null / showRestore=false 可换）。
  */
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { Icon } from "./Icon";
 import { blueFallback, createEffortFill, effortFallback, type EffortFillHandle } from "./effort-fill";
 import "./effort-slider.css";
@@ -125,9 +125,6 @@ export function EffortSlider({
      外部值变化（换模型收敛 / 恢复默认）时再跟回来 */
   const [localValue, setLocalValue] = useState(value);
   useEffect(() => { setLocalValue(value); }, [value]);
-  /* 「?」说明用项目内 tooltip（hover / focus 显示），不再用原生 title */
-  const [tip, setTip] = useState(false);
-  const tipId = useId();
 
   /* 尺寸档：行程 / 圆心都按拇指宽推，md 与原来的 42px / 21px 完全等价 */
   const dim = size === "sm" ? SMALL_THUMB : THUMB;
@@ -213,17 +210,10 @@ export function EffortSlider({
       <div className="ev-head">
         <span className="ev-label">{label}</span>
         <span className={"ev-value" + (explicit ? " is-on" : "")}>{explicit ? labelOf(localValue, labels) : emptyLabel}</span>
-        <span
-          className="ev-info-wrap"
-          onMouseEnter={() => setTip(true)}
-          onMouseLeave={() => setTip(false)}
-          onFocus={() => setTip(true)}
-          onBlur={() => setTip(false)}
-        >
-          <button type="button" className="ev-info" aria-label={"说明：" + hint} aria-describedby={tipId}>
+        <span className="ev-info-wrap">
+          <button type="button" className="ev-info" aria-label={"说明：" + hint} data-tip={hint}>
             <Icon name="help" size="xs" />
           </button>
-          <span id={tipId} role="tooltip" className="ev-tip" data-show={tip ? "" : undefined}>{hint}</span>
         </span>
       </div>
       <div className="ev-caption" aria-hidden="true"><span>{leftLabel}</span><span>{rightLabel}</span></div>

@@ -71,7 +71,7 @@ export function openModelMenu(opts: OpenModelMenuOptions) {
       <span className="d">{opts.itemNote ? opts.itemNote(x) : defaultNote(x)}{x.specSource === "guess" ? " · 参数按名字推断" : ""}</span></span></>}
     searchPlaceholder="搜索模型"
     searchable
-  />, "up", "left", "model-pop combo-pop");
+  />, "up", "left", "model-pop combo-pop node-picker");
   const cur = currentModel(); const currentVendor = cur ? vendorOf(cur) : "";
   const showProviders = () => openPop(anchor, (close) => <ComboMenu
     autoFocus
@@ -86,6 +86,6 @@ export function openModelMenu(opts: OpenModelMenuOptions) {
     renderItem={(vendor) => <><VendorLogo name={vendor} size={16} /><span style={{ flex: 1 }}>{vendor}<span className="d">{list.filter((x) => vendorOf(x) === vendor).length} 个模型</span></span>{vendor === currentVendor ? null : <Icon name="right" size="s" />}</>}
     searchPlaceholder="搜索供应商"
     searchable
-  />, "up", "left", "model-pop combo-pop");
+  />, "up", "left", "model-pop combo-pop node-picker");
   return showProviders();
 }

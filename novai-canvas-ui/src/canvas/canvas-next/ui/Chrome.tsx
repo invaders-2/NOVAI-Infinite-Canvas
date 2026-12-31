@@ -226,10 +226,9 @@ function AgentOrb() {
       <span className="orb-tip-text" key={tipIndex}>{clipTip(ORB_TIPS[tipIndex])}</span>
       <button className="orb-tip-x" aria-label="关闭提醒" onClick={(event) => { event.stopPropagation(); dismissTip(); }}><Icon name="x" size="s" /></button>
     </div> : null}
-    <button ref={ref} id="orb" className={"float" + (tipVisible ? " has-tip" : "")} aria-label="打开 Agent" title="Agent" data-orb
+    <button ref={ref} id="orb" className={"float tipL" + (tipVisible ? " has-tip" : "")} aria-label="打开 Agent" title={tipVisible ? undefined : "Agent"} data-orb
       onPointerEnter={() => orb.hover(true)} onPointerLeave={() => orb.hover(false)} onClick={open}>
       <BeatAvatar size={size} state={orb.state} progress={orb.progress} theme={ui.theme} />
-      <span className="orb-name">Agent</span>
     </button>
   </>;
 }
@@ -1548,7 +1547,6 @@ function MultiBar() {
   // 多选条挂在 #layer 上（不在画布 world 的缩放里），屏幕像素就是最终大小：
   // 内联 scale:1 压掉 float-menu.css 里基于 --zinv 的反向缩放（--zinv 会从上层继承下来）
 
-  // 多选条自己就是「left=中心 + translate:-50%」，展开时天然中心不动，不能再开 compensate（会双重补偿）
   return <FloatMenu ref={barRef} id="multibar" data={{ "data-multi": String(nodes.length) }}
     style={{ scale: 1, ...(barPos ? { left: barPos.left, top: barPos.top } : {}) }}>
     <span className="cn-fm-count tnum" data-mb-count>已选 {nodes.length} 个</span>
@@ -1573,7 +1571,7 @@ function MultiBar() {
         onClick={() => runNodes(ctl, nodes)} />}
     <FloatMenuButton icon="layout" label="存为模板" title="存为我的模板" data={{ "data-mb": "tpl" }} onClick={() => saveAsTemplate(ctl, nodes, store.state.name + " 模板")} />
     <FloatMenuButton icon="download" label="下载" title="有结果的节点打包成 zip 下载" data={{ "data-mb": "dl" }} onClick={() => void downloadMany(nodes, store)} />
-    <AnimateIcon asChild><button type="button" className="cn-fm-btn" data-mb="del" data-fm-danger="1" onClick={() => deleteSelection(store)}><Icon name="trash" /><span className="cn-fm-label">删除</span></button></AnimateIcon>
+    <AnimateIcon asChild><button type="button" className="cn-fm-btn" aria-label="删除" data-mb="del" data-fm-danger="1" onClick={() => deleteSelection(store)}><Icon name="trash" /></button></AnimateIcon>
     <FloatMenuButton icon="x" label="取消选择" data={{ "data-mb": "cancel" }} onClick={() => store.setUI({ sel: new Set() })} />
   </FloatMenu>;
 }

@@ -32,12 +32,10 @@ assert.ok(react.includes('更快') && react.includes('更强'), '轨道上方「
 assert.ok(react.includes('恢复默认') && react.includes('onChange("")'), '恢复默认按钮清空档位');
 assert.ok(react.includes('越高越慢，推理越深'), 'info 说明文案「越高越慢，推理越深」仍是默认 hint');
 assert.ok(react.includes('className="ev-info-wrap"'), 'info button 外层 span.ev-info-wrap（tooltip 定位基准）');
-assert.ok(react.includes('const tipId = useId();') && react.includes('id={tipId}'), 'tooltip id 用 React useId 生成');
-assert.ok(react.includes('role="tooltip"') && react.includes('className="ev-tip"') && react.includes('{hint}</span>'), '渲染 role=tooltip 的 .ev-tip，内容 = hint');
-assert.ok(react.includes('aria-describedby={tipId}') && react.includes('aria-label={"说明：" + hint}'), 'button aria-label + aria-describedby 指向 tooltip');
+assert.ok(react.includes('aria-label={"说明：" + hint}') && react.includes('data-tip={hint}'), '说明按钮使用通用画布提示并保留无障碍名称');
+
 assert.ok(!react.includes('title={hint}') && !react.includes('className="ev-info" title='), '去掉原生 title（延迟 / 样式不可控）');
-assert.ok(react.includes('onMouseEnter={() => setTip(true)}') && react.includes('onMouseLeave={() => setTip(false)}') && react.includes('onFocus={() => setTip(true)}') && react.includes('onBlur={() => setTip(false)}'), '鼠标移入 / 键盘 focus 显示，移出 / 失焦隐藏');
-assert.ok(react.includes('data-show={tip ? "" : undefined}') && react.includes('const [tip, setTip] = useState(false);'), 'data-show 控制 tooltip 显隐');
+
 assert.ok(react.includes('levels.length > 1') && react.includes('if (!show) return null'), 'data 未就绪 / 只有一档时不渲染');
 
 // ---- React 交互：pointer capture / 点击跳档 / 键盘 / 吸附 / 过渡 ----
@@ -125,17 +123,11 @@ for (const W of [280, 300, 275.5]) {
 assert.ok(!/border:\s*1px/.test(css) && !/box-shadow:[^;]*inset/.test(css), '零 border / 零 inset 描边');
 assert.ok(css.includes('border-radius: 999px;') && !css.includes('outline: none; border'), '无发丝线');
 
-
 // ---- info「?」：项目内 hover / focus tooltip（无原生 title，弹层不裁切） ----
 const infoWrap = (css.match(/\.cn-root \.ev-info-wrap \{[^}]*\}/) || [])[0];
 assert.ok(infoWrap && /position:\s*relative/.test(infoWrap) && /display:\s*inline-flex/.test(infoWrap) && /flex:\s*none/.test(infoWrap), '.ev-info-wrap 相对定位 / inline-flex / flex:none');
-const tip = (css.match(/\.cn-root \.ev-tip \{[^}]*\}/) || [])[0];
-assert.ok(tip && /position:\s*absolute/.test(tip) && /right:\s*-2px/.test(tip) && /bottom:\s*calc\(100% \+ 8px\)/.test(tip), '.ev-tip 绝对定位在图标右上方');
-assert.ok(tip && /max-width:\s*220px/.test(tip) && /font-size:\s*11\.5px/.test(tip) && /line-height:\s*1\.5/.test(tip) && /padding:\s*7px 9px/.test(tip) && /border-radius:\s*9px/.test(tip), '.ev-tip 220px / 11.5px / 1.5 / 7px 9px / 9px');
-assert.ok(tip && /background:\s*var\(--s3\)/.test(tip) && /color:\s*var\(--fg\)/.test(tip) && /box-shadow:/.test(tip) && /border:\s*0/.test(tip) && !/inset/.test(tip), '.ev-tip 实底 var(--s3) + var(--fg) / 柔和投影 / 零 border / 零 inset');
-assert.ok(tip && /opacity:\s*0/.test(tip) && /visibility:\s*hidden/.test(tip) && /transform:\s*translateY\(2px\)/.test(tip) && /pointer-events:\s*none/.test(tip) && /z-index:\s*6/.test(tip) && /transition:[^;]*\.12s/.test(tip), '.ev-tip 默认 opacity 0 / hidden / 下移 2px / 不挡指针 / z-index 6 / .12s');
-assert.ok(css.includes('.cn-root .ev-tip[data-show] { opacity: 1; visibility: visible; transform: translateY(0); }'), '[data-show] 才显示 tooltip');
-assert.ok(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.cn-root \.ev-tip \{ transition: none; \}/.test(css), 'reduced-motion 关 tooltip 过渡');
+assert.ok(!css.includes('.cn-root .ev-tip'), '滑块不重复渲染旧提示');
+
 assert.ok(/\.cn-root #pop\.think-pop\{[^}]*overflow:visible;/.test(menuCss), '思考强度弹层 overflow:visible（tooltip 不被裁切）');
 assert.ok(/\.cn-root #pop\.quality-pop\{[^}]*overflow:visible;/.test(menuCss), '质量弹层 overflow:visible（tooltip 不被裁切）');
 assert.ok(menuCss.includes('.cn-root #pop.model-pop{overflow:visible}'), '模型菜单弹层保持 overflow:visible');
