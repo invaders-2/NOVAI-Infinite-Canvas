@@ -264,7 +264,7 @@ class PromptContractTests(unittest.TestCase):
                        "不要以「还没生成」为由"):
             self.assertIn(needle, text)
         self.assertIn("把这 N 张收成一组", text)
-        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-12-14-1")
+        self.assertEqual(engine_prompt.PROMPT_VERSION, "2026-12-31-1")
 
     def test_skill_platform_options_are_five_and_spelled_out(self):
         """技能问答卡的平台选项固定五个，并写明各平台提示词写法的差异。"""

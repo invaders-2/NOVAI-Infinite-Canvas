@@ -801,17 +801,74 @@ def _fetch_media(base_url: str, token: str, url: str,
     return bytes(body), ""
 
 
-def _shrink_image(raw: bytes, max_edge: int) -> Tuple[Optional[bytes], int, int, str, str]:
-    """把图片长边缩到 max_edge 以内（只缩不放），统一输出 PNG。返回 (bytes, w, h, mime, error)。"""
+def _normalize_crop(crop: Any) -> Tuple[Optional[Tuple[float, float, float, float]], str]:
+    """校验可选的归一化局部裁剪区域 {x, y, w, h}（范围 0..1）。未传返回 (None, '')。"""
+    if crop is None or crop == "":
+        return None, ""
+    if not isinstance(crop, dict):
+        return None, "crop 必须是包含 x/y/w/h 的对象（归一化 0~1）"
+    try:
+        x = float(crop.get("x"))
+        y = float(crop.get("y"))
+        w = float(crop.get("w"))
+        h = float(crop.get("h"))
+    except (TypeError, ValueError):
+        return None, "crop 的 x/y/w/h 必须是 0~1 的数字"
+    if w <= 0.0 or h <= 0.0:
+        return None, "crop 的 w 和 h 必须大于 0"
+    if x < 0.0 or y < 0.0 or x >= 1.0 or y >= 1.0:
+        return None, "crop 的 x 和 y 必须在 [0, 1) 范围内"
+    x2 = min(1.0, x + w)
+    y2 = min(1.0, y + h)
+    if x2 - x < 0.01 or y2 - y < 0.01:
+        return None, "crop 区域过小（宽高至少占原图 1%）"
+    return (x, y, x2, y2), ""
+
+
+def _image_sharpness_score(image: Any) -> float:
+    """用纯 Pillow 算轻量清晰度参考值（高频边缘方差，越高越锐利，用于辅助识别多代发糊）。"""
+    try:
+        from PIL import ImageFilter, ImageStat
+        gray = image.convert("L")
+        if max(gray.size) > 512:
+            scale = 512.0 / float(max(gray.size))
+            gray = gray.resize((max(1, int(round(gray.size[0] * scale))),
+                                max(1, int(round(gray.size[1] * scale)))))
+        edges = gray.filter(ImageFilter.FIND_EDGES)
+        var = ImageStat.Stat(edges).var[0]
+        return round(float(var), 1)
+    except Exception:
+        return 0.0
+
+
+def _prepare_image(raw: bytes, max_edge: int,
+                   crop: Any = None) -> Tuple[Optional[bytes], int, int, str, str, Dict[str, Any]]:
+    """按需先在原图全分辨率上局部裁剪，再把长边缩到 max_edge 以内，返回 (bytes, w, h, mime, error, meta)。"""
+    norm_crop, crop_err = _normalize_crop(crop)
+    if crop_err:
+        return None, 0, 0, "", crop_err, {}
     try:
         from PIL import Image
     except Exception:
-        return None, 0, 0, "", "本机没装 Pillow，看不了图片"
+        return None, 0, 0, "", "本机没装 Pillow，看不了图片", {}
     try:
         image = Image.open(io.BytesIO(raw))
         image.load()
     except Exception as exc:
-        return None, 0, 0, "", "不是可识别的图片：%s" % exc
+        return None, 0, 0, "", "不是可识别的图片：%s" % exc, {}
+    natural_w, natural_h = image.size
+    meta = {"natural_width": natural_w, "natural_height": natural_h}  # type: Dict[str, Any]
+    if norm_crop is not None:
+        x0, y0, x1, y1 = norm_crop
+        left = max(0, min(natural_w - 1, int(round(x0 * natural_w))))
+        top = max(0, min(natural_h - 1, int(round(y0 * natural_h))))
+        right = max(left + 1, min(natural_w, int(round(x1 * natural_w))))
+        bottom = max(top + 1, min(natural_h, int(round(y1 * natural_h))))
+        image = image.crop((left, top, right, bottom))
+        meta["crop"] = {"x": round(x0, 4), "y": round(y0, 4),
+                        "w": round(x1 - x0, 4), "h": round(y1 - y0, 4)}
+        meta["crop_pixels"] = [left, top, right, bottom]
+    meta["sharpness_score"] = _image_sharpness_score(image)
     width, height = image.size
     if max(width, height) > max_edge:
         scale = float(max_edge) / float(max(width, height))
@@ -825,7 +882,13 @@ def _shrink_image(raw: bytes, max_edge: int) -> Tuple[Optional[bytes], int, int,
         image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
     buffer = io.BytesIO()
     image.save(buffer, "PNG")
-    return buffer.getvalue(), width, height, "image/png", ""
+    return buffer.getvalue(), width, height, "image/png", "", meta
+
+
+def _shrink_image(raw: bytes, max_edge: int) -> Tuple[Optional[bytes], int, int, str, str]:
+    """把图片长边缩到 max_edge 以内（只缩不放），统一输出 PNG。返回 (bytes, w, h, mime, error)。"""
+    data, width, height, mime, error, _meta = _prepare_image(raw, max_edge, crop=None)
+    return data, width, height, mime, error
 
 
 def _find_ffmpeg() -> str:
@@ -973,12 +1036,17 @@ def task_wait(base_url: str, token: str = "", task_ids: Optional[List[str]] = No
 
 def view_media(base_url: str, token: str = "", canvas_id: str = "", node_id: str = "",
                url: str = "", max_edge: Any = DEFAULT_VIEW_EDGE,
+               crop: Any = None,
                timeout: float = DEFAULT_TIMEOUT) -> Dict[str, Any]:
     try:
         edge = int(max_edge)
     except (TypeError, ValueError):
         edge = DEFAULT_VIEW_EDGE
     edge = max(128, min(edge, MAX_VIEW_EDGE))
+    if crop is not None:
+        _norm, crop_err = _normalize_crop(crop)
+        if crop_err:
+            return _result(False, crop_err)
     target = str(url or "").strip()
     node = None  # type: Optional[Dict[str, Any]]
     canvas_id = str(canvas_id or "").strip() or default_canvas_id()
@@ -1022,18 +1090,33 @@ def view_media(base_url: str, token: str = "", canvas_id: str = "", node_id: str
         return {"ok": True, "text": "\n".join(lines),
                 "data": {"url": target, "kind": "video", "frames": len(frames), "capability": "image"},
                 "images": images}
-    shrunk, width, height, mime, error = _shrink_image(raw, edge)
+    shrunk, width, height, mime, error, meta = _prepare_image(raw, edge, crop=crop)
     if error:
         return _result(False, "看图失败：%s（地址 %s）" % (error, target), {"url": target})
-    lines = ["图片《%s》：%dx%d（已按长边 ≤ %d 缩放，原图 %d KB）"
-             % (title or os.path.basename(urllib.parse.urlsplit(target).path), width, height, edge,
-                int(len(raw) / 1024))]
+    nat_w = int(meta.get("natural_width") or width)
+    nat_h = int(meta.get("natural_height") or height)
+    sharp = float(meta.get("sharpness_score") or 0.0)
+    name_label = title or os.path.basename(urllib.parse.urlsplit(target).path)
+    if meta.get("crop"):
+        c_info = meta["crop"]
+        lines = ["图片局部放大《%s》：返回 %dx%d（原图 %dx%d，区域 x=%.2f y=%.2f w=%.2f h=%.2f，清晰度参考 %.1f）"
+                 % (name_label, width, height, nat_w, nat_h,
+                    c_info["x"], c_info["y"], c_info["w"], c_info["h"], sharp)]
+    else:
+        lines = ["图片《%s》：%dx%d（原图 %dx%d，已按长边 ≤ %d 缩放，原图 %d KB，清晰度参考 %.1f）"
+                 % (name_label, width, height, nat_w, nat_h, edge,
+                    int(len(raw) / 1024), sharp)]
     if prompt:
         lines.append("节点提示词：%s" % prompt[:200])
     lines.append("（如果你的模型不支持看图，只能读这段文字摘要）")
+    out_data = {"url": target, "kind": "image", "width": width, "height": height,
+                "natural_width": nat_w, "natural_height": nat_h,
+                "sharpness_score": sharp, "capability": "image"}  # type: Dict[str, Any]
+    if meta.get("crop"):
+        out_data["crop"] = meta["crop"]
+        out_data["crop_pixels"] = meta["crop_pixels"]
     return {"ok": True, "text": "\n".join(lines),
-            "data": {"url": target, "kind": "image", "width": width, "height": height,
-                     "capability": "image"},
+            "data": out_data,
             "images": [{"mimeType": mime or "image/png",
                         "data": base64.b64encode(shrunk or b"").decode("ascii")}]}
 
@@ -1337,8 +1420,9 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "shotpad_view_media",
-        "description": "看画布上的图片或视频：图片长边缩到 1024 作为图片内容返回，视频抽 1-3 帧；"
-                       "不支持看图的客户端只能读文字摘要。不花额度。",
+        "description": "看画布上的图片或视频：图片默认长边缩到 1024 返回，传 crop 可直接从原图全分辨率裁出局部 100% 放大检视"
+                       "（检查鞋底/鞋带/Logo/五官/海报文字/地面边缘等细微瑕疵必用），同时返回原图分辨率与清晰度参考；"
+                       "视频抽 1-3 帧。不支持看图的客户端只能读文字摘要。不花额度。",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1347,6 +1431,19 @@ TOOLS: List[Dict[str, Any]] = [
                 "url": {"type": "string", "description": "也可直接给图片 / 视频地址（/output/... 或 http(s)）"},
                 "max_edge": {"type": "integer", "minimum": 128, "maximum": MAX_VIEW_EDGE,
                              "description": "图片长边像素上限，默认 1024"},
+                "crop": {
+                    "type": "object",
+                    "description": "可选：归一化局部放大区域（0~1），从原图全分辨率裁剪后再缩放到 max_edge，"
+                                   "用于 100% 放大验收局部细节（如鞋底、鞋带、Logo、人脸、海报小字、墙缝地面）",
+                    "properties": {
+                        "x": {"type": "number", "minimum": 0, "maximum": 1},
+                        "y": {"type": "number", "minimum": 0, "maximum": 1},
+                        "w": {"type": "number", "minimum": 0.01, "maximum": 1},
+                        "h": {"type": "number", "minimum": 0.01, "maximum": 1},
+                    },
+                    "required": ["x", "y", "w", "h"],
+                    "additionalProperties": False,
+                },
             },
             "additionalProperties": False,
         },
@@ -1428,7 +1525,8 @@ def dispatch(base_url: str, token: str, name: str, arguments: Optional[Dict[str,
         if name == "shotpad_view_media":
             return view_media(base_url, token, canvas_id=args.get("canvas_id", ""),
                               node_id=args.get("node_id", ""), url=args.get("url", ""),
-                              max_edge=args.get("max_edge"), timeout=timeout)
+                              max_edge=args.get("max_edge"), crop=args.get("crop"),
+                              timeout=timeout)
         if name == "shotpad_export_nodes":
             return export_nodes(base_url, token, canvas_id=args.get("canvas_id", ""),
                                 node_ids=args.get("node_ids"), folder=args.get("folder", ""),

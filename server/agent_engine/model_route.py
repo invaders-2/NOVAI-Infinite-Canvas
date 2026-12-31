@@ -53,6 +53,14 @@ ACTION_WORDS = ("生成", "做", "建", "改", "导出", "排版", "上传", "�
                 "抠图", "剪", "配音", "重做", "换", "写", "拆", "规划", "策划")
 NEGATION_WORDS = ("不要", "别", "不用", "先不", "无需", "不必")
 VISION_WORDS = ("这张图", "这几张", "这张视频", "参考图", "看图", "逐张", "读图", "图里")
+# 高精度视觉精修 / 返工纠偏 / 专业垂类信号：配合看图（vision=True）或带多张参考图时，
+# 短句（如「细节没有处理好」「地板也要干净点」）也能直接命中强推理多模态模型，避免错派弱模型。
+VISUAL_RETOUCH_PATTERN = re.compile(
+    r"细节|没处理好|锯齿|发糊|模糊|毛躁|偏色|发黄|发绿|脏|去脏|地板|墙面|墙缝|"
+    r"鼓包|穿帮|不干净|重修|返工|蝴蝶结|喷码|鞋底|鞋带|鞋舌|鞋垫|精修|材质|质感|"
+    r"lookbook|分镜|海报|主视觉|多维表格",
+    re.IGNORECASE,
+)
 
 
 def _as_dict(value: Any) -> Dict[str, Any]:
@@ -176,6 +184,9 @@ def complexity(instruction: Any, signals: Optional[Dict[str, Any]] = None) -> Di
     signals = _as_dict(signals)
     score = 0
     reasons = []  # type: List[str]
+    image_count = _positive_int(signals.get("image_count"), 0)
+    has_vision = bool(signals.get("vision")) or image_count > 0 or any(word in text for word in VISION_WORDS)
+    visual_retouch = bool(VISUAL_RETOUCH_PATTERN.search(text))
     facts = {
         "chars": len(text),
         "count": sum(int(match.group(1)) for match in COUNT_PATTERN.finditer(text)),
@@ -185,7 +196,9 @@ def complexity(instruction: Any, signals: Optional[Dict[str, Any]] = None) -> Di
         "skill": bool(signals.get("skill")),
         "memory": bool(signals.get("memory")),
         "history": _positive_int(signals.get("history"), 0),
-        "vision": bool(signals.get("vision")) or any(word in text for word in VISION_WORDS),
+        "vision": has_vision,
+        "image_count": image_count,
+        "visual_retouch": visual_retouch,
     }
     if facts["chars"] >= 200:
         score += 2
@@ -217,6 +230,15 @@ def complexity(instruction: Any, signals: Optional[Dict[str, Any]] = None) -> Di
     if facts["vision"]:
         score += 1
         reasons.append("vision:+1")
+    if facts["visual_retouch"] and facts["vision"]:
+        score += 2
+        reasons.append("visual_retouch+vision:+2")
+    elif facts["image_count"] >= 2:
+        score += 2
+        reasons.append("multi_image>=2:+2")
+    elif facts["visual_retouch"]:
+        score += 1
+        reasons.append("visual_retouch:+1")
     return {"score": score, "signals": facts, "reasons": reasons}
 
 

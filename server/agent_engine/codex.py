@@ -28,6 +28,7 @@ from server.agent_engine import config as engine_config
 from server.agent_core import context_engine as engine_context
 from server.agent_engine import events as engine_events
 from server.agent_engine import folder_manifest as engine_folders
+from server.agent_engine import playbooks as engine_playbooks
 from server.agent_engine import process as engine_process
 from server.agent_engine import prompt as engine_prompt
 from server.agent_engine.base import (
@@ -1079,6 +1080,11 @@ class CodexEngine(AgentEngine):
             prefix.append(str(self.spec.focus_brief))
         if self.spec.skill_brief:
             prefix.append(str(self.spec.skill_brief))
+        # 渐进式场景实战手册：仅在用户本轮命中商业精修 / 视频分镜 / 批量表格 / 海报文字时按需注入
+        playbook_block = engine_playbooks.build_turn_block(
+            body, focus_brief=self.spec.focus_brief, autonomy=self.spec.autonomy)
+        if playbook_block:
+            prefix.append(playbook_block)
         if prefix:
             # 只拼这次运行的第一条 user input：后面插话 / 续跑不再重复，也不改 Shotpad 线程里存的用户原话。
             body = "\n\n".join(prefix + [body])

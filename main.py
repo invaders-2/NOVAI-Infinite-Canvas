@@ -68095,6 +68095,7 @@ def _agent_run_auto_model(chat, payload, instruction, history, thread_row):
     """
     from server.agent_engine import model_route
     focus = _agent_run_focus_dict(getattr(payload, "focus", None))
+    ref_images = list(focus.get("reference_images") or []) + list(focus.get("references") or [])
     signals = {
         "skill": bool(str(getattr(payload, "skill_id", "") or "").strip()
                       or str(getattr(payload, "skill_ref", "") or "").strip()
@@ -68103,6 +68104,7 @@ def _agent_run_auto_model(chat, payload, instruction, history, thread_row):
         "history": len(history or []),
         "vision": bool(focus.get("selected_node_ids") or focus.get("reference_images")
                        or focus.get("reference_videos") or focus.get("references")),
+        "image_count": len(ref_images),
     }
 
     def resolve(provider, model):

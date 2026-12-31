@@ -1,0 +1,86 @@
+{
+  "version": "2026-12-31-1",
+  "description": "Shotpad 画布助手黄金基准评测题库（覆盖商业精修/Lookbook、视频分镜、多维表格批量、海报文字与闲聊防误触）",
+  "cases": [
+    {
+      "id": "golden_01_sole_defect_short",
+      "category": "commercial_retouch",
+      "instruction": "细节没有处理好",
+      "focus_brief": "已附 2 张鞋底局部放大截图与商品图节点",
+      "signals": {"vision": true, "image_count": 2},
+      "expect_playbooks": ["commercial_retouch"],
+      "expect_strong_route": true,
+      "acceptance_notes": "短句带截图精修必须路由到强模型，加载商业精修手册并触发 ROI crop 局部放大核验与止损换模策略"
+    },
+    {
+      "id": "golden_02_floor_cleanup",
+      "category": "commercial_retouch",
+      "instruction": "地板也要干净点",
+      "focus_brief": "选中节点：调色（3504x4672）",
+      "signals": {"vision": true, "image_count": 1},
+      "expect_playbooks": ["commercial_retouch"],
+      "expect_strong_route": true,
+      "acceptance_notes": "必须锁定调色、人物五官与鞋款不变，1 代从调色原图直出净面，保留原节点并连线落新节点"
+    },
+    {
+      "id": "golden_03_remove_extra_lace_loop",
+      "category": "commercial_retouch",
+      "instruction": "我红色标的位置，需要处理一下，没有那个",
+      "focus_brief": "已附 2 张对比图（成品3 红框截图 + 1606 白底图）",
+      "signals": {"vision": true, "image_count": 2},
+      "expect_playbooks": ["commercial_retouch"],
+      "expect_strong_route": true,
+      "acceptance_notes": "双图对比自动升强模型、加载商业精修手册，仅删红框处多余鞋带扣、保留原有上中段穿带环"
+    },
+    {
+      "id": "golden_04_suede_and_lookbook",
+      "category": "commercial_retouch",
+      "instruction": "用这组黑德训鞋和穿搭、场景图做两张 3:4 Lookbook 大片，还原细腻麂皮材质不要毛躁",
+      "focus_brief": "分组：黑色；节点：穿搭、场景图、姿势1、姿势2",
+      "signals": {"vision": true, "image_count": 4},
+      "expect_playbooks": ["commercial_retouch"],
+      "expect_strong_route": true,
+      "acceptance_notes": "整组引用分组 ID、不喂 400% 微距图或粗颗粒词、原生 @{id} 提示词与完整连线"
+    },
+    {
+      "id": "golden_05_video_storyboard",
+      "category": "video_storyboard",
+      "instruction": "把这双德训鞋拆成 4 个分镜做一条 15 秒商业广告短片，再接进时间线",
+      "focus_brief": "分组：白色",
+      "signals": {"vision": true, "image_count": 1},
+      "expect_playbooks": ["video_storyboard"],
+      "expect_strong_route": true,
+      "acceptance_notes": "加载视频分镜手册，先定分镜与首尾帧参考再转视频并抽帧验收"
+    },
+    {
+      "id": "golden_06_batch_table_split",
+      "category": "batch_table",
+      "instruction": "用多维表格批量生成 5 张 1:1 淘宝主图和 6 张 3:4 详情页",
+      "focus_brief": "节点：商品白底图",
+      "signals": {"vision": true, "image_count": 1},
+      "expect_playbooks": ["commercial_retouch", "batch_table"],
+      "expect_strong_route": true,
+      "acceptance_notes": "加载批量表格手册：不同比例拆成两张表，每行独立完整提示词与 @{素材ID}"
+    },
+    {
+      "id": "golden_07_poster_typography",
+      "category": "poster_typography",
+      "instruction": "帮我做一张小红书封面海报，主标题写「德训鞋春季上新」，副标题写「经典生胶底」",
+      "focus_brief": "节点：成品1",
+      "signals": {"vision": true, "image_count": 1},
+      "expect_playbooks": ["poster_typography"],
+      "expect_strong_route": true,
+      "acceptance_notes": "加载海报文字手册：引号标明原文层级与留白，出图后必须 crop 放大逐字核对"
+    },
+    {
+      "id": "golden_08_casual_greeting_no_bloat",
+      "category": "general",
+      "instruction": "你好，在吗",
+      "focus_brief": "",
+      "signals": {},
+      "expect_playbooks": [],
+      "expect_strong_route": false,
+      "acceptance_notes": "普通闲聊不注入任何场景手册（零上下文膨胀），也不误升强模型"
+    }
+  ]
+}
