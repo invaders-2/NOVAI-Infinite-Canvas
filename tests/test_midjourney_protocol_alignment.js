@@ -71,6 +71,7 @@ assert.strictEqual(mj.midjourneyPrompt('poster -style raw'), 'poster --style raw
 /* ---------- 2. 与 main.py 对拍 ---------- */
 const PARITY_PROMPTS = [
     'poster --v 8.2 --ar 16:9 --s 750 --q 0.5 --hd --draft --no blurry',
+    'poster --v 9 --hd --thinking',
     'poster --niji 8',
     'poster --niji',
     'poster --niji 5',
@@ -128,28 +129,34 @@ const mjItem = {
     ratios: ['1:1', '16:9'],
     batch: [4],
     mj: {
-        versions: ['8.2', '8.1', '7', '6.1', '5.2', '5.1', 'niji 8'],
+        versions: ['9', '8.2', '8.1', '7', '6.1', '5.2', '5.1', 'niji 8'],
         speeds: ['fast', 'turbo', 'relax'],
-        hd: ['8.2', '8.1', 'niji 8'],
+        hd: ['9', '8.2', '8.1', 'niji 8'],
         draft: ['7', '8.1', '8.2', 'niji 8'],
+        thinking: ['9'],
         qualities: [0.25, 0.5, 1, 2],
         raw_versions: ['8.2'],
     },
 };
 const ui = caps.modelCapsUi('image', mjItem);
 assert.deepStrictEqual(ui.mj, {
-    versions: ['8.2', '8.1', '7', '6.1', '5.2', '5.1', 'niji 8'],
+    versions: ['9', '8.2', '8.1', '7', '6.1', '5.2', '5.1', 'niji 8'],
     speeds: ['fast', 'turbo', 'relax'],
-    hd: ['8.2', '8.1', 'niji 8'],
+    hd: ['9', '8.2', '8.1', 'niji 8'],
     draft: ['7', '8.1', '8.2', 'niji 8'],
+    thinking: ['9'],
     qualities: [0.25, 0.5, 1, 2],
     rawVersions: ['8.2'],
 });
 const spec = model.specFor({ configId: 'apimart::midjourney', label: 'midjourney', vendor: 'APIMART', kind: 'image', ui, specSource: 'spec' });
+assert.strictEqual(model.mjHdAllowed(spec.mj, '9'), true, 'v9 支持 HD');
 assert.strictEqual(model.mjHdAllowed(spec.mj, 'niji 8'), true, 'Niji 8 支持 HD');
 assert.strictEqual(model.mjHdAllowed(spec.mj, '7'), false, 'v7 不支持 HD');
+assert.strictEqual(model.mjDraftAllowed(spec.mj, '9'), false, 'v9 不支持 draft');
 assert.strictEqual(model.mjDraftAllowed(spec.mj, '7'), true, 'v7 支持 draft');
 assert.strictEqual(model.mjDraftAllowed(spec.mj, '6.1'), false, 'v6.1 不支持 draft');
+assert.strictEqual(model.mjThinkingAllowed(spec.mj, '9'), true, 'v9 支持 thinking');
+assert.strictEqual(model.mjThinkingAllowed(spec.mj, '8.2'), false, 'v8.2 不支持 thinking');
 assert.strictEqual(model.mjRawAllowed(spec.mj, '8.2'), true, 'v8.2 固定 raw');
 assert.strictEqual(model.mjRawAllowed(spec.mj, '8.1'), false, '其它版本没有 raw');
 
@@ -182,9 +189,27 @@ const nijiSpec = model.clampParams('image', { ...base, mj: { version: 'niji 8', 
 assert.strictEqual(nijiSpec.mj.version, 'niji 8');
 assert.strictEqual(nijiSpec.mj.hd, true);
 
+// V9：保留 HD + thinking；自动收敛 relax → fast，清掉 draft / quality / raw
+const v9Clamped = model.clampParams('image', {
+    ...base,
+    mj: { version: '9', speed: 'relax', hd: true, thinking: true, draft: true, quality: 2, raw: true },
+}, spec);
+assert.strictEqual(v9Clamped.mj.version, '9');
+assert.strictEqual(v9Clamped.mj.speed, 'fast', 'v9 不支持 relax，本地自动收敛为 fast');
+assert.strictEqual(v9Clamped.mj.hd, true);
+assert.strictEqual(v9Clamped.mj.thinking, true);
+assert.strictEqual(v9Clamped.mj.draft, false, 'v9 不支持 draft');
+assert.strictEqual(v9Clamped.mj.quality, undefined, 'v9 不支持 quality');
+assert.strictEqual(v9Clamped.mj.raw, false, 'v9 不支持 raw');
+assert(model.mjSummary(v9Clamped.mj).includes('思考'), '摘要包含思考标识');
+
+// 非 V9 自动清掉 thinking
+const nonV9Think = model.clampParams('image', { ...base, mj: { version: '8.2', thinking: true } }, spec);
+assert.strictEqual(nonV9Think.mj.thinking, false, '非 v9 自动关闭 thinking');
+
 /* ---------- 5. 面板确实渲染这些控件 ---------- */
 const panel = fs.readFileSync(path.join(ROOT, SRC + 'ui/GenPanel.tsx'), 'utf8');
-for (const marker of ['data-mjdraft', 'data-mjq', 'data-mjraw', 'data-mj-mutex', 'mjDraftAllowed', 'mjRawAllowed']) {
+for (const marker of ['data-mjdraft', 'data-mjthinking', 'data-mjq', 'data-mjraw', 'data-mj-mutex', 'mjDraftAllowed', 'mjRawAllowed', 'mjThinkingAllowed']) {
     assert(panel.includes(marker), 'MJ 面板缺少 ' + marker);
 }
 assert(!/spec\.versions\.includes\(/.test(panel), '版本能力不能在前端写死，必须走 caps');

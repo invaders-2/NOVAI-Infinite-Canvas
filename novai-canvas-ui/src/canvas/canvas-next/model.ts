@@ -20,7 +20,7 @@ export const TYPE_ICON = { image: "image", video: "video", text: "text", audio: 
 /* ---------- 参数 ---------- */
 export type CameraParams = { on: boolean; body: number; lens: number; focal: number; aperture: number };
 /** Midjourney 专属参数（只在模型规格带 mj 时出现）：version 为空 = 交给上游默认；"niji 8" 这种带 niji 前缀 */
-export type MjParams = { version?: string; speed?: string; hd?: boolean; draft?: boolean; stylize?: number; quality?: number; raw?: boolean };
+export type MjParams = { version?: string; speed?: string; hd?: boolean; draft?: boolean; thinking?: boolean; stylize?: number; quality?: number; raw?: boolean };
 /**
  * Midjourney 图生视频能力位（后端 caps.mj_video；图片模型 midjourney 的 mj.video 同一形状）。
  * 只装后端确证下发的键，缺字段 = 这一项没有能力，前端不猜取值、不补默认档位。
@@ -218,7 +218,7 @@ export type ModelSpec = {
    * Midjourney：可选版本 / 速度 / 支持 HD 的版本 / 支持 draft 的版本 / 质量档 / 支持 raw 的版本。
    * 全部来自后端 caps.mj，前端不写死任何一项；缺字段 = 这一项没有能力。
    */
-  mj?: { versions: string[]; speeds: string[]; hd: string[]; draft: string[]; qualities: number[]; rawVersions: string[] };
+  mj?: { versions: string[]; speeds: string[]; hd: string[]; draft: string[]; thinking?: string[]; qualities: number[]; rawVersions: string[] };
   // text
   vision?: boolean;
   /** 模型强度档位键（后端 /api/config 的 provider.model_caps[model].think）；空 = 不支持，面板不给入口 */
@@ -790,11 +790,12 @@ function fromProvider(kind: GenKind, ui?: Record<string, unknown> | null): Parti
  */
 /** 面板上的速度名 */
 export const MJ_SPEED_LABEL: Record<string, string> = { relax: "慢速", fast: "快速", turbo: "极速" };
-/** 底部参数行的 Midjourney 摘要：「v8.1 · 快速 · HD · S250 · Q2 · draft · raw」；全默认时显示「默认版本 · 快速」 */
+/** 底部参数行的 Midjourney 摘要：「v9 · 快速 · HD · 思考 · S250 · Q2 · draft · raw」；全默认时显示「默认版本 · 快速」 */
 export function mjSummary(p?: MjParams): string {
   const v = p?.version ? (/^niji/i.test(p.version) ? p.version.replace(/^niji\s*/i, "Niji ") : "v" + p.version) : "默认版本";
   return [
     v, MJ_SPEED_LABEL[p?.speed || "fast"] || "快速", p?.hd ? "HD" : "",
+    p?.thinking ? "思考" : "",
     typeof p?.stylize === "number" ? "S" + p.stylize : "",
     typeof p?.quality === "number" ? "Q" + p.quality : "",
     p?.draft ? "draft" : "", p?.raw ? "raw" : "",
@@ -806,6 +807,8 @@ export function mjHdAllowed(spec: ModelSpec["mj"], version?: string): boolean { 
 export function mjDraftAllowed(spec: ModelSpec["mj"], version?: string): boolean { return !!spec && (!version || (spec.draft || []).includes(version)); }
 /** raw 只对 caps.raw_versions 里的版本成立（目前只有 v8.2），且是可选开关、默认关 */
 export function mjRawAllowed(spec: ModelSpec["mj"], version?: string): boolean { return !!spec && !!version && (spec.rawVersions || []).includes(version); }
+/** thinking 仅对 caps.thinking 声明的版本成立（目前仅 v9），可选开关、默认关 */
+export function mjThinkingAllowed(spec: ModelSpec["mj"], version?: string): boolean { return !!spec && !!version && (spec.thinking || []).includes(version); }
 
 export function specFor(row: { configId: string; label: string; vendor?: string; kind: GenKind; local?: boolean; vision?: boolean; search?: boolean; ui?: Record<string, unknown> | null; specSource?: string; /** 后端 model_caps[model].think 的档位键 */ think?: unknown }): ModelSpec {
   const prov = fromProvider(row.kind, row.ui);
@@ -944,6 +947,12 @@ export function clampParams(kind: GenKind, p: AnyParams, m: ModelSpec): AnyParam
       // draft 与 HD 互斥、且只在 caps.draft 声明的版本可用；本地先收敛，不把非法组合发上去撞 400
       if (mj.draft && !mjDraftAllowed(m.mj, mj.version)) mj.draft = false;
       if (mj.hd && mj.draft) mj.draft = false;
+      if (mj.thinking && !mjThinkingAllowed(m.mj, mj.version)) mj.thinking = false;
+      // V9 仅支持 fast（turbo 自动按 fast 跑、relax 拒收）且不支持 quality（--q）
+      if (mj.version === "9") {
+        if (mj.speed === "relax") mj.speed = "fast";
+        delete mj.quality;
+      }
       if (typeof mj.quality === "number" && !(m.mj.qualities || []).includes(mj.quality)) delete mj.quality;
       // raw 是可选开关：默认不发，只保留 caps 声明版本上的合法 true，其它版本清掉（不再自动置 true）
       if (mj.raw && !mjRawAllowed(m.mj, mj.version)) mj.raw = false;

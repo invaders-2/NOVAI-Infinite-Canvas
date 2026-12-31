@@ -1072,11 +1072,12 @@ class ModelCapsAndAudioTests(unittest.TestCase):
     def test_muse_image_caps_exist_and_do_not_send_resolution(self) -> None:
         caps = main.apimart_image_model_caps("muse-image-ext")
         self.assertIsNotNone(caps)
-        self.assertIs(caps.get("send_resolution"), False)
-        self.assertEqual(caps["ref_max"], 9)
+        # 2026-12-18 文档升级（muse-image-2-ext 与 muse-image-ext 共用）：支持 1K/2K 与 10 参考
+        self.assertIs(caps.get("send_resolution"), True)
+        self.assertEqual(caps["ref_max"], 10)
         self.assertEqual(caps["n_max"], 1)
         self.assertIn("webp", caps["output_formats"])
-        self.assertEqual(main.model_caps_for(self.provider, "muse-image-ext", "image")["resolutions"], [])
+        self.assertEqual(main.model_caps_for(self.provider, "muse-image-ext", "image")["resolutions"], ["1K", "2K"])
 
     def test_model_caps_endpoint_exposes_new_models(self) -> None:
         items = {item["model"]: item for item in fresh_client().get("/api/model-caps").json()["items"]}
@@ -1088,21 +1089,21 @@ class ModelCapsAndAudioTests(unittest.TestCase):
         self.assertEqual(len(items["gpt-image-2.6-flare"]["ratios"]), 16)
         self.assertEqual(len(items["gpt-image-2.6-flare"]["qualities"]), 6)
         self.assertIn("muse-image-ext", items)
-        self.assertEqual(items["muse-image-ext"].get("resolutions"), [])
+        self.assertEqual(items["muse-image-ext"].get("resolutions"), ["1K", "2K"])
         video = items["muse-video-ext"]
         self.assertEqual(video["kind"], "video")
         self.assertEqual(video["resolutions"], ["720p"])
-        self.assertEqual(video["durations"], [10])
+        self.assertEqual(video["durations"], list(range(4, 31)))
         self.assertIn("text_to_video", video["modes"])
         self.assertIn("image_to_video", video["modes"])
 
     def test_audio_update_list_only_contains_real_model_ids(self) -> None:
         # 2026-11-26 改口径：音频清单不再强制为空——上游实测 audio 5 个里有 gpt-audio-mini（真实模型 ID，
-        # tiered_token，音频对话走 /v1/chat/completions）。仍然不许放 TTS/转写/Lyria：
+        # tiered_token，音频对话走 /v1/chat/completions），v14 补 ai-music 音乐模型 ID。仍然不许放 TTS/转写/Lyria：
         # TTS/转写走 /audio/*，Lyria 是 flowmusic 的 version 取值（不是模型 ID）。
         response = fresh_client().get("/api/providers/protocol-updates")
         item = response.json()["items"][0]
-        self.assertEqual(item["new_models"]["audio"], ["gpt-audio-mini"])
+        self.assertEqual(item["new_models"]["audio"], ["gpt-audio-mini", "ai-music"])
         for bad in ("whisper", "tts", "lyria"):
             self.assertFalse([m for m in item["new_models"]["audio"] if bad in m.lower()], bad)
         self.assertEqual(item["new_models"]["image"], ["gpt-image-2.6-ext", "gpt-image-2.6-flare",
@@ -1115,7 +1116,9 @@ class ModelCapsAndAudioTests(unittest.TestCase):
                                                        # v11（2026-12-09）新增 Nano Banana 3
                                                        "gemini-nano-banana-3",
                                                        # v12（2026-12-15）新增 Nano Banana 3 Ext
-                                                       "nano-banana-3-ext"])
+                                                       "nano-banana-3-ext",
+                                                       # v14（2026-12-31）新增
+                                                       "flux-3.1-image", "hy-image-v3.5"])
         self.assertEqual(item["new_models"]["video"], ["muse-video-ext", "apimart-zoe", "kling-v4",
                                                       "kling-v4-flash", "gemini-omni-1.2-flash",
                                                       "gemini-omni-1.2-flash-ext", "veo3.1-fast",
@@ -1129,7 +1132,11 @@ class ModelCapsAndAudioTests(unittest.TestCase):
                                                       "happywan", "happywan-prime",
                                                       "kling-v4.5-preview", "pixverse-v7",
                                                       # v13（2026-12-19）新增
-                                                      "seedance-2-6"])
+                                                      "seedance-2-6",
+                                                      # v14（2026-12-31）新增
+                                                      "seedance-2-6-flash", "flux-3.1-video",
+                                                      "Bach-1.0-Pro-Ads", "Bach-1.0-Pro-Film",
+                                                      "magi-2.5", "MiniMax-H3-Highspeed"])
         # v5（2026-11-18）起文本侧也有增量：文档在 SVG 作者模型表/集成页模型表里给出的新 ID
         self.assertEqual(item["new_models"]["chat"], ["gpt-5.2", "gpt-5.3-codex", "gpt-5.4",
                                                       "gpt-5.4-mini", "gpt-5.5", "gpt-5.6-sol",
@@ -1140,7 +1147,13 @@ class ModelCapsAndAudioTests(unittest.TestCase):
                                                       "gemini-4-carbon", "gemini-4-hydrogen",
                                                       "gemini-4-neon", "gpt-6.2-astra",
                                                       "gpt-6.2-sol", "claude-fable-5.2",
-                                                      "qwen4-max"])
+                                                      "qwen4-max",
+                                                      # v14（2026-12-31）新增
+                                                      "qwen3.8-max", "qwen3.8-omni-flash",
+                                                      "gpt-6.3-astra", "claude-opus-5-6",
+                                                      "claude-sonnet-5-6", "gemini-helium",
+                                                      "glm-5.4", "kimi-k3.1-pro",
+                                                      "MiniMax-M4", "mimo-v2.6-pro", "step-5"])
 
 
     def test_ext_quality_documented_six_levels(self) -> None:
@@ -1186,22 +1199,22 @@ class ModelCapsAndAudioTests(unittest.TestCase):
         self.assertEqual(mj["n_max"], 4)
         self.assertNotIn("batch", mj)
         self.assertEqual(mj["qualities"], [])
-        # 2026-12 文档对齐：补 Niji 8（version="niji 8"）与 draft / quality / raw 契约
-        self.assertEqual(mj["mj"]["versions"], ["8.2", "8.1", "7", "6.1", "5.2", "5.1", "niji 8"])
+        # 2026-12 文档对齐：补 V9（含 thinking / HD）与 Niji 8 / draft / quality / raw 契约
+        self.assertEqual(mj["mj"]["versions"], ["9", "8.2", "8.1", "7", "6.1", "5.2", "5.1", "niji 8"])
         self.assertEqual(mj["mj"]["speeds"], ["fast", "turbo", "relax"])
-        self.assertEqual(mj["mj"]["hd"], ["8.2", "8.1", "niji 8"])
+        self.assertEqual(mj["mj"]["hd"], ["9", "8.2", "8.1", "niji 8"])
         self.assertEqual(mj["mj"]["draft"], ["7", "8.1", "8.2", "niji 8"])
+        self.assertEqual(mj["mj"]["thinking"], ["9"])
         self.assertEqual(mj["mj"]["qualities"], [0.25, 0.5, 1, 2])
         self.assertEqual(mj["mj"]["raw_versions"], ["8.2"])
         muse_image = items["muse-image-ext"]
         self.assertEqual(muse_image["ratios"],
-                         ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"])
-        self.assertEqual(muse_image["ref_max"], 9)
+                         ["auto", "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9"])
+        self.assertEqual(muse_image["ref_max"], 10)
         self.assertEqual(muse_image["output_formats"], ["webp"])
         muse_video = items["muse-video-ext"]
         self.assertEqual(muse_video["ratios"],
-                         ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"])
-        self.assertNotIn("auto", muse_video["ratios"])
+                         ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "auto"])
         context_ir = items["minimax-h3-context-ir"]
         self.assertIs(context_ir["prompt_only"], True)
         self.assertEqual(context_ir["resolutions"], [])
@@ -1319,7 +1332,12 @@ class ModelCapsOverrideTests(unittest.TestCase):
                                           "nano-banana-3-ext", "happywan",
                                           "kling-v4.5-preview", "pixverse-v7",
                                           # v13（2026-12-19）
-                                          "seedance-2-6", "happywan-prime"})
+                                          "seedance-2-6", "happywan-prime",
+                                          # v14（2026-12-31）
+                                          "flux-3.1-image", "hy-image-v3.5", "muse-image-2-ext",
+                                          "seedance-2-6-flash", "flux-3.1-video",
+                                          "bach-1.0-pro-ads", "bach-1.0-pro-film",
+                                          "magi-2.5", "minimax-h3-highspeed", "muse-video-2-ext"})
         self.assertEqual(len(overrides["gpt-image-2.6-ext"]["caps"]["ratios"]), 11)
         flare = overrides["gpt-image-2.6-flare"]["caps"]
         self.assertEqual(len(flare["ratios"]), 16)
@@ -1365,11 +1383,10 @@ class ModelCapsOverrideTests(unittest.TestCase):
         self.assertIs(overrides["minimax-h3-context-ir"]["caps"]["prompt_only"], True)
         # v3 给 seedream-5-5 声明了原生透明背景（文档确证 background=transparent，必须 PNG）
         self.assertIs(overrides["seedream-5-5"]["caps"]["native_background"], True)
-        # v7 追加 seedance-2.5 的草稿能力位、midjourney-video；v8 追加 magi-2；v9 追加
-        # seedance-2.5 的纠正覆盖；v10 追加 magi-2 纠正与 midjourney mj；
-        # v11 追加 gemini-nano-banana-3；v12 追加 seedream-5-5 的 4K 档与 4 个新模型；
-        # v13 追加 seedance-2-6 与 happywan-prime 的 4K/HDR → 26 条
-        self.assertEqual(len(body["applied"]["model_caps"]), 26)
+        # v14 追加 midjourney V9/thinking + 10 个新/升级模型 → 37 条
+        self.assertEqual(mj["mj"]["versions"][0], "9")
+        self.assertEqual(mj["mj"]["thinking"], ["9"])
+        self.assertEqual(len(body["applied"]["model_caps"]), 37)
         self.assertTrue(body["applied"]["parameter_changes"])
         # v12：Seedream 5.5 的 4K 档与精确像素开关；新视频模型的能力位也进 override
         seedream_v12 = overrides["seedream-5-5"]["caps"]
@@ -1521,7 +1538,7 @@ class ModelCapsOverrideTests(unittest.TestCase):
     def test_view_exposes_model_caps_and_parameter_changes(self) -> None:
         item = fresh_client().get("/api/providers/protocol-updates").json()["items"][0]
         self.assertEqual(item["latest_version"], main._protocol_updates.latest_version("apimart"))
-        self.assertEqual(len(item["model_caps"]), 21)
+        self.assertEqual(len(item["model_caps"]), 31)
         models = {cap["model"] for cap in item["model_caps"]}
         self.assertEqual(models, {"gpt-image-2.6-ext", "gpt-image-2.6-flare",
                                   "gpt-image-2.6-sunburst", "muse-image-ext", "muse-video-ext",
@@ -1530,11 +1547,14 @@ class ModelCapsOverrideTests(unittest.TestCase):
                                   "midjourney-video", "magi-2", "apimart-zoe",
                                   "gemini-nano-banana-3", "nano-banana-3-ext", "happywan",
                                   "kling-v4.5-preview", "pixverse-v7",
-                                  "seedance-2-6", "happywan-prime"})
+                                  "seedance-2-6", "happywan-prime",
+                                  "flux-3.1-image", "hy-image-v3.5", "muse-image-2-ext",
+                                  "seedance-2-6-flash", "flux-3.1-video",
+                                  "Bach-1.0-Pro-Ads", "Bach-1.0-Pro-Film",
+                                  "magi-2.5", "MiniMax-H3-Highspeed", "muse-video-2-ext"})
         self.assertTrue(item["parameter_changes"])
-        # v2 没有新模型时，v1 的新模型/协议变更仍要聚合展示；v3 加 seedream-5-5，v4 加 minimax-h3-image 两档，
-        # v6 再加 4 个图像模型，v11 加 gemini-nano-banana-3，v12 加 nano-banana-3-ext → 累计 13
-        self.assertEqual(len(item["new_models"]["image"]), 13)
+        # v2 没有新模型时，v1 的新模型/协议变更仍要聚合展示；v3..v12 累计 13，v14 再加 2 → 15
+        self.assertEqual(len(item["new_models"]["image"]), 15)
         self.assertTrue(item["protocol_changes"])
 
 
@@ -1543,13 +1563,13 @@ class DraftV7UpdateTests(unittest.TestCase):
 
     def test_v11_is_latest_and_pending_from_v6(self) -> None:
         versions = [item["version"] for item in protocol_updates.updates_for("apimart")]
-        self.assertEqual(versions, list(range(1, 14)))
+        self.assertEqual(versions, list(range(1, 15)))
         latest = protocol_updates.latest_update("apimart")
-        self.assertEqual(latest["version"], 13)
-        self.assertEqual(latest["released_at"], "2026-12-19")
+        self.assertEqual(latest["version"], 14)
+        self.assertEqual(latest["released_at"], "2026-12-31")
         self.assertEqual([item["version"] for item in protocol_updates.pending_updates("apimart", 6)],
-                         [7, 8, 9, 10, 11, 12, 13])
-        self.assertEqual(protocol_updates.latest_version("apimart"), 13)
+                         [7, 8, 9, 10, 11, 12, 13, 14])
+        self.assertEqual(protocol_updates.latest_version("apimart"), 14)
 
     def test_v7_contents(self) -> None:
         # 最新已经是 v8，这里按版本号取 v7 本身
@@ -1601,7 +1621,7 @@ class DraftV7UpdateTests(unittest.TestCase):
                     "image_models": [], "video_models": [], "protocol_version": 6}
         merged, applied = protocol_updates.apply_updates(
             provider, protocol_updates.pending_updates("apimart", 6))
-        self.assertEqual(merged["protocol_version"], 13)
+        self.assertEqual(merged["protocol_version"], 14)
         for model in ("gemini-4-carbon", "gpt-6.2-astra", "claude-fable-5.2", "qwen4-max"):
             self.assertIn(model, merged["chat_models"])
         self.assertEqual(applied["added_models"]["chat"][0], "gemini-4-carbon")
@@ -1614,7 +1634,7 @@ class DraftV7UpdateTests(unittest.TestCase):
         self.assertEqual(merged_caps["resolutions"], ["480p", "720p", "1080p", "4k"])
         self.assertEqual(applied["model_caps"][0]["model"], "seedance-2.5")
         self.assertIn("draft_final_resolutions", applied["model_caps"][0]["fields"])
-        self.assertEqual(applied["model_caps"][-1]["model"], "happywan-prime")
+        self.assertIn("happywan-prime", [item["model"] for item in applied["model_caps"]])
         self.assertIn("midjourney", [item["model"] for item in applied["model_caps"]])
         # /api/model-caps 用同一份覆盖：seedance-2.5 带草稿能力位、4k 与 30/10/10
         provider = {"id": "apimart", "protocol": "apimart",
@@ -1720,16 +1740,18 @@ class CapsCorrectionV9V10Tests(unittest.TestCase):
         # 只写不一致的参考上限，不重写 magi-2 的分辨率/时长/模式
         self.assertEqual(caps["magi-2"],
                          {"ref_max": 10, "video_ref_max": 5, "audio_ref_max": 5})
-        # midjourney 只补 mj（v2 整块替换丢了 mj.video 子键），其余字段不写
+        # midjourney 只补 mj（v2 整块替换丢了 mj.video 子键），其余字段不写；v14 又追加了 V9/thinking，
+        # v10 历史包自身仍保留完整的 mj.video 子键与 v8.2 契约
         self.assertEqual(set(caps["midjourney"]), {"mj"})
         code_mj = json.loads(json.dumps(main.APIMART_IMAGE_MODEL_CAPS["midjourney"]["mj"]))
-        self.assertEqual(caps["midjourney"]["mj"], code_mj)
+        self.assertEqual(caps["midjourney"]["mj"]["video"], code_mj["video"])
+        self.assertIn("8.2", caps["midjourney"]["mj"]["versions"])
         self.assertEqual(v10["protocol_changes"][0]["field"], "reference_media_caps")
         self.assertIn("图 10 / 视频 5 / 音频 5", v10["protocol_changes"][0]["to"])
         self.assertIn("纠正 magi-2 参考上限", v10["summary"])
 
     def test_apply_from_v5_final_caps_are_correct(self) -> None:
-        """协议版本 5 的机器（空覆盖 / 带 v2 旧覆盖）应用 v6..v10 后必须拿到文档值。"""
+        """协议版本 5 的机器（空覆盖 / 带 v2 旧覆盖）应用到最新版后必须拿到文档值。"""
         cases = {
             "空覆盖": {},
             "v2 旧覆盖": {
@@ -1747,7 +1769,7 @@ class CapsCorrectionV9V10Tests(unittest.TestCase):
                 }
                 merged, _applied = protocol_updates.apply_updates(
                     provider, protocol_updates.pending_updates("apimart", 5))
-                self.assertEqual(merged["protocol_version"], 13)
+                self.assertEqual(merged["protocol_version"], 14)
                 seedance = merged["model_caps_overrides"]["seedance-2.5"]["caps"]
                 self.assertEqual(seedance["resolutions"], ["480p", "720p", "1080p", "4k"])
                 self.assertEqual((seedance["ref_max"], seedance["video_ref_max"],
@@ -1815,7 +1837,7 @@ class Apimart1219SyncTests(unittest.TestCase):
                     "audio_models": [], "model_caps_overrides": {}}
         merged, _applied = protocol_updates.apply_updates(
             provider, protocol_updates.pending_updates("apimart", 12))
-        self.assertEqual(merged["protocol_version"], 13)
+        self.assertEqual(merged["protocol_version"], 14)
         self.assertIn("seedance-2-6", merged["video_models"])
         self.assertIn("happywan-prime", merged["model_caps_overrides"])
         served = main.model_caps_for(merged, "seedance-2-6", "video")

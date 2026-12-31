@@ -459,6 +459,8 @@ async function createImageTask(req: GenRequest | EditRequest, prompt: string, pa
   const mjQuality = isMidjourneyModel && typeof params.mj?.quality === "number" ? String(params.mj.quality) : "";
   // raw 是可选开关：只有面板真开时才下发（默认不发，跟随上游默认）
   const mjRaw = isMidjourneyModel && params.mj?.raw === true;
+  // 思考模式 thinking（v9 专属）：只有面板真开时才下发
+  const mjThinking = isMidjourneyModel && params.mj?.thinking === true;
   // SVG 上游强制 n=1；openai-video-proxy 一次只回一张 —— 请求里也按 1 发，别让面板 / 后端对不上
   const svgOutput = !transparent && outputFormatForRequest(params.outputFormat) === "svg";
   const proxyMode = req.model?.imageRequestMode === "openai-video-proxy";
@@ -493,6 +495,7 @@ async function createImageTask(req: GenRequest | EditRequest, prompt: string, pa
     ...(mjStylize ? { midjourney_stylize: mjStylize } : {}),
     ...(mjQuality ? { midjourney_quality: mjQuality } : {}),
     ...(mjRaw ? { midjourney_raw: true } : {}),
+    ...(mjThinking ? { midjourney_thinking: true } : {}),
     // 任务和画布节点绑定：离开画布回来按 node_id 接上（后端存进任务记录）
     ...(req.canvasId ? { canvas_id: req.canvasId } : {}),
     ...(req.nodeId ? { node_id: req.nodeId } : {}),

@@ -7,6 +7,10 @@
 
 ## 0. 一句话结论
 
+- **Midjourney 新增 V9（`version: "9"` / `--v 9`）**：
+  - 支持原生高清 `hd: true` 与 V9 专属思考模式 `thinking: true`（可同时开启；未指定版本开 `thinking` 自动切 V9）；
+  - V9 仅支持 `fast` 速度（`relax` 400，`turbo` 自动按 `fast`），不支持 `draft` / `quality` / `Niji 9` / `Pan` / `Zoom` / `Inpaint` / `Remix`；有参考图且未显式指定比例时省略 `size` 跟随第一张参考图；
+  - 新增 4 档 V9 Imagine 计费（`imagine-v9-fast` \$0.05 / `imagine-v9-hd-fast` \$0.10 / `imagine-v9-thinking-fast` \$0.125 / `imagine-v9-hd-thinking-fast` \$0.175）与 `upscale-4k`（\$0.125）/ `upscale-v9-select`（\$0.01），节点编辑器补 `v9` 版本、`思考模式 thinking` 开关与 `relax`/`quality` 禁用收敛；
 - **图片新增 2 款 + 升级 1 款**：
   - `flux-3.1-image`：`mode=quality|fast`、`1MP/2MP/4MP/8MP/12MP/16MP`（兼容 1K/2K/4K）、15 比例 + `auto`、精确像素（须省略 `resolution`）、`mask_url`、`output_format=jpeg|png`、`nsfw_check`、12 档价目；
   - `hy-image-v3.5`（正式版）：6 比例 + `auto`（3:2/2:3/4:5/5:4 传比例会 400）、`1K/2K/4K`、透明 PNG 走 `generation_mode=transparent_normal|transparent_local_edit`、套图走 `generation_mode=multi + n=2..10`、参考图 ≤5（公网 URL）、6 档价目（含透明独立价）；

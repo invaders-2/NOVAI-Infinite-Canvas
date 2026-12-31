@@ -12,7 +12,7 @@ import { mentionable, mentionedIds, parseMentions, plainPrompt, remapMention, un
 import { PromptEditor, type PromptEditorHandle } from "./PromptEditor";
 import { regenAsNew, requestForNode, rolesFor, ROLE_LABEL, runNode, selfInputRole, stopNode, webpageRoleMode, type RunOpts } from "../engine";
 import { stopGate } from "../restore";
-import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, MJ_SPEED_LABEL, type MjParams } from "../model";
+import { mjDraftAllowed, mjHdAllowed, mjRawAllowed, mjSummary, mjThinkingAllowed, MJ_SPEED_LABEL, type MjParams } from "../model";
 import { bgColor, CAMERAS, cameraSummary, clamp, clampParams, connJudgeOf, connectBlock, DEFAULT_CAMERA, draftActive, draftExpiresDays, draftFinalResolutions, draftResolution, draftSupported, formatClock, genOf, imageTierNote, expandGroupInputs, isAutoRatioValue, withGen, gifFrameCountFor, gifFrameDurationFor, gifFrameSpec, GIF_FRAME_FALLBACK, isQualityDefault, MJ_VIDEO_MOTION_LABEL, mjVideoBatch, mjVideoBatchNote, mjVideoBatchOptions, mjVideoMotion, mjVideoTier, mjVideoType, NODE_BG, NODE_DEFAULT_SIZE, NODE_TAG, newNode, placeholderSpec, promptOnlyModel, qualityChoices, qualityLabel, qualityLevelsFor, tagColor, thinkLevelLabel, thinkLevelsFor, thinkingAvailable, inputsOf, isGenKind, outOf, outputFormatForRequest, outputFormatOptions, outputFormatShortLabel, refsIn, sectionsOf, srcOf, textOf, TYPE_ICON, TYPE_LABEL, uid, videoDurationTagLabel, videoDurLabel, videoRatioLabel, videoRefHint, videoRatioFollowsFirstFrame, videoRatioOptions, videoResChoices, videoResLabel, videoTimesLabel, VMODES, type AudioParams, type CameraParams, type GenKind, type ImageParams, type InputRef, type ModelSpec, type TextParams, type VideoParams, type VideoMode } from "../model";
 import { batchInputWarnings, batchOf, batchRows, emptyTable, fillCandidates, fillTargetOf, OUTPUT_MODES, ownRefCount, planRow, previewThumbUrl, rowsToRun, tableOf, withBatch, withTable, type BatchSettings } from "../table";
 import { downstreamGens, isStoryboardTable, resultSourcesOf, taskPlanOf, upstreamTablesOf } from "../tableWorkflow";
@@ -1322,7 +1322,7 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
     }
     if (seriesOption.length) gline.push(gdot("cseries"), seg("series", <>{seriesOn ? `系列 ${seriesCount} 张` : "系列模式"}</>, seriesOn));
     if (gifOn) gline.push(gdot("cgif"), seg("gifframes", <>{gifFrameCountFor(ip.frameCount, m)} 帧 · {gifFrameDurationFor(ip.frameDuration, m)}ms</>));
-    if (m?.mj) gline.push(gdot("cmj"), seg("mj", <>{mjSummary(ip.mj)}</>, !!(ip.mj && (ip.mj.version || ip.mj.hd || ip.mj.draft || ip.mj.raw || typeof ip.mj.stylize === "number" || typeof ip.mj.quality === "number" || (ip.mj.speed && ip.mj.speed !== "fast")))));
+    if (m?.mj) gline.push(gdot("cmj"), seg("mj", <>{mjSummary(ip.mj)}</>, !!(ip.mj && (ip.mj.version || ip.mj.hd || ip.mj.thinking || ip.mj.draft || ip.mj.raw || typeof ip.mj.stylize === "number" || typeof ip.mj.quality === "number" || (ip.mj.speed && ip.mj.speed !== "fast")))));
     // 风格 / 摄影机按「模型真的会转发」才渲染（没有能力就不给入口，不置灰）
     if (!proxy && m?.style) gline.push(gdot("c2"), <button key="chip-style" ref={styleRef} type="button" data-p="style" data-chip="style"
       className={"gp-chip style" + (ip.style !== "无" ? " on" : "")} title="风格仅基于图片生效" onClick={() => setStyleOpen(true)}>
@@ -2248,25 +2248,43 @@ function MjPop({ node, model, disabled = false }: { node: CanvasNode; model?: Mo
     if (next.hd && next.draft) { if (patch.draft) next.hd = false; else next.draft = false; }
     // raw 是可选开关：只清掉不支持版本上的脏值，切版本不自动打开
     if (next.raw && !mjRawAllowed(spec, next.version)) next.raw = false;
+    // 思考模式 thinking（v9 专属）：切到非支持版本自动关掉
+    if (next.thinking && !mjThinkingAllowed(spec, next.version)) next.thinking = false;
+    // V9 仅支持 fast 速度、不支持 quality：切到 v9 自动收敛
+    if (next.version === "9") {
+      if (next.speed === "relax") next.speed = "fast";
+      delete next.quality;
+    }
     return { params: { ...(g.params as ImageParams), mj: next } };
   });
   if (!spec) return null;
+  const isV9 = cur.version === "9";
   const hdOk = mjHdAllowed(spec, cur.version);
   const draftOk = mjDraftAllowed(spec, cur.version);
   const rawOk = mjRawAllowed(spec, cur.version);
+  const thinkingOk = mjThinkingAllowed(spec, cur.version);
   const draftVersions = spec.draft || [];
   const rawVersions = spec.rawVersions || [];
+  const thinkingVersions = spec.thinking || [];
   const qualities = spec.qualities || [];
+  const qualityDisallowed = isV9 || /^niji\s*8$/i.test(String(cur.version || ""));
   const draftTitle = !draftOk ? "当前版本不支持 draft" : cur.hd ? "与 HD 互斥：先关掉 HD" : "先出低清草稿，满意后再出成片";
   return <div className="mjpop" data-mjpop>
     {spec.versions.length ? <><div className="mh">版本</div><div className="seg wrap">
       <button className={!cur.version ? "on" : ""} disabled={disabled} onClick={() => set({ version: undefined })}>默认</button>
       {spec.versions.map((v) => <button key={v} data-mjv={v} className={cur.version === v ? "on" : ""} disabled={disabled} onClick={() => set({ version: v })}>{/^niji/i.test(v) ? v.replace(/^niji\s*/i, "Niji ") : "v" + v}</button>)}
     </div></> : null}
-    {spec.speeds.length ? <><div className="mh">速度</div><div className="seg">{spec.speeds.map((v) => <button key={v} data-mjs={v} className={(cur.speed || "fast") === v ? "on" : ""} disabled={disabled} onClick={() => set({ speed: v })}>{MJ_SPEED_LABEL[v] || v}</button>)}</div></> : null}
+    {spec.speeds.length ? <><div className="mh">速度</div><div className="seg">{spec.speeds.map((v) => {
+      const relaxBlocked = isV9 && v === "relax";
+      return <button key={v} data-mjs={v} className={(cur.speed || "fast") === v ? "on" : ""} disabled={disabled || relaxBlocked} title={relaxBlocked ? "v9 仅支持快速通道，不支持慢速" : undefined} onClick={() => set({ speed: v })}>{MJ_SPEED_LABEL[v] || v}</button>;
+    })}</div></> : null}
     {spec.hd.length ? <><div className="mh">高清 HD</div><div className="seg">
       <button data-mjhd="on" className={cur.hd ? "on" : ""} disabled={disabled || !hdOk || !!cur.draft} title={!hdOk ? "当前版本不支持 HD" : cur.draft ? "与 draft 互斥：先关掉 draft" : undefined} onClick={() => set({ hd: true, draft: false })}>开</button>
       <button className={!cur.hd ? "on" : ""} disabled={disabled} onClick={() => set({ hd: false })}>关</button>
+    </div></> : null}
+    {thinkingVersions.length ? <><div className="mh">思考模式 thinking</div><div className="seg">
+      <button data-mjthinking="on" className={cur.thinking ? "on" : ""} disabled={disabled || !thinkingOk} title={thinkingOk ? "适合复杂提示词，可与 HD 同开（额外计费）" : "思考模式仅支持 v9"} onClick={() => set({ thinking: true })}>开</button>
+      <button data-mjthinking="off" className={!cur.thinking ? "on" : ""} disabled={disabled} onClick={() => set({ thinking: false })}>关</button>
     </div></> : null}
     {draftVersions.length ? <><div className="mh">草稿 draft</div><div className="seg">
       <button data-mjdraft="on" className={cur.draft ? "on" : ""} disabled={disabled || !draftOk || !!cur.hd} title={draftTitle} onClick={() => set({ draft: true, hd: false })}>开</button>
@@ -2278,8 +2296,8 @@ function MjPop({ node, model, disabled = false }: { node: CanvasNode; model?: Mo
       {MJ_STYLIZE.map((v) => <button key={v} className={cur.stylize === v ? "on" : ""} disabled={disabled} onClick={() => set({ stylize: v })}>{v}</button>)}
     </div>
     {qualities.length ? <><div className="mh">质量 quality</div><div className="seg wrap">
-      <button className={typeof cur.quality !== "number" ? "on" : ""} disabled={disabled} onClick={() => set({ quality: undefined })}>默认</button>
-      {qualities.map((v) => <button key={v} data-mjq={v} className={cur.quality === v ? "on" : ""} disabled={disabled} onClick={() => set({ quality: v })}>{v}</button>)}
+      <button className={typeof cur.quality !== "number" ? "on" : ""} disabled={disabled || qualityDisallowed} title={qualityDisallowed ? "当前版本不支持 quality" : undefined} onClick={() => set({ quality: undefined })}>默认</button>
+      {qualities.map((v) => <button key={v} data-mjq={v} className={cur.quality === v ? "on" : ""} disabled={disabled || qualityDisallowed} title={qualityDisallowed ? "当前版本不支持 quality" : undefined} onClick={() => set({ quality: v })}>{v}</button>)}
     </div></> : null}
     {rawVersions.length ? <><div className="mh">raw</div><div className="seg">
       <button data-mjraw="on" className={cur.raw ? "on" : ""} disabled={disabled || !rawOk} title={rawOk ? "原始风格：更贴近提示词，少自动美化" : "当前版本不支持 raw（仅 v8.2）"} onClick={() => set({ raw: true })}>开</button>

@@ -153,6 +153,43 @@ class ApimartSync20261231Tests(unittest.TestCase):
         caps_by_model = {(c["model"], c["kind"]): c["caps"] for c in v14[0].get("model_caps") or []}
         self.assertEqual(caps_by_model[("flux-3.1-video", "video")]["gen_modes"], ["quality", "fast"])
         self.assertEqual(caps_by_model[("flux-3.1-image", "image")]["resolutions"][-1], "16MP")
+        self.assertIn("9", caps_by_model[("midjourney", "image")]["mj"]["versions"])
+        self.assertEqual(caps_by_model[("midjourney", "image")]["mj"]["thinking"], ["9"])
+
+    def test_midjourney_v9_caps_fields_and_pricing_tiers(self):
+        mj = main.model_caps_for(APIMART_PROVIDER, "midjourney", "image")
+        self.assertIsNotNone(mj)
+        self.assertEqual(mj["mj"]["versions"][0], "9")
+        self.assertIn("9", mj["mj"]["hd"])
+        self.assertEqual(mj["mj"]["thinking"], ["9"])
+        self.assertTrue(mj["nsfw_check"])
+
+        # thinking=True 缺省 version 时自动切到 v9；--thinking 提示词标记也能提取
+        prompt, raw_params = main.midjourney_prompt_params("poster --v 9 --hd --thinking")
+        self.assertEqual(prompt, "poster")
+        opts = main.midjourney_prompt_options(raw_params)
+        self.assertEqual(opts["version"], "9")
+        self.assertIs(opts["hd"], True)
+        self.assertIs(opts["thinking"], True)
+
+        auto_v9 = main.midjourney_request_fields(thinking=True)
+        self.assertEqual(auto_v9["version"], "9")
+        self.assertIs(auto_v9["thinking"], True)
+
+        # 计费表 6 条 V9 / 4K 档位全部就位
+        rec_mj, fb, _ = credits_pricing.resolve_model("midjourney", "image")
+        self.assertFalse(fb)
+        specs = {t["spec"]: t for t in rec_mj.get("tiers") or []}
+        for spec_name, gold in (
+            ("imagine-v9-fast", 0.05),
+            ("imagine-v9-hd-fast", 0.10),
+            ("imagine-v9-thinking-fast", 0.125),
+            ("imagine-v9-hd-thinking-fast", 0.175),
+            ("upscale-4k", 0.125),
+            ("upscale-v9-select", 0.01),
+        ):
+            self.assertIn(spec_name, specs)
+            self.assertAlmostEqual(float(specs[spec_name]["gold"]["usd"]), gold, places=6)
 
     def test_credits_pricing_tier_selection(self):
         rec_fi, fb, _ = credits_pricing.resolve_model("flux-3.1-image", "image")

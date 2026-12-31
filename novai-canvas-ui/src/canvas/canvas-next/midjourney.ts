@@ -15,7 +15,7 @@
 export const MJ_PROMPT_LIMIT = 2000;
 
 const PARAM_NAMES = "ar|aspect|v|version|s|stylize|q|quality|iw|c|chaos|niji|repeat|stop|weird|cref|sref|dref"
-  + "|seed|video|hd|beta|uplight|upbeta|draft|motion|turbo|relax|fast|raw|tile|style|no|cw|sw";
+  + "|seed|video|hd|beta|uplight|upbeta|draft|thinking|motion|turbo|relax|fast|raw|tile|style|no|cw|sw";
 // 参数值：一个非空白 token，但不许以 "-" 开头（否则 "--ar --v 6.0" 会把下一个参数当值吃掉）
 const PARAM_VALUE = "[^-\\s,。;][^\\s,。;]*";
 // 参数 -> body 字段（只有这些从提示词摘出来，其余保留）
@@ -24,10 +24,10 @@ const BODY_PARAMS: Record<string, string> = {
   v: "version", version: "version",
   s: "stylize", stylize: "stylize",
   q: "quality", quality: "quality",
-  hd: "hd", draft: "draft", niji: "niji", raw: "raw",
+  hd: "hd", draft: "draft", niji: "niji", raw: "raw", thinking: "thinking",
 };
 // 开关型参数：空值 / true / 1 视为开；false / 0 视为关；其它值整条丢掉
-const FLAG_PARAMS = new Set(["hd", "draft", "raw"]);
+const FLAG_PARAMS = new Set(["hd", "draft", "raw", "thinking"]);
 const FLAG_TRUE = new Set(["", "true", "1", "yes", "on"]);
 const FLAG_FALSE = new Set(["false", "0", "no", "off"]);
 const VALUE_OK: Record<string, RegExp> = {
@@ -57,7 +57,7 @@ const PARAM_RE = new RegExp("(^|\\s)(-{1,2})(" + PARAM_NAMES + ")(?![a-zA-Z])(?:
 
 export type MjPromptParams = {
   aspect?: string; version?: string; stylize?: string;
-  quality?: string; hd?: string; draft?: string; niji?: string; raw?: string;
+  quality?: string; hd?: string; draft?: string; niji?: string; raw?: string; thinking?: string;
 };
 
 /** 映射到 body 的参数：[字段, 规范化值]；值是 null = 这条 token 连内容一起丢掉。 */

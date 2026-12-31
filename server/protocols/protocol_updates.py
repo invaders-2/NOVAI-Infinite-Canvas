@@ -170,8 +170,8 @@ def normalize_caps(value: Any) -> Dict[str, Any]:
             "speeds": _clean_strings(mj.get("speeds")),
             "hd": _clean_strings(mj.get("hd")),
         }
-        # 2026-12 文档契约：draft / raw_versions 是按版本声明的白名单，qualities 是数字档
-        for field in ("draft", "raw_versions"):
+        # 2026-12 文档契约：draft / raw_versions / thinking 是按版本声明的白名单，qualities 是数字档
+        for field in ("draft", "raw_versions", "thinking"):
             values = _clean_strings(mj.get(field))
             if values:
                 out["mj"][field] = values

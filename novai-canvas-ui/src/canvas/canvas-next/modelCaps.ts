@@ -188,22 +188,24 @@ export function normalizeGifFrames(value: unknown): GifFrameSpec {
 }
 
 /**
- * Midjourney 规格：{ versions, speeds, hd, draft, qualities, raw_versions }。
- * draft / raw 是按版本声明的白名单；qualities 是数字档（0.25/0.5/1/2）。缺哪个就空着，前端不猜取值。
+ * Midjourney 规格：{ versions, speeds, hd, draft, qualities, raw_versions, thinking }。
+ * draft / raw / thinking 是按版本声明的白名单；qualities 是数字档（0.25/0.5/1/2）。缺哪个就空着，前端不猜取值。
  */
-export function normalizeMjSpec(value: unknown): { versions: string[]; speeds: string[]; hd: string[]; draft: string[]; qualities: number[]; rawVersions: string[] } | null {
+export function normalizeMjSpec(value: unknown): { versions: string[]; speeds: string[]; hd: string[]; draft: string[]; qualities: number[]; rawVersions: string[]; thinking?: string[] } | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
   const qualities = Array.isArray(row.qualities)
     ? [...new Set(row.qualities.map(Number).filter((item) => Number.isFinite(item) && item > 0))]
     : [];
-  const spec = {
+  const thinking = strings(row.thinking);
+  const spec: { versions: string[]; speeds: string[]; hd: string[]; draft: string[]; qualities: number[]; rawVersions: string[]; thinking?: string[] } = {
     versions: strings(row.versions),
     speeds: strings(row.speeds),
     hd: strings(row.hd),
     draft: strings(row.draft),
     qualities,
     rawVersions: strings(row.raw_versions),
+    ...(thinking.length ? { thinking } : {}),
   };
   return spec.versions.length || spec.speeds.length || spec.hd.length ? spec : null;
 }

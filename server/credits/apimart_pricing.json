@@ -1801,6 +1801,168 @@
             "credits": 1.25
           },
           "source": "page:fixed_prices"
+        },
+        {
+          "spec": "imagine-v9-fast",
+          "unit": "per_call",
+          "raw_unit": "次",
+          "gold": {
+            "usd": 0.05,
+            "credits": 0.5
+          },
+          "platinum": {
+            "usd": 0.0475,
+            "credits": 0.475
+          },
+          "diamond": {
+            "usd": 0.045,
+            "credits": 0.45
+          },
+          "official": {
+            "usd": 0.05,
+            "credits": 0.5
+          },
+          "source": "api:pricing/model@2026-12-31",
+          "derived": [
+            "diamond",
+            "platinum",
+            "official"
+          ]
+        },
+        {
+          "spec": "imagine-v9-hd-fast",
+          "unit": "per_call",
+          "raw_unit": "次",
+          "gold": {
+            "usd": 0.1,
+            "credits": 1.0
+          },
+          "platinum": {
+            "usd": 0.095,
+            "credits": 0.95
+          },
+          "diamond": {
+            "usd": 0.09,
+            "credits": 0.9
+          },
+          "official": {
+            "usd": 0.1,
+            "credits": 1.0
+          },
+          "source": "api:pricing/model@2026-12-31",
+          "derived": [
+            "diamond",
+            "platinum",
+            "official"
+          ]
+        },
+        {
+          "spec": "imagine-v9-thinking-fast",
+          "unit": "per_call",
+          "raw_unit": "次",
+          "gold": {
+            "usd": 0.125,
+            "credits": 1.25
+          },
+          "platinum": {
+            "usd": 0.11875,
+            "credits": 1.1875
+          },
+          "diamond": {
+            "usd": 0.1125,
+            "credits": 1.125
+          },
+          "official": {
+            "usd": 0.125,
+            "credits": 1.25
+          },
+          "source": "api:pricing/model@2026-12-31",
+          "derived": [
+            "diamond",
+            "platinum",
+            "official"
+          ]
+        },
+        {
+          "spec": "imagine-v9-hd-thinking-fast",
+          "unit": "per_call",
+          "raw_unit": "次",
+          "gold": {
+            "usd": 0.175,
+            "credits": 1.75
+          },
+          "platinum": {
+            "usd": 0.16625,
+            "credits": 1.6625
+          },
+          "diamond": {
+            "usd": 0.1575,
+            "credits": 1.575
+          },
+          "official": {
+            "usd": 0.175,
+            "credits": 1.75
+          },
+          "source": "api:pricing/model@2026-12-31",
+          "derived": [
+            "diamond",
+            "platinum",
+            "official"
+          ]
+        },
+        {
+          "spec": "upscale-4k",
+          "unit": "per_call",
+          "raw_unit": "次",
+          "gold": {
+            "usd": 0.125,
+            "credits": 1.25
+          },
+          "platinum": {
+            "usd": 0.11875,
+            "credits": 1.1875
+          },
+          "diamond": {
+            "usd": 0.1125,
+            "credits": 1.125
+          },
+          "official": {
+            "usd": 0.125,
+            "credits": 1.25
+          },
+          "source": "api:pricing/model@2026-12-31",
+          "derived": [
+            "diamond",
+            "platinum",
+            "official"
+          ]
+        },
+        {
+          "spec": "upscale-v9-select",
+          "unit": "per_call",
+          "raw_unit": "次",
+          "gold": {
+            "usd": 0.01,
+            "credits": 0.1
+          },
+          "platinum": {
+            "usd": 0.0095,
+            "credits": 0.095
+          },
+          "diamond": {
+            "usd": 0.009,
+            "credits": 0.09
+          },
+          "official": {
+            "usd": 0.01,
+            "credits": 0.1
+          },
+          "source": "api:pricing/model@2026-12-31",
+          "derived": [
+            "diamond",
+            "platinum",
+            "official"
+          ]
         }
       ],
       "token_rates": {},

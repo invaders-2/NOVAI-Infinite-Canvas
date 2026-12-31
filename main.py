@@ -5995,6 +5995,8 @@ class OnlineImageRequest(BaseModel):
     midjourney_quality: str = ""
     # raw 是可选项（文档只有 v8.2 支持）：false = 不发，跟随上游默认；只有显式 true 才在 v8.2 下发
     midjourney_raw: bool = False
+    # 思考模式（Midjourney v9 专属）：false = 不发；开启时可与 hd 同用，非 v9 本地 400
+    midjourney_thinking: bool = False
     # 思考模式（仅 APIMart 的 wan2.7-image / wan2.7-image-pro 文档确证支持，布尔两态）：
     # None = 不发、跟随上游默认 true；true/false 才显式下发。其它模型/供应商忽略。
     thinking_mode: Optional[bool] = None
@@ -19761,20 +19763,21 @@ APIMART_IMAGE_MODEL_CAPS = {
         # 画布上选几张只是「取前几张入画布」，费用按一次任务算；给了 n_max 就不再声明 batch（batch 会覆盖默认张数）。
         "ratios": ("1:1", "16:9", "9:16", "4:3", "3:4", "2:3", "3:2", "7:4", "4:7"),
         "sizes": ("2K",), "n_max": 4, "qualities": (),
-        "mask_url": False, "base64_refs": False, "official_fallback": False,
+        "mask_url": False, "base64_refs": False, "nsfw_check": True, "official_fallback": False,
         # 文档确证（2026-11-18，midjourney/video）：图生视频走 POST /v1/midjourney/generations/video，
         # 只有 FAST、约 5 秒、不支持文生视频；motion low|high（默认 high，不影响计费）、
         # batch_size 1|2|4（默认 1，按 N 倍计费）、video_type 480p/720p × 基础/首尾帧 4 个值、
         # end_url 设了会自动升级成 start_end_*。计费 id：midjourney@video / @video-720p。
         # 速度三档全部声明（fast 放第一 = 面板默认高亮；relax 慢但便宜、turbo 极速档，pricing 已有 turbo）
-        # 版本 / HD / draft / quality / raw 与 main.py 的 MIDJOURNEY_* 常量同一套（tests 里核对）：
-        #   Niji 8 用 version="niji 8"（等价 niji:true + version:"8"）；raw 只有 v8.2 支持、默认不发。
-        "mj": {"versions": ["8.2", "8.1", "7", "6.1", "5.2", "5.1", "niji 8"],
+        # 版本 / HD / draft / quality / raw / thinking 与 main.py 的 MIDJOURNEY_* 常量同一套（tests 里核对）：
+        #   V9（2026-12 文档）：支持 HD + 思考模式 thinking，仅 fast 速度，不支持 draft / quality / Niji 9。
+        "mj": {"versions": ["9", "8.2", "8.1", "7", "6.1", "5.2", "5.1", "niji 8"],
                "speeds": ["fast", "turbo", "relax"],
-               "hd": ["8.2", "8.1", "niji 8"],
+               "hd": ["9", "8.2", "8.1", "niji 8"],
                "draft": ["7", "8.1", "8.2", "niji 8"],
                "qualities": [0.25, 0.5, 1, 2],
                "raw_versions": ["8.2"],
+               "thinking": ["9"],
                "video": APIMART_MJ_VIDEO_CAPS},
     },
 }
@@ -22334,11 +22337,11 @@ async def generate_runninghub_video(payload, provider):
         local_urls = await save_videos_concurrently(urls, prefix="rh_video_")
         return {**{"videos": local_urls, "task_id": task_id, "raw": result}, **build_canvas_meta(local_urls, payload, "video")}
 
-async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False, nsfw_check=False):
+async def generate_ai_image(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False, nsfw_check=False, midjourney_thinking=False):
     async with provider_slot(get_api_provider(provider_id)):
-        return await _generate_ai_image_unlimited(prompt, size, quality, model, reference_images, provider_id, background, size_notice_out, n, midjourney_version, midjourney_hd, thinking_mode, output_format, frame_count, frame_duration_ms, svg_model, midjourney_speed, midjourney_stylize, skill, length, series_images, resolution, disconnect_check, midjourney_draft, midjourney_quality, midjourney_raw, nsfw_check)
+        return await _generate_ai_image_unlimited(prompt, size, quality, model, reference_images, provider_id, background, size_notice_out, n, midjourney_version, midjourney_hd, thinking_mode, output_format, frame_count, frame_duration_ms, svg_model, midjourney_speed, midjourney_stylize, skill, length, series_images, resolution, disconnect_check, midjourney_draft, midjourney_quality, midjourney_raw, nsfw_check, midjourney_thinking)
 
-async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False, nsfw_check=False):
+async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_images=None, provider_id="comfly", background="auto", size_notice_out=None, n=1, midjourney_version="", midjourney_hd=False, thinking_mode=None, output_format="", frame_count=0, frame_duration_ms=0, svg_model="", midjourney_speed="", midjourney_stylize=0, skill="", length="", series_images=0, resolution=None, disconnect_check=None, midjourney_draft=False, midjourney_quality="", midjourney_raw=False, nsfw_check=False, midjourney_thinking=False):
     provider = get_api_provider(provider_id)
     if reference_images:
         # 私网素材（对方电脑 / 旧克隆漏网的局域网地址）先落本机，绝不把 http://192.168.x.x 发给上游
@@ -22392,7 +22395,7 @@ async def _generate_ai_image_unlimited(prompt, size, quality, model, reference_i
         return await generate_apimart_midjourney_provider_image(
             prompt, size, image_refs, provider, midjourney_version, midjourney_hd,
             midjourney_speed or "fast", midjourney_stylize, n, midjourney_draft, midjourney_quality,
-            midjourney_raw)
+            midjourney_raw, midjourney_thinking, nsfw_check)
     image_request_mode = effective_image_request_mode(provider, model)
     # P2-10：APIMart 平台被误配成 openai-video-proxy 时，提交也不能走 /v1/videos；
     # 否则任务会提交到错误端点、后续轮询用 APIMart 的 /tasks/{id} 也接不上。日志留痕后强制回 APIMart 分支。
@@ -29247,9 +29250,9 @@ def _caps_payload(ratios=None, resolutions=None, n_max=None, durations=None, mod
             "speeds": _caps_list(mj.get("speeds")),
             "hd": _caps_list(mj.get("hd")),
         }
-        # draft / raw 是按版本声明的白名单（不是布尔），qualities 是数字档（0.25/0.5/1/2）：
+        # draft / raw / thinking 是按版本声明的白名单（不是布尔），qualities 是数字档（0.25/0.5/1/2）：
         # 面板据此给控件与禁用关系，前端不写死任何一项。
-        for key in ("draft", "raw_versions"):
+        for key in ("draft", "raw_versions", "thinking"):
             values = _caps_list(mj.get(key))
             if values:
                 payload["mj"][key] = values
@@ -31898,7 +31901,8 @@ async def build_online_image_result(payload: OnlineImageRequest, disconnect_chec
             getattr(payload, "skill", ""), getattr(payload, "length", ""),
             getattr(payload, "series_images", 0), getattr(payload, "resolution", None), disconnect_check,
             getattr(payload, "midjourney_draft", False), getattr(payload, "midjourney_quality", ""),
-            getattr(payload, "midjourney_raw", False), getattr(payload, "nsfw_check", False))
+            getattr(payload, "midjourney_raw", False), getattr(payload, "nsfw_check", False),
+            getattr(payload, "midjourney_thinking", False))
         try:
             image_items = extract_images(raw_item) if isinstance(raw_item, dict) else [image_data]
         except HTTPException:
@@ -44118,12 +44122,13 @@ MIDJOURNEY_TASK_FALLBACK_STATUSES = {404, 405, 501}
 
 MIDJOURNEY_SPEEDS = {"relax", "fast", "turbo"}
 # 文档参数白名单：版本（Niji 8 也可写成 version:"niji 8" 或 niji:true + version:"8"）、质量、HD、draft、raw。
-MIDJOURNEY_VERSIONS = {"8.2", "8.1", "7", "6.1", "5.2", "5.1"}
+MIDJOURNEY_VERSIONS = {"9", "8.2", "8.1", "7", "6.1", "5.2", "5.1"}
 MIDJOURNEY_NIJI_VERSIONS = {"8"}
 MIDJOURNEY_QUALITIES = (0.25, 0.5, 1, 2)
-MIDJOURNEY_HD_VERSIONS = {"8.2", "8.1", "niji 8"}
+MIDJOURNEY_HD_VERSIONS = {"9", "8.2", "8.1", "niji 8"}
 MIDJOURNEY_DRAFT_VERSIONS = {"7", "8.1", "8.2", "niji 8"}
 MIDJOURNEY_RAW_VERSIONS = {"8.2"}
+MIDJOURNEY_THINKING_VERSIONS = {"9"}
 
 # APIMart 官方最佳实践：可重试失败按 1s / 4s / 16s 指数退避；实测 apib.ai 的 MJ 提交通道会整片抖动
 # 十几秒（三次不同 FAST 通道连续被拒），5 秒窗口吃不掉，所以补 8s 档、最多 5 次尝试（首提 + 4 次重试），
@@ -44192,6 +44197,9 @@ class MidjourneySubmitRequest(BaseModel):
     quality: str = ""
     # raw 是可选项（只有 v8.2 支持）：false = 不发，跟随上游默认
     raw: bool = False
+    # 思考模式（仅 v9 支持，可与 hd 同开）：false = 不发
+    thinking: bool = False
+    nsfw_check: bool = False
     stylize: int = 0
     reference_images: List[AIReference] = []
     mode: str = "imagine"
@@ -45409,7 +45417,7 @@ MIDJOURNEY_PROMPT_LIMIT = 2000
 #   * 只认下面这些已知参数名，正文里的普通连字符（black slip dress / e-commerce）永远不动。
 _MIDJOURNEY_PARAM_NAMES = (
     "ar|aspect|v|version|s|stylize|q|quality|iw|c|chaos|niji|repeat|stop|weird|cref|sref|dref"
-    "|seed|video|hd|beta|uplight|upbeta|draft|motion|turbo|relax|fast|raw|tile|style|no|cw|sw"
+    "|seed|video|hd|beta|uplight|upbeta|draft|thinking|motion|turbo|relax|fast|raw|tile|style|no|cw|sw"
 )
 # 参数值：一个非空白 token，但不许以 "-" 开头（否则 "--ar --v 6.0" 会把下一个参数当值吃掉）
 _MIDJOURNEY_PARAM_VALUE = r"[^-\s,。;][^\s,。;]*"
@@ -45419,10 +45427,10 @@ _MIDJOURNEY_BODY_PARAMS = {
     "v": "version", "version": "version",
     "s": "stylize", "stylize": "stylize",
     "q": "quality", "quality": "quality",
-    "hd": "hd", "draft": "draft", "niji": "niji", "raw": "raw",
+    "hd": "hd", "draft": "draft", "niji": "niji", "raw": "raw", "thinking": "thinking",
 }
 # 开关型参数：空值 / true / 1 视为开；false / 0 视为关；其它值整条丢掉
-_MIDJOURNEY_FLAG_PARAMS = {"hd", "draft", "raw"}
+_MIDJOURNEY_FLAG_PARAMS = {"hd", "draft", "raw", "thinking"}
 _MIDJOURNEY_FLAG_TRUE = {"", "true", "1", "yes", "on"}
 _MIDJOURNEY_FLAG_FALSE = {"false", "0", "no", "off"}
 _MIDJOURNEY_PARAM_VALUE_OK = {
@@ -45590,8 +45598,10 @@ def midjourney_prompt_options(params):
         options["hd"] = True
     if _midjourney_flag(params.get("draft")) and (not key or key in MIDJOURNEY_DRAFT_VERSIONS):
         options["draft"] = True
+    if _midjourney_flag(params.get("thinking")) and (not key or key in MIDJOURNEY_THINKING_VERSIONS):
+        options["thinking"] = True
     quality = str(params.get("quality") or "").strip()
-    if quality:
+    if quality and key != "9":
         try:
             options["quality"] = midjourney_quality_value(quality)
         except HTTPException:
@@ -45611,20 +45621,21 @@ def midjourney_prompt_raw(params, version="", niji=False):
         return False
     return midjourney_version_key(*normalized) in MIDJOURNEY_RAW_VERSIONS
 
-def midjourney_request_fields(version="", niji=False, hd=False, draft=False, quality="", stylize=0, speed="", raw=False):
+def midjourney_request_fields(version="", niji=False, hd=False, draft=False, quality="", stylize=0, speed="", raw=False, thinking=False):
     """按 APIMart 文档拼 MJ body 的可选字段（显式请求：非法值一律 400，不拿去撞上游）。
 
-    version：8.2 / 8.1 / 7 / 6.1 / 5.2 / 5.1；Niji 8 用 version="niji 8" 或 niji=True + version="8"；
-    hd：v8.1 / v8.2 / Niji 8；draft：v7 / v8.1 / v8.2 / Niji 8；两者互斥；
-    quality：0.25 / 0.5 / 1 / 2；raw：可选项，只有调用方显式 raw=True 且版本为 v8.2 才下发
-    （不传 / raw=False = 不发，跟随上游默认；其它版本显式要 raw 本地 400）。
+    version：9 / 8.2 / 8.1 / 7 / 6.1 / 5.2 / 5.1；Niji 8 用 version="niji 8" 或 niji=True + version="8"；
+    hd：v9 / v8.1 / v8.2 / Niji 8；draft：v7 / v8.1 / v8.2 / Niji 8；两者互斥；
+    thinking：仅 v9 支持（未指定版本时自动切 v9），可与 hd 同开；
+    quality：0.25 / 0.5 / 1 / 2（v9 / Niji 8 不支持）；raw：仅 v8.2 支持；
+    v9 仅支持 fast 速度（relax 400、turbo 自动按 fast）。
     """
     fields = {}
     normalized = midjourney_normalize_version(version, niji)
     if normalized is None:
         raise HTTPException(
             status_code=400,
-            detail="不支持的 Midjourney 版本：%s（可选 8.2 / 8.1 / 7 / 6.1 / 5.2 / 5.1，Niji 8 写 niji 8）" % version,
+            detail="不支持的 Midjourney 版本：%s（可选 9 / 8.2 / 8.1 / 7 / 6.1 / 5.2 / 5.1，Niji 8 写 niji 8）" % version,
         )
     version_value, niji_flag = normalized
     if niji_flag:
@@ -45632,15 +45643,25 @@ def midjourney_request_fields(version="", niji=False, hd=False, draft=False, qua
     if version_value:
         fields["version"] = version_value
     key = midjourney_version_key(version_value, niji_flag)
+    if thinking:
+        if key and key not in MIDJOURNEY_THINKING_VERSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail="Midjourney 思考模式仅支持 v9（当前版本 %s）。" % key,
+            )
+        if not key:
+            fields["version"] = "9"
+            key = "9"
+        fields["thinking"] = True
     if hd and draft:
         raise HTTPException(
             status_code=400,
-            detail="Midjourney 的 HD 与 draft 不能同时开启：HD 支持 v8.1 / v8.2 / Niji 8，"
+            detail="Midjourney 的 HD 与 draft 不能同时开启：HD 支持 v9 / v8.1 / v8.2 / Niji 8，"
                    "draft 支持 v7 / v8.1 / v8.2 / Niji 8，请二选一。",
         )
     if hd:
         if key and key not in MIDJOURNEY_HD_VERSIONS:
-            raise HTTPException(status_code=400, detail="Midjourney HD 仅支持 v8.1、v8.2 或 Niji 8（当前版本 %s）。" % key)
+            raise HTTPException(status_code=400, detail="Midjourney HD 仅支持 v9、v8.1、v8.2 或 Niji 8（当前版本 %s）。" % key)
         fields["hd"] = True
     if draft:
         if key and key not in MIDJOURNEY_DRAFT_VERSIONS:
@@ -45648,6 +45669,8 @@ def midjourney_request_fields(version="", niji=False, hd=False, draft=False, qua
         fields["draft"] = True
     quality_value = midjourney_quality_value(quality)
     if quality_value:
+        if key == "9":
+            raise HTTPException(status_code=400, detail="Midjourney v9 不支持 quality（--q）参数。")
         fields["quality"] = quality_value
     # raw 是 v8.2 的可选项：只有显式开启才下发，默认不发（跟随上游默认）；
     # 显式要 raw 但版本不支持（含未指定版本）时本地 400，不拿去撞上游。
@@ -45661,14 +45684,19 @@ def midjourney_request_fields(version="", niji=False, hd=False, draft=False, qua
     stylize_value = midjourney_stylize_value(stylize)
     if stylize_value:
         fields["stylize"] = stylize_value
-    # 无效速度沿用旧行为：静默不发（/api/midjourney/submit 入口另有 400 校验），
-    # 不因为一个脏值把整次生成打死。
+    # 无效速度沿用旧行为：静默不发（/api/midjourney/submit 入口另有 400 校验）；
+    # V9 文生图仅支持 fast（relax 上游 400，turbo 自动按 fast 执行）。
     speed_value = str(speed or "").strip().lower()
+    if key == "9":
+        if speed_value == "relax":
+            raise HTTPException(status_code=400, detail="Midjourney v9 文生图仅支持 fast 速度，不支持 relax。")
+        if speed_value == "turbo":
+            speed_value = "fast"
     if speed_value in MIDJOURNEY_SPEEDS:
         fields["speed"] = speed_value
     return fields
 
-async def generate_apimart_midjourney_provider_image(prompt, size, reference_images, provider, version="", hd=False, speed="", stylize=0, count=1, draft=False, quality="", raw=False):
+async def generate_apimart_midjourney_provider_image(prompt, size, reference_images, provider, version="", hd=False, speed="", stylize=0, count=1, draft=False, quality="", raw=False, thinking=False, nsfw_check=False):
     ratio, _resolution = apimart_size_resolution(size)
     cleaned_prompt, prompt_params = midjourney_prompt_params(prompt)
     if not cleaned_prompt:
@@ -45677,7 +45705,7 @@ async def generate_apimart_midjourney_provider_image(prompt, size, reference_ima
     if prompt_params.get("aspect") and not midjourney_explicit_size(size):
         ratio = str(prompt_params["aspect"])
     body = {"prompt": cleaned_prompt, "size": ratio, "metadata": {"source": "infinite-canvas"}}
-    # 提示词里的 --v / --niji / --hd / --draft / --q 先按「宽松」校验：非法项丢掉，不撞上游；
+    # 提示词里的 --v / --niji / --hd / --draft / --q / --thinking 先按「宽松」校验：非法项丢掉，不撞上游；
     # 显式请求字段（面板）按「严格」校验：非法值 400 并给可读中文。
     prompt_options = midjourney_prompt_options(prompt_params)
     explicit_version = str(version or "").strip()
@@ -45685,15 +45713,21 @@ async def generate_apimart_midjourney_provider_image(prompt, size, reference_ima
     niji = bool(prompt_options.get("niji")) and not explicit_version
     hd = bool(hd) or prompt_options.get("hd") is True
     draft = bool(draft) or prompt_options.get("draft") is True
+    thinking = bool(thinking) or prompt_options.get("thinking") is True
     quality_text = str(quality or "").strip() or str(prompt_options.get("quality") or "")
     stylize = stylize or prompt_options.get("stylize") or 0
     raw = bool(raw) or midjourney_prompt_raw(prompt_params, version_text, niji)
     body.update(midjourney_request_fields(
         version=version_text, niji=niji, hd=hd, draft=draft,
-        quality=quality_text, stylize=stylize, speed=speed, raw=raw))
+        quality=quality_text, stylize=stylize, speed=speed, raw=raw, thinking=thinking))
+    if nsfw_check:
+        body["nsfw_check"] = True
     image_urls = await midjourney_reference_urls(reference_images)
     if image_urls:
         body["image_urls"] = image_urls
+        # V9 有参考图且未显式指定比例时，省略 size 让画幅跟随第一张参考图
+        if body.get("version") == "9" and not midjourney_explicit_size(size) and not prompt_params.get("aspect"):
+            body.pop("size", None)
     deadline = time.monotonic() + APIMART_IMAGE_TASK_TIMEOUT
     attempts = 1
     _raw, task_id = await apimart_midjourney_request(provider, MIDJOURNEY_GENERATION_PATHS["imagine"], body)
@@ -45781,7 +45815,10 @@ async def submit_midjourney(payload: MidjourneySubmitRequest):
             stylize=payload.stylize or prompt_options.get("stylize") or 0,
             speed=speed,
             raw=raw,
+            thinking=bool(getattr(payload, "thinking", False)) or prompt_options.get("thinking") is True,
         ))
+        if getattr(payload, "nsfw_check", False):
+            body["nsfw_check"] = True
         if image_urls:
             body["image_urls"] = image_urls
         path = MIDJOURNEY_GENERATION_PATHS["imagine"]

@@ -282,7 +282,8 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.output_dir, url.split("/assets/output/", 1)[1])), url)
 
     def generate_image(self, model, refs=None, quality="", size="1024x1024", background="auto", n=1,
-                       midjourney_version="", midjourney_hd=False, skill="", length="", series_images=0,
+                       midjourney_version="", midjourney_hd=False, midjourney_thinking=False,
+                       midjourney_speed="", midjourney_quality="", skill="", length="", series_images=0,
                        resolution=None):
         refs = [{"url": "/assets/output/ref.png", "kind": "image"}] if refs is None else refs
 
@@ -291,6 +292,8 @@ class ApimartMockUpstreamTests(unittest.TestCase):
                 prompt="mock", size=size, quality=quality, model=model,
                 reference_images=refs, provider_id=self.provider_id, background=background, n=n,
                 midjourney_version=midjourney_version, midjourney_hd=midjourney_hd,
+                midjourney_thinking=midjourney_thinking, midjourney_speed=midjourney_speed,
+                midjourney_quality=midjourney_quality,
                 skill=skill, length=length, series_images=series_images, resolution=resolution)
             return image_data, await main.save_ai_image_to_output(image_data, prefix="mock_")
         return asyncio.run(run())
@@ -601,7 +604,35 @@ class ApimartMockUpstreamTests(unittest.TestCase):
         self.assert_local_output(local_url)
         with self.assertRaises(main.HTTPException) as caught:
             self.generate_image("midjourney", refs=[], midjourney_version="7", midjourney_hd=True)
-        self.assertIn("仅支持 v8.1、v8.2 或 Niji 8", caught.exception.detail)
+        self.assertIn("仅支持 v9、v8.1、v8.2 或 Niji 8", caught.exception.detail)
+
+    def test_generic_midjourney_v9_thinking_hd_and_validation(self):
+        _image_data, local_url = self.generate_image(
+            "midjourney",
+            refs=[],
+            midjourney_version="9",
+            midjourney_hd=True,
+            midjourney_thinking=True,
+            midjourney_speed="turbo",
+        )
+        post = next(item for item in self.requests() if item["path"] == "/v1/midjourney/generations")
+        self.assertEqual(post["body"].get("version"), "9")
+        self.assertIs(post["body"].get("hd"), True)
+        self.assertIs(post["body"].get("thinking"), True)
+        # V9 turbo 自动按 fast 下发
+        self.assertEqual(post["body"].get("speed"), "fast")
+        self.assert_local_output(local_url)
+
+        # V9 不支持 relax / quality；非 V9 不支持 thinking
+        with self.assertRaises(main.HTTPException) as relax_err:
+            self.generate_image("midjourney", refs=[], midjourney_version="9", midjourney_speed="relax")
+        self.assertEqual(relax_err.exception.status_code, 400)
+        with self.assertRaises(main.HTTPException) as quality_err:
+            self.generate_image("midjourney", refs=[], midjourney_version="9", midjourney_quality=2)
+        self.assertEqual(quality_err.exception.status_code, 400)
+        with self.assertRaises(main.HTTPException) as think_err:
+            self.generate_image("midjourney", refs=[], midjourney_version="8.2", midjourney_thinking=True)
+        self.assertEqual(think_err.exception.status_code, 400)
 
     def test_grok_ext_uses_quality_resolution_and_rejects_references(self):
         _image_data, local_url = self.generate_image("grok-imagine-2.0-ext", refs=[])

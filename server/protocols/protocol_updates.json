@@ -2247,7 +2247,7 @@
       "name": "Shotpad",
       "version": 14,
       "released_at": "2026-12-31",
-      "summary": "文档 2026-12-31 版全量增量：新增图片 FLUX 3.1 Image（1MP–16MP + mode quality/fast）、Hy-Image-3.5 正式版（6 比例/套图 multi/透明生成模式）；新增视频 Seedance 2.6 Flash、FLUX 3.1 Video（hd/fhd/qhd/uhd + mode quality/fast）、Bach 1.0 Pro（Ads/Film）、MAGI-2.5（固定 1080p、50 图/10 视频/10 音频）、MiniMax-H3-Highspeed；升级 Muse Image/Video 2.0 Ext 全量参数；新增音频 ai-music 别名与文本 qwen3.8-max 等 15 款在售对话模型价目。",
+      "summary": "文档 2026-12-31 版全量增量：新增 Midjourney V9（原生 HD + 思考模式 thinking + 4 档计费 + 4K 放大）；新增图片 FLUX 3.1 Image（1MP–16MP + mode quality/fast）、Hy-Image-3.5 正式版（6 比例/套图 multi/透明生成模式）；新增视频 Seedance 2.6 Flash、FLUX 3.1 Video（hd/fhd/qhd/uhd + mode quality/fast）、Bach 1.0 Pro（Ads/Film）、MAGI-2.5（固定 1080p、50 图/10 视频/10 音频）、MiniMax-H3-Highspeed；升级 Muse Image/Video 2.0 Ext 全量参数；新增音频 ai-music 别名与文本 qwen3.8-max 等 15 款在售对话模型价目。",
       "docs_url": "https://docs.apimart.ai/cn",
       "new_models": {
         "chat": [
@@ -2280,6 +2280,12 @@
         ]
       },
       "protocol_changes": [
+        {
+          "field": "midjourney_v9",
+          "from": "Midjourney 最高仅支持 v8.2，无思考模式 thinking",
+          "to": "新增 Midjourney V9（version=\"9\" / --v 9）：支持原生高清 hd 与 V9 专属思考模式 thinking（可同时开启，未指定版本开 thinking 自动切 v9）；仅支持 fast 速度（relax 400、turbo 按 fast）；不支持 draft / quality / Niji 9 / Pan / Zoom / Inpaint / Remix；四档计费（v9-fast / v9-hd-fast / v9-thinking-fast / v9-hd-thinking-fast）与 4K 放大（upscale-4k）",
+          "note": "APIMart 文档 2026-12 更新 images/midjourney/{generation,imagine,upscale}。"
+        },
         {
           "field": "flux_3_1_image_model",
           "from": "无该模型",
@@ -2342,6 +2348,65 @@
         }
       ],
       "model_caps": [
+        {
+          "model": "midjourney",
+          "kind": "image",
+          "caps": {
+            "nsfw_check": true,
+            "mj": {
+              "versions": ["9", "8.2", "8.1", "7", "6.1", "5.2", "5.1", "niji 8"],
+              "speeds": ["fast", "turbo", "relax"],
+              "hd": ["9", "8.2", "8.1", "niji 8"],
+              "draft": ["7", "8.1", "8.2", "niji 8"],
+              "qualities": [0.25, 0.5, 1, 2],
+              "raw_versions": ["8.2"],
+              "thinking": ["9"],
+              "video": {
+                "endpoint": "/v1/midjourney/generations/video",
+                "upstream_model": "midjourney",
+                "input_sources": ["image_urls", "task_id"],
+                "requires_first_frame": true,
+                "supports_end_frame": true,
+                "duration_seconds": 5,
+                "duration_fixed": true,
+                "motions": ["low", "high"],
+                "motion_default": "high",
+                "video_types": [
+                  "vid_1.1_i2v_480",
+                  "vid_1.1_i2v_720",
+                  "vid_1.1_i2v_start_end_480",
+                  "vid_1.1_i2v_start_end_720"
+                ],
+                "start_end_video_types": [
+                  "vid_1.1_i2v_start_end_480",
+                  "vid_1.1_i2v_start_end_720"
+                ],
+                "video_type_default": "vid_1.1_i2v_480",
+                "base_by_tier": {
+                  "480p": "vid_1.1_i2v_480",
+                  "720p": "vid_1.1_i2v_720"
+                },
+                "start_end_by_tier": {
+                  "480p": "vid_1.1_i2v_start_end_480",
+                  "720p": "vid_1.1_i2v_start_end_720"
+                },
+                "animate_modes": ["manual", "auto"],
+                "batch": [1, 2, 4],
+                "batch_default": 1,
+                "index_min": 0,
+                "index_max": 3,
+                "billing": [
+                  "midjourney@video",
+                  "midjourney@video-720p"
+                ],
+                "billing_by_tier": {
+                  "480p": "midjourney@video",
+                  "720p": "midjourney@video-720p"
+                }
+              }
+            }
+          }
+        },
         {
           "model": "flux-3.1-image",
           "kind": "image",
@@ -2506,6 +2571,13 @@
         }
       ],
       "parameter_changes": [
+        {
+          "model": "midjourney",
+          "field": "V9 / thinking / HD / 4 档计费",
+          "from": "版本 8.2..5.1 + niji 8，无 thinking",
+          "to": "新增 version=\"9\"，支持 thinking（仅 v9）与 hd 同开；仅 fast 速度，不支持 draft / quality / niji 9；按普通/HD/思考/HD+思考四档计费及 upscale-4k",
+          "note": "APIMart 文档 2026-12 Midjourney V9 同步。"
+        },
         {
           "model": "flux-3.1-image",
           "field": "模型与参数",
