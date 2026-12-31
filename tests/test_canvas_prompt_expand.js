@@ -204,7 +204,7 @@ ok(css.includes('.cn-root .vp-top>.pv-open{align-self:flex-start;margin:-4px -4p
 ok(!css.includes('.cn-root .vp-top .pv-open{'), '不用后代选择器：只作用于 .vp-top 的直接子按钮，不误伤展开态 .gp-exp-tools 里的复制 / 收起');
 const vidBranch = panel.slice(panel.indexOf('if (kind === "video") {'), panel.indexOf('const pill = (k: string'));
 const vTop = vidBranch.slice(vidBranch.indexOf('<div className="vp-top">'), vidBranch.indexOf('<div className="gp-mid">'));
-ok(vTop.indexOf('data-p="object-replace"') >= 0 && vTop.indexOf('data-p="object-replace"') < vTop.indexOf('{peekView}') && vTop.indexOf('{peekView}') < vTop.indexOf('{expanded ? ('), '视频顶栏顺序：+ 号 → 对象替换 → peek → expanded 条件（展开按钮在行末）');
+ok(vTop.indexOf('data-p="addin"') >= 0 && vTop.indexOf('data-p="addin"') < vTop.indexOf('{peekView}') && vTop.indexOf('{peekView}') < vTop.indexOf('{expanded ? ('), '视频顶栏顺序：+ 号 → peek → expanded 条件（展开按钮在行末）');
 ok(/\)\}\s*<\/div>\s*$/.test(vTop), '视频顶栏以 expanded 条件收尾：展开按钮之后不再有流内按钮，固定在最右');
 
 section('13. 视频顶栏缩略图条：10 张全图 + 第 11 张半张渐隐 + 横向滚动');

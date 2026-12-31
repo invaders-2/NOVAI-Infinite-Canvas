@@ -447,9 +447,6 @@
 .cn-root .vp-swap:hover:not(:disabled){background:var(--hover);color:var(--hi)}
 .cn-root .vp-add{flex:none;width:40px;height:40px;aspect-ratio:1;border-radius:8px;display:grid;place-items:center;background:var(--sunken);color:var(--fg2)}
 .cn-root .vp-add:hover{background:var(--hover);color:var(--hi)}
-.cn-root .vp-object{flex:none;height:28px;display:inline-flex;align-items:center;gap:4px;padding:0 8px;border-radius:8px;background:var(--sunken);color:var(--fg2);font-size:11px;white-space:nowrap}
-.cn-root .vp-object:hover:not(:disabled){background:var(--hover);color:var(--hi)}
-.cn-root .vp-object:disabled{opacity:.45;cursor:not-allowed}
 .cn-root .vp-thumb:disabled,.cn-root .vp-swap:disabled{opacity:.45;cursor:not-allowed}
 /* 超出当前方式参考上限的图：灰显 + 不发送（点击仍可定位节点） */
 .cn-root .vp-thumb.vp-in.ignored{opacity:.32}

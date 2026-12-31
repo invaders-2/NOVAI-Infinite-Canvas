@@ -1043,7 +1043,6 @@ export function GenPanel({ node, runOpts, beforeSend }: { node: CanvasNode; /** 
         </div>
         <button className="vp-add tipB" data-p="addin" data-tip="添加参考图" onClick={(e) => addMenu(e.currentTarget)}><Icon name="plus" size="s" /></button>
         {promptCollapsed ? <div className="gp-prompt-inline">{collapsedPromptRow}</div> : null}
-        {m?.modes?.includes("视频编辑") ? <button className="vp-object" data-p="object-replace" disabled={busy} onClick={() => { set({ mode: "视频编辑" }); const next = draft.trim() || "替换源视频中的目标对象，保持其他人物、背景、光照、镜头运动和场景连续性不变"; setDraft(next); commitPrompt(next); }}><Icon name="wand" size="xs" />对象替换</button> : null}
         {peekView}
         {expanded ? (
           <div className="gp-exp-tools">
