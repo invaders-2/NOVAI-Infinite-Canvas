@@ -105,6 +105,8 @@ export function buildClipsForAgentActions(
       }
       const tp = TEXT_PRESETS.find((p) => p.id === map.text);
       if (tp) {
+        // 避免与片头已有 0 秒标题文字叠字：整体包装时替换片头重叠标题
+        next = next.filter((c) => !(c.type === "text" && Number(c.start || 0) < 0.2));
         next.push({
           id: uid("txt"), sourceNodeId: "", url: "", mediaKind: "video",
           inPoint: 0, outPoint: Math.min(3, tot), order: 9999, type: "text",
