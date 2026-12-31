@@ -9,7 +9,7 @@
 
 <p>Generate images and video on an infinite canvas, wire up workflows with nodes, and let the canvas agent do the work.</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.42" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.43" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://shotpad.cn">Website</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">Download</a> · <a href="https://shotpad.cn/docs">Docs</a> · <a href="#recent-updates">Changelog</a></p>
 
@@ -240,6 +240,13 @@ The Electron client updates in this order: GitHub Releases (primary) → ModelSc
 ---
 
 ## Recent Updates
+
+### v2.0.43 · December 31, 2026
+
+- **Built-in Canvas Agent overhaul** — unified onto Shotpad's native built-in engine (no external engine download), adding 200% zoomed region inspection and hotspot diff checks, automatic stop-loss model switching on failed reviews, multi-step DAG orchestration, commercial model pre-selection, automatic 4K/aspect inheritance, and idempotent retries on transient 5xx/429 errors.
+- **Full Timeline Editor upgrade** — full-screen, half-docked, and quick-cut modes with macOS/Windows titlebar safe areas; adds 16 subtitle styles with bilingual translation, 9 styled text presets, 25 transitions, an independent color grading track (47 presets, `.cube` 3D LUT, reference color transfer, HSL), AI soundtrack generation, local zero-credit stem separation, smart rough-cut, and an embedded timeline editing agent.
+- **Standalone Script Generator & multi-table batch upgrades** — new Script Generator node with script/character/manual entry, 3-stage full-screen storyboard editor, asset extraction, bilingual translation, one-click send to timeline, and batch image/video workflows; multi-table batch generation upgrades to 2K default with 4K/aspect/model pass-through and stable row identity guards.
+- **New models, canvas polish & Shotpad unification** — adds FLUX 3.1, Hy-Image 3.5, Seedance 2.6 Flash, Midjourney V9 params, Bach 1.0 Pro, MAGI-2.5, H3-Highspeed, and Muse 2.0; fixed toolbar positions with frosted tooltips, compact node editors, wider macOS top drag/zoom band, unified Shotpad CLI/MCP/installer naming, and readable Chinese messages for pre-generation content reviews.
 
 ### v2.0.42 · December 28, 2026
 

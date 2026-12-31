@@ -9,7 +9,7 @@
 
 <p>在无限画布上生成图片与视频，用节点串联工作流；画布助手一句话就能自己规划并动手。</p>
 
-<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.42" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
+<a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases"><img src="static/images/badges/release.svg" alt="release: v2.0.43" /></a> <img src="static/images/badges/platform.svg" alt="platform: Windows | macOS | Linux" /> <img src="static/images/badges/quickstart.svg" alt="quickstart: 3 commands" /> <img src="static/images/badges/readme.svg" alt="README: 中文 | English" />
 
 <p><a href="https://shotpad.cn">官网</a> · <a href="https://github.com/invaders-2/NOVAI-Infinite-Canvas/releases">下载</a> · <a href="https://shotpad.cn/docs">帮助文档</a> · <a href="#最近更新">更新日志</a></p>
 
@@ -320,6 +320,13 @@ python3 tools/bump_version.py 2.0.08 --write  # 真正落盘：VERSION / desktop
 ---
 
 ## 最近更新
+
+### v2.0.43 · 2026-12-31
+
+- **自研内置画布助手全面升级**：移除外部组件依赖，升级 200% 局部放大看图与热点对比质检、审查不达标自动止损换模、多步 DAG 拓扑编排、按场景预选商业强模型与 4K/画幅自动继承，上游临时 5xx/429 自动重试。
+- **时间剪辑器全量升级**：支持全屏/半屏/轻剪工作台与桌面端标题栏安全区，新增 16 套字幕与双语字幕、9 套花字、25 种转场、独立调色轨（47 套预设 + `.cube` LUT + 参考图迁移 + HSL）、智能配乐、本机零积分声音分离、智能粗剪/口播粗剪与右侧内嵌剪辑助手，修复多轨联动与带字幕导出音轨稳定性。
+- **独立「脚本生成器」与多维表格升级**：新增剧本/角色/手写三入口与三阶段全屏分镜编辑、资产提取、中英互译与一键送入剪辑器；多维表格升级五态批量面板、画册审图、2K/4K 与强模型透传及稳定行身份保护。
+- **新模型、工具栏精修与品牌统一**：同步接入 FLUX 3.1、Hy-Image 3.5、Seedance 2.6 Flash、Midjourney V9、Bach 1.0 Pro、MAGI-2.5、H3-Highspeed、Muse 2.0 等能力；固定画布工具栏并统一磨砂提示、精简节点编辑器与扩大 macOS 顶栏拖窗热区；安装程序、CLI 与 MCP 统一为 Shotpad，内容复核报错改为清晰中文。
 
 ### v2.0.42 · 2026-12-28
 
