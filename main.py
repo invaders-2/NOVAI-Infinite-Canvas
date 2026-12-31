@@ -48186,12 +48186,17 @@ def _agent_beat_channel_mode_value(value):
 
 
 def _agent_beat_normalize_input_modes(raw, channel_count):
-    """input_modes：{input-1: sequence|all|shared} → 归一后的 dict；key 超出通道数 / 值非法直接报错，不静默丢。"""
+    """input_modes：{input-1: sequence|all|shared} → 归一后的 dict。
+
+    当表格尚未接入任何素材来源（channel_count == 0，如用户先建表后补传商品图）时，
+    自动忽略占位的 input-1 等配置避免无谓报 invalid_args；已有素材通道时仍严格校验通道号防错配。"""
     if raw is None:
         return {}
     if not isinstance(raw, dict):
         raise AgentToolError("input_modes 必须是对象，例：{\"input-1\": \"sequence\", \"input-2\": \"all\"}",
                              code="invalid_args")
+    if int(channel_count or 0) <= 0:
+        return {}
     out = {}
     for key, value in raw.items():
         text = str(key if key is not None else "").strip()
@@ -50839,12 +50844,30 @@ def _agent_auto_ratio_video_ratio(provider, model, refs):
 
 def _agent_tool_generate_image_validate(args):
     canvas_id = str(args.get("canvas_id") or "").strip()
-    prompt = str(args.get("prompt") or args.get("text") or "").strip()
     if not canvas_id:
         raise AgentToolError("canvas_id 不能为空", code="invalid_args")
+    canvas = load_canvas(canvas_id)  # 404 校验
+    prompt = str(
+        args.get("prompt")
+        or args.get("text")
+        or args.get("description")
+        or args.get("instruction")
+        or args.get("note")
+        or ""
+    ).strip()
+    # 若模型把提示词写在上游文本节点并通过 inputs 接入，兜底读取上游文本避免无谓报 prompt 不能为空
+    if not prompt and isinstance(args.get("inputs"), list) and isinstance(canvas, dict):
+        by_id = _agent_nodes_by_id(canvas)
+        for inp in args.get("inputs") or []:
+            nid = str(inp.get("node_id") or inp.get("id") or "") if isinstance(inp, dict) else str(inp or "")
+            up = by_id.get(nid.strip())
+            if up and str(up.get("kind") or up.get("type") or "").lower() in ("prompt", "text"):
+                up_txt = _agent_beat_prompt(up, by_id).strip()
+                if up_txt:
+                    prompt = up_txt
+                    break
     if not prompt:
         raise AgentToolError("prompt 不能为空（描述你想生成的图）", code="invalid_args")
-    load_canvas(canvas_id)  # 404 校验
     refs = args.get("reference_urls")
     if refs is None:
         refs = args.get("reference_images")
@@ -55095,11 +55118,109 @@ async def _agent_beat_review(chat, instruction, roadmap, outcomes, canvas_id="")
                         "修改指令未真正生效，建议换用 Nano Banana 3 / GPT-2.6 并把核心改动动作放到提示词开头重跑")
             if not any("几乎没有变化" in x or "像素差" in x for x in issues):
                 issues = ([zero_msg] + issues)[:4]
-        verdicts.append({"label": it["label"], "node_id": it["node_id"], "url": it["url"], "kind": it["kind"],
-                         "ok": ok, "issues": issues,
-                         "revised_prompt": "" if ok else str(v.get("revised_prompt") or "").strip()[:1500]})
+        stop_loss = None
+        if not ok and it.get("kind") == "image":
+            prev_mdl = str(it.get("model") or "")
+            if not prev_mdl and canvas_id:
+                try:
+                    _c_now = load_canvas(canvas_id)
+                    _n_now = _agent_find_node(_c_now, it["node_id"]) if isinstance(_c_now, dict) else None
+                    _gen_now = ((_n_now or {}).get("data") or {}).get("gen") or {}
+                    _hist_now = _gen_now.get("hist") if isinstance(_gen_now.get("hist"), list) else []
+                    prev_mdl = str(((_hist_now[-1].get("meta") or {}).get("model") if _hist_now and isinstance(_hist_now[-1], dict) else "")
+                                   or ((_gen_now.get("params") or {}).get("model") if isinstance(_gen_now.get("params"), dict) else "")
+                                   or "")
+                except Exception:
+                    prev_mdl = ""
+            stop_loss = _agent_review_stop_loss_model(issues, prev_model=prev_mdl, task_text=it.get("prompt") or "")
+        verdict_row = {"label": it["label"], "node_id": it["node_id"], "url": it["url"], "kind": it["kind"],
+                       "ok": ok, "issues": issues,
+                       "revised_prompt": "" if ok else str(v.get("revised_prompt") or "").strip()[:1500]}
+        if stop_loss:
+            verdict_row["suggested_model"] = stop_loss
+        verdicts.append(verdict_row)
     return {"summary": str(data.get("summary") or "").strip()[:200], "model": review_chat.get("model") or "",
             "items": verdicts}
+
+
+def _agent_review_stop_loss_model(issues, prev_model="", task_text="", providers=None):
+    """审查判不合格时自动给出一键「止损换模」建议，避免原地用同一个不听话的模型反复浪费积分。
+
+    返回 {"provider": str, "model": str, "reason": str} 或 None。
+    """
+    issue_text = " ".join(str(x or "") for x in (issues or [])).lower()
+    prev_low = str(prev_model or "").strip().lower()
+    if "::" in prev_low:
+        prev_low = prev_low.split("::", 1)[1].strip()
+    combined = (issue_text + " " + str(task_text or "").lower()).strip()
+
+    # 1) 按问题根因选择最对口的候选梯队
+    if re.search(r"脏|污渍|脏污|油污|墙面|地板|地面|净面|杂物|没清理|不干净|孔洞|水渍", issue_text):
+        preferred = ("gpt-image-2.6-sunburst", "seedream-5-5", "gemini-nano-banana-3", "gpt-image-2.5-sunburst")
+        reason = "墙面/地板去脏偏保守，止损切换 GPT-2.6 彻底净面"
+    elif re.search(r"毛躁|锯齿|过锐|颗粒|粗糙|生胶底|麂皮|纹理|材质|接缝", issue_text):
+        preferred = ("seedream-5-5", "gemini-nano-banana-3", "gpt-image-2.6-sunburst", "seedream-5-0-pro")
+        reason = "材质肌理/鞋底边缘不够自然，止损切换 Seedream 5.5"
+    elif re.search(r"乱码|错别字|错字|文字|字体|标题|logo|字样|几乎没有变化|像素差|没修掉|未生效|发糊|模糊|换鞋|换品|鞋带|皮环|变形|畸变", issue_text):
+        preferred = ("gemini-nano-banana-3", "gpt-image-2.6-sunburst", "seedream-5-5", "gemini-3-pro-image-preview")
+        reason = "结构/文字精度或改动执行力不足，止损切换 Nano Banana 3"
+    else:
+        # 其他通用瑕疵：优先避开刚失败的 prev_model 切到下一个强商业模型
+        preferred = ("gemini-nano-banana-3", "gpt-image-2.6-sunburst", "seedream-5-5")
+        reason = "原模型本轮未达预期，止损切换备选商业强模型重出"
+
+    if providers is None:
+        try:
+            providers = load_api_providers()
+        except Exception:
+            providers = []
+    usable = []
+    try:
+        is_cloud_mode = bool(cloud_account.is_credits_mode())
+    except Exception:
+        is_cloud_mode = False
+    for p in (providers or []):
+        if not isinstance(p, dict) or p.get("enabled") is False:
+            continue
+        pid = str(p.get("id") or "").strip()
+        models = [str(m or "").strip() for m in (p.get("image_models") or []) if str(m or "").strip()]
+        if not pid or not models:
+            continue
+        if pid.lower() == "novai-cloud":
+            rank = 0 if is_cloud_mode else 2
+        else:
+            try:
+                has_key = bool(provider_env_key_value(pid))
+            except Exception:
+                has_key = bool(p.get("has_key") or p.get("api_key"))
+            if not has_key and is_cloud_mode:
+                continue
+            rank = 1 if has_key else 3
+        usable.append((rank, pid, models))
+    usable.sort(key=lambda item: item[0])
+
+    # 优先选一个与 prev_model 不同的强模型，避免原地撞墙
+    for skip_prev in (True, False):
+        for want in preferred:
+            want_low = want.lower()
+            if skip_prev and prev_low and (want_low == prev_low or prev_low.endswith("/" + want_low)):
+                continue
+            for _rank, pid, models in usable:
+                for mdl in models:
+                    ml = mdl.lower()
+                    if ml == want_low or ml.endswith("/" + want_low):
+                        if skip_prev and prev_low and (ml == prev_low or prev_low.endswith("/" + ml)):
+                            continue
+                        # 若被迫旋转到了别的模型，调整理由措辞更贴合实际选中的模型
+                        final_reason = reason
+                        if "gpt-image" in ml and "GPT-2.6" not in final_reason:
+                            final_reason = "原模型未修到位，止损切换 GPT-2.6 重出"
+                        elif "seedream" in ml and "Seedream" not in final_reason:
+                            final_reason = "原模型未修到位，止损切换 Seedream 5.5 重出"
+                        elif "nano-banana" in ml and "Nano Banana" not in final_reason:
+                            final_reason = "原模型未修到位，止损切换 Nano Banana 3 重出"
+                        return {"provider": pid, "model": mdl, "reason": final_reason}
+    return None
 
 
 def _agent_review_prompt_holder(canvas, node):
@@ -65470,7 +65591,9 @@ def _agent_review_question_text(review, outcomes):
         for v in review.get("items") or []:
             if not v.get("ok"):
                 issues.extend(v.get("issues") or [])
-                lines.append(f"- {v['label']}：{'；'.join(v.get('issues') or []) or '不太符合要求'}")
+                sm = v.get("suggested_model") if isinstance(v.get("suggested_model"), dict) else None
+                sm_note = f"（建议止损换模：{sm['model']} · {sm.get('reason') or ''}）" if sm and sm.get("model") else ""
+                lines.append(f"- {v['label']}：{'；'.join(v.get('issues') or []) or '不太符合要求'}{sm_note}")
     elif review and review.get("summary"):
         lines.append(review["summary"])
     for o in outcomes:
@@ -65493,7 +65616,12 @@ def _agent_review_question_text(review, outcomes):
                              "kind": str(v.get("kind") or ""),
                              "ok": bool(v.get("ok")),
                              "issues": [str(x) for x in (v.get("issues") or []) if str(x).strip()],
-                             "prompt": "" if v.get("ok") else str(v.get("revised_prompt") or "")}
+                             "prompt": "" if v.get("ok") else str(v.get("revised_prompt") or ""),
+                             **(
+                                 {"suggested_model": dict(v["suggested_model"])}
+                                 if (not v.get("ok") and isinstance(v.get("suggested_model"), dict) and v["suggested_model"].get("model"))
+                                 else {}
+                             )}
                             for v in judged]}
     return _agent_message_with_questions("\n".join(lines), questions, kind="confirm",
                                          extra={"regenerate": regenerate})
@@ -65551,11 +65679,22 @@ def _agent_regenerate_plan(canvas, items, prompts, canvas_id):
             allowed.append(node_id)
             continue
         prompt = str(prompts.get(node_id) or item.get("prompt") or "").strip()
+        sm = item.get("suggested_model") if isinstance(item.get("suggested_model"), dict) else None
         prospective = _agent_regenerate_prospective(node, canvas, node_id, prompt)
+        prosp_params = dict(prospective.get("params") or {})
+        run_args = {"canvas_id": canvas_id, "node_id": node_id,
+                    "exclude_self_refs": True, "review_rerun": True}
+        if kind == "image" and sm and sm.get("model"):
+            next_settings = dict(_agent_beat_gen_settings(node) or {})
+            if sm.get("provider"):
+                next_settings["provider"] = str(sm["provider"])
+            next_settings["model"] = str(sm["model"])
+            run_args["settings"] = next_settings
+            prosp_params["model"] = f"{sm['provider']}::{sm['model']}" if sm.get("provider") else str(sm["model"])
         record = _agent_generation_request_record(prospective.get("kind") or kind,
                                                   prospective.get("prompt") or "",
                                                   prospective.get("refs") or [],
-                                                  prospective.get("params") or {})
+                                                  prosp_params)
         blocked = _agent_regen_guard(_agent_regen_state_node(canvas, node), record, review_rerun=True)
         if blocked == "review_rerun_limit":
             capped.append(node_id)
@@ -65567,10 +65706,11 @@ def _agent_regenerate_plan(canvas, items, prompts, canvas_id):
             steps.append({"tool": "update_node",
                           "args": {"canvas_id": canvas_id, "node_id": node_id, "prompt": prompt},
                           "description": f"按审查建议改「{label}」的提示词"})
+        desc = (f"止损换模（{sm['model']}）重新生成「{label}」"
+                if (kind == "image" and sm and sm.get("model")) else f"重新生成「{label}」")
         steps.append({"tool": "run_generation",
-                      "args": {"canvas_id": canvas_id, "node_id": node_id,
-                               "exclude_self_refs": True, "review_rerun": True},
-                      "description": f"重新生成「{label}」"})
+                      "args": run_args,
+                      "description": desc})
         allowed.append(node_id)
         units += 1
     return {"steps": steps, "units": units, "allowed": allowed,

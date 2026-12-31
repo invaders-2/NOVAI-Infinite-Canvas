@@ -129,20 +129,20 @@ def run_eval() -> dict:
         failures.append(f"[per_node_model] expected Step1=gemini-nano-banana-3 Step2=gpt-image-2.6-sunburst, got {m_s1}, {m_s2}")
     s_model = _score_ratio(model_ok, model_checks, 20.0)
 
-    # 4. Ratio/4K inheritance & create_node alias tolerance (15 pts)
-    inh_checks, inh_ok = 3, 0
+    # 4. Ratio/4K inheritance, multitable empty-input tolerance & alias resilience (15 pts)
+    inh_checks, inh_ok = 6, 0
     src_4k = {"id": "n1", "kind": "image", "data": {"gen": {"hist": [{"url": "", "w": 3504, "h": 4672}], "hi": 0, "params": {}}}}
     r1, sz1 = main._agent_beat_infer_ratio_and_size(source=src_4k, url="", user_text="修掉红圈")
     if (r1, sz1) == ("3:4", "4K"):
         inh_ok += 1
     else:
         failures.append(f"[inherit_4k] got {(r1, sz1)}")
-    src_2k = {"id": "n2", "kind": "image", "data": {"gen": {"hist": [{"url": "", "w": 1080, "h": 1440}], "hi": 0, "params": {}}}}
-    r2, sz2 = main._agent_beat_infer_ratio_and_size(source=src_2k, url="", user_text="按 4K 出图")
+    src_32 = {"id": "n2", "kind": "image", "data": {"gen": {"hist": [{"url": "", "w": 1200, "h": 800}], "hi": 0, "params": {}}}}
+    r2, sz2 = main._agent_beat_infer_ratio_and_size(source=src_32, url="", user_text="用这张黑鞋做小红书封面海报，3:4 4K")
     if (r2, sz2) == ("3:4", "4K"):
         inh_ok += 1
     else:
-        failures.append(f"[inherit_user_4k] got {(r2, sz2)}")
+        failures.append(f"[override_user_ratio_4k] got {(r2, sz2)}")
     with mock.patch.object(main, "load_canvas", return_value={"id": "c1", "kind": "classic", "nodes": []}):
         norm_ok = all(
             main._agent_tool_create_node_validate_classic({"canvas_id": "c1", "type": a, "text": "x"})["type"] == "prompt"
@@ -152,10 +152,33 @@ def run_eval() -> dict:
         inh_ok += 1
     else:
         failures.append("[create_node_alias] failed")
+    # Empty-inputs multitable input_modes graceful pruning
+    if main._agent_beat_normalize_input_modes({"input-1": "all"}, 0) == {}:
+        inh_ok += 1
+    else:
+        failures.append("[multitable_empty_input_modes] failed")
+    # generate_image prompt alias + upstream prompt node fallback
+    c_up = {
+        "id": "c-up",
+        "kind": "classic",
+        "nodes": [{"id": "p1", "kind": "prompt", "data": {"gen": {"prompt": "极简暖灰棚拍黑鞋"}}}],
+    }
+    with mock.patch.object(main, "load_canvas", return_value=c_up), \
+            mock.patch.object(main, "_agent_resolve_media_target", return_value=("novai-cloud", "gemini-nano-banana-3", "")):
+        n_alias = main._agent_tool_generate_image_validate({"canvas_id": "c-up", "description": "黑鞋棚拍"})
+        n_up = main._agent_tool_generate_image_validate({"canvas_id": "c-up", "inputs": ["p1"]})
+    if n_alias.get("prompt") == "黑鞋棚拍":
+        inh_ok += 1
+    else:
+        failures.append(f"[gen_img_prompt_alias] got {n_alias}")
+    if n_up.get("prompt") == "极简暖灰棚拍黑鞋":
+        inh_ok += 1
+    else:
+        failures.append(f"[gen_img_upstream_prompt] got {n_up}")
     s_inherit = _score_ratio(inh_ok, inh_checks, 15.0)
 
-    # 5. Vision quality & zero-change pixel-diff hard gate (15 pts)
-    vis_checks, vis_ok = 3, 0
+    # 5. Vision quality, 200% macro zoom, auto hotspot & zero-change hard gate (15 pts)
+    vis_checks, vis_ok = 5, 0
     tmp = Path(tempfile.mkdtemp(prefix="shotpad-eval-"))
     try:
         sharp_p, blur_p = tmp / "s.png", tmp / "b.png"
@@ -198,12 +221,26 @@ def run_eval() -> dict:
                 vis_ok += 1
             else:
                 failures.append(f"[real_change_good] got {good_m}")
+            # 200% zoom crop check
+            import base64, io as _io
+            z_url = main._agent_image_payload_url(str(src_p), crop={"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5})
+            z_im = Image.open(_io.BytesIO(base64.b64decode(z_url.split(",", 1)[1])))
+            if z_im.size == (200, 200):
+                vis_ok += 1
+            else:
+                failures.append(f"[zoom_200pct] expected (200,200), got {z_im.size}")
+            # Auto hotspot check
+            hs = main._agent_detect_change_hotspot(str(src_p), str(good_p))
+            if isinstance(hs, dict) and 0.15 <= hs["x"] <= 0.55 and 0.15 <= hs["y"] <= 0.55:
+                vis_ok += 1
+            else:
+                failures.append(f"[auto_hotspot] got {hs}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     s_vision = _score_ratio(vis_ok, vis_checks, 15.0)
 
-    # 6. Runtime self-healing & built-in engine purity (10 pts)
-    heal_checks, heal_ok = 4, 0
+    # 6. Runtime self-healing, stop-loss model switch & built-in engine purity (10 pts)
+    heal_checks, heal_ok = 7, 0
     if engine_manager.requested_engine() == "legacy" and not engine_manager.codex_active() and "codex" not in engine_manager.status():
         heal_ok += 1
     else:
@@ -231,6 +268,22 @@ def run_eval() -> dict:
         heal_ok += 1
     else:
         failures.append("[prompt_review_hint] failed")
+    # Stop-loss model switching checks (dirty floor -> GPT-2.6, sawtooth -> Seedream, zero-change -> NB3)
+    sl_dirty = main._agent_review_stop_loss_model(["水泥墙面和地板污渍仍未清理干净"], prev_model="gemini-nano-banana-3", providers=MOCK_PROVIDERS)
+    sl_sole = main._agent_review_stop_loss_model(["鞋底有锯齿且麂皮纹理太毛躁"], prev_model="gemini-nano-banana-3", providers=MOCK_PROVIDERS)
+    sl_zero = main._agent_review_stop_loss_model(["改动区核心几乎没有变化"], prev_model="flux-3-image", providers=MOCK_PROVIDERS)
+    if sl_dirty and sl_dirty["model"] == "gpt-image-2.6-sunburst":
+        heal_ok += 1
+    else:
+        failures.append(f"[stop_loss_dirty] got {sl_dirty}")
+    if sl_sole and sl_sole["model"] == "seedream-5-5":
+        heal_ok += 1
+    else:
+        failures.append(f"[stop_loss_sole] got {sl_sole}")
+    if sl_zero and sl_zero["model"] == "gemini-nano-banana-3":
+        heal_ok += 1
+    else:
+        failures.append(f"[stop_loss_zero] got {sl_zero}")
     s_heal = _score_ratio(heal_ok, heal_checks, 10.0)
 
     total_score = round(s_routing + s_playbook + s_model + s_inherit + s_vision + s_heal, 2)

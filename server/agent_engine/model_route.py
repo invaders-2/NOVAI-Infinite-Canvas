@@ -58,6 +58,7 @@ VISION_WORDS = ("这张图", "这几张", "这张视频", "参考图", "看图",
 VISUAL_RETOUCH_PATTERN = re.compile(
     r"细节|没处理好|锯齿|发糊|模糊|毛躁|偏色|发黄|发绿|脏|去脏|地板|墙面|墙缝|"
     r"鼓包|穿帮|不干净|重修|返工|蝴蝶结|喷码|鞋底|鞋带|鞋舌|鞋垫|精修|材质|质感|"
+    r"水印|去水印|多余文字|杂字|去字|静物图|"
     r"lookbook|分镜|海报|主视觉|多维表格|banner|主标题|副标题|卖点条|文案排版|工作流",
     re.IGNORECASE,
 )
@@ -239,6 +240,9 @@ def complexity(instruction: Any, signals: Optional[Dict[str, Any]] = None) -> Di
     elif facts["visual_retouch"]:
         score += 1
         reasons.append("visual_retouch:+1")
+        if facts["count_groups"] >= 2:
+            score += 1
+            reasons.append("multi_group_batch:+1")
     return {"score": score, "signals": facts, "reasons": reasons}
 
 

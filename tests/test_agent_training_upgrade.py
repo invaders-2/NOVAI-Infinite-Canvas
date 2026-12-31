@@ -478,6 +478,72 @@ class PlaybooksAndPromptUpgradeTests(unittest.TestCase):
         self.assertGreater(hotspot["x"], 0.55)
         self.assertGreater(hotspot["y"], 0.55)
 
+    def test_stop_loss_model_switch_and_zero_friction_tool_fallbacks(self):
+        import main
+        providers = [
+            {
+                "id": "novai-cloud",
+                "enabled": True,
+                "image_models": [
+                    "flux-3-image",
+                    "gemini-nano-banana-3",
+                    "gpt-image-2.6-sunburst",
+                    "seedream-5-5",
+                ],
+            }
+        ]
+        # 1) 审查止损换模：墙地仍脏 -> GPT-2.6；鞋底锯齿/毛躁 -> Seedream 5.5；零改动 -> Nano Banana 3
+        sl1 = main._agent_review_stop_loss_model(["地板和水泥墙仍有明显污渍没清理干净"], prev_model="gemini-nano-banana-3", providers=providers)
+        self.assertEqual(sl1["model"], "gpt-image-2.6-sunburst")
+        sl2 = main._agent_review_stop_loss_model(["鞋底锯齿明显、麂皮太毛躁"], prev_model="gemini-nano-banana-3", providers=providers)
+        self.assertEqual(sl2["model"], "seedream-5-5")
+        sl3 = main._agent_review_stop_loss_model(["改动区核心几乎没有变化"], prev_model="flux-3-image", providers=providers)
+        self.assertEqual(sl3["model"], "gemini-nano-banana-3")
+
+        # 2) 重生成计划带上止损换模 settings，且不被误判 unchanged
+        canvas = {
+            "id": "c-regen-sl",
+            "nodes": [{
+                "id": "n1",
+                "kind": "image",
+                "data": {
+                    "gen": {
+                        "title": "净面节点",
+                        "prompt": "清理水泥墙面",
+                        "params": {"model": "novai-cloud::gemini-nano-banana-3", "ratio": "3:4", "size": "4K"},
+                    }
+                },
+            }],
+            "connections": [],
+        }
+        plan = main._agent_regenerate_plan(
+            canvas,
+            [{"node_id": "n1", "label": "净面节点", "prompt": "彻底清理水泥墙面孔洞", "suggested_model": sl1}],
+            {},
+            "c-regen-sl",
+        )
+        run_step = [s for s in plan["steps"] if s["tool"] == "run_generation"][0]
+        self.assertEqual(run_step["args"]["settings"]["model"], "gpt-image-2.6-sunburst")
+        self.assertIn("止损换模", run_step["description"])
+
+        # 3) 空素材建多维表格不再因占位 input-1 抛 invalid_args；已有通道时仍严检越界
+        self.assertEqual(main._agent_beat_normalize_input_modes({"input-1": "all"}, 0), {})
+        with self.assertRaises(main.AgentToolError):
+            main._agent_beat_normalize_input_modes({"input-2": "all"}, 1)
+
+        # 4) generate_image 兼容 description 别名与上游 prompt 节点文本回退
+        c_up = {
+            "id": "c-up-test",
+            "kind": "classic",
+            "nodes": [{"id": "p1", "kind": "prompt", "data": {"gen": {"prompt": "极简建筑微水泥棚拍黑鞋"}}}],
+        }
+        with mock.patch.object(main, "load_canvas", return_value=c_up), \
+                mock.patch.object(main, "_agent_resolve_media_target", return_value=("novai-cloud", "gemini-nano-banana-3", "")):
+            n1 = main._agent_tool_generate_image_validate({"canvas_id": "c-up-test", "description": "黑鞋棚拍主图"})
+            n2 = main._agent_tool_generate_image_validate({"canvas_id": "c-up-test", "inputs": ["p1"]})
+        self.assertEqual(n1["prompt"], "黑鞋棚拍主图")
+        self.assertEqual(n2["prompt"], "极简建筑微水泥棚拍黑鞋")
+
 
 class GoldenBenchmarkTests(unittest.TestCase):
 
@@ -485,7 +551,7 @@ class GoldenBenchmarkTests(unittest.TestCase):
         fixture = ROOT / "tests" / "fixtures" / "agent_golden_cases.json"
         payload = json.loads(fixture.read_text(encoding="utf-8"))
         cases = payload["cases"]
-        self.assertGreaterEqual(len(cases), 16)
+        self.assertGreaterEqual(len(cases), 24)
         for case in cases:
             matched = playbooks.detect_playbooks(case["instruction"], focus_brief=case.get("focus_brief", ""))
             for expected in case["expect_playbooks"]:

@@ -1,6 +1,6 @@
 {
-  "version": "2026-12-31-2",
-  "description": "Shotpad 内置画布助手 16 题黄金基准评测集（覆盖商业精修、两步复杂串联工作流、海报排版、多维表格批量、视频分镜全流程、闲聊零膨胀与场景对口选模）",
+  "version": "2026-12-31-3",
+  "description": "Shotpad 内置画布助手 24 题黄金基准评测集（覆盖商业精修、两步复杂串联、整组Lookbook并行、3静物并行、海报排版、多维表格批量、4阶段视频广告、审查止损换模与闲聊零膨胀）",
   "cases": [
     {
       "id": "golden_01_sole_defect_short",
@@ -171,6 +171,91 @@
       "expect_playbooks": [],
       "expect_strong_route": false,
       "acceptance_notes": "普通产品问答零手册注入、走轻模型快速直答"
+    },
+    {
+      "id": "golden_17_full_lookbook_set_parallel_cleanup",
+      "category": "complex_workflow",
+      "instruction": "把画布上这整组 2 张 Lookbook 模特图统一精修干净：水泥墙面孔洞黄渍和石板地板深色污渍彻底清理成微水泥，严格保留人物穿搭和各自脚上的鞋子和鞋带不变，3:4 4K",
+      "focus_brief": "节点：Lookbook1_站姿白鞋原图、Lookbook2_坐姿黑鞋原图",
+      "signals": {"vision": true, "image_count": 2},
+      "expect_playbooks": ["commercial_retouch", "complex_workflow"],
+      "expect_strong_route": true,
+      "expect_image_model": "gpt-image-2.6-sunburst",
+      "acceptance_notes": "整组并行净面，剥离末尾锁定句里「鞋子/鞋带」后稳选 GPT-2.6 + 3:4 4K"
+    },
+    {
+      "id": "golden_18_video_4stage_ad_pipeline",
+      "category": "complex_workflow",
+      "instruction": "围绕这双黑鞋策划一条 15 秒高端广告视频全流程：先写分镜脚本文本节点，再并行建 3 个 9:16 首帧图节点，再接生视频、配音和剪辑时间线",
+      "focus_brief": "节点：黑色德训鞋白底实拍、模特Lookbook图",
+      "signals": {"vision": true, "image_count": 2},
+      "expect_playbooks": ["video_storyboard", "complex_workflow"],
+      "expect_strong_route": true,
+      "acceptance_notes": "4 阶段视频广告导演工作流：分镜文本 → 首帧并行图 → 视频 → 配音 → 时间线"
+    },
+    {
+      "id": "golden_19_poster_with_texture_keyword_stays_nb3",
+      "category": "poster_typography",
+      "instruction": "用这张黑鞋做小红书封面海报，主标题写「AUTUMN DROP」，副标题写「经典焦糖生胶底与细腻麂皮」，3:4 4K",
+      "focus_brief": "节点：黑色德训鞋白底图（1200x800）",
+      "signals": {"vision": true, "image_count": 1},
+      "expect_playbooks": ["commercial_retouch", "poster_typography"],
+      "expect_strong_route": true,
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "海报即便含生胶底/麂皮词仍稳选 Nano Banana 3，且用户 3:4 4K 覆盖横图参考比例"
+    },
+    {
+      "id": "golden_20_stop_loss_dirty_floor_switch_gpt26",
+      "category": "stop_loss",
+      "instruction": "这张成片水泥墙面孔洞和地板污渍依然很脏没清理干净",
+      "focus_brief": "节点：Step1成片",
+      "signals": {"vision": true, "image_count": 1},
+      "expect_playbooks": ["commercial_retouch"],
+      "expect_strong_route": true,
+      "expect_image_model": "gpt-image-2.6-sunburst",
+      "acceptance_notes": "墙地去脏返工止损切换到 GPT-2.6 彻底净面"
+    },
+    {
+      "id": "golden_21_stop_loss_sawtooth_sole_switch_seedream",
+      "category": "stop_loss",
+      "instruction": "鞋底边缘还有明显锯齿而且麂皮纹理太毛躁不够自然",
+      "focus_brief": "节点：静物成品、鞋底实拍特写",
+      "signals": {"vision": true, "image_count": 2},
+      "expect_playbooks": ["commercial_retouch"],
+      "expect_strong_route": true,
+      "expect_image_model": "seedream-5-5",
+      "acceptance_notes": "材质/鞋底锯齿与毛躁问题止损切换到 Seedream 5.5"
+    },
+    {
+      "id": "golden_22_batch_empty_canvas_dual_ratio",
+      "category": "batch_table",
+      "instruction": "用多维表格批量规划 2 张 1:1 电商主图和 2 张 3:4 详情页，风格极简暖灰棚拍",
+      "focus_brief": "",
+      "signals": {},
+      "expect_playbooks": ["commercial_retouch", "batch_table"],
+      "expect_strong_route": true,
+      "acceptance_notes": "空画布建多维表格自动拆双表、不因空 inputs 的 input_modes 报 invalid_args"
+    },
+    {
+      "id": "golden_23_remove_logo_watermark_clean_still",
+      "category": "commercial_retouch",
+      "instruction": "把静物图背景上的 belle 水印和多余文字都去掉，角度和产品保持不变，3:4 4K",
+      "focus_brief": "节点：静物原图",
+      "signals": {"vision": true, "image_count": 1},
+      "expect_playbooks": ["commercial_retouch"],
+      "expect_strong_route": true,
+      "expect_image_model": "gemini-nano-banana-3",
+      "acceptance_notes": "商业去水印/去字保留角度，预选 Nano Banana 3 并锁 3:4 4K"
+    },
+    {
+      "id": "golden_24_short_thanks_no_bloat",
+      "category": "general",
+      "instruction": "好的，谢谢你",
+      "focus_brief": "",
+      "signals": {},
+      "expect_playbooks": [],
+      "expect_strong_route": false,
+      "acceptance_notes": "礼貌致谢零剧本注入、低成本直答"
     }
   ]
 }
