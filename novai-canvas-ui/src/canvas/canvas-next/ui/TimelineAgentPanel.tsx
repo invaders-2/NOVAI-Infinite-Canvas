@@ -265,15 +265,15 @@ export function TimelineAgentPanel({
 
   return <aside className="tle-agent-drawer" data-tl-agent-drawer aria-label="剪辑创作 Agent" onPointerDown={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}>
     <div className="tle-agent-head">
-      <button type="button" className="tle-agent-new" onClick={() => setMsgs([])} title="开启新对话">新对话</button>
+      <button type="button" className="tle-agent-new" onClick={() => setMsgs([])} title="开启新对话"><Icon name="plus" size="xs" /><span>新对话</span></button>
       <span className="grow" />
-      <button type="button" className="ib" aria-label="收起 Agent" title="收起 Agent" onClick={onClose}><Icon name="minus" size="s" /></button>
+      <button type="button" className="ib tle-agent-close" aria-label="收起 Agent" title="收起 Agent" onClick={onClose}><Icon name="x" size="s" /></button>
     </div>
 
     <div className="tle-agent-body" ref={scrollRef}>
       {!msgs.length ? <div className="tle-agent-empty">
-        <div className="tle-agent-orb" aria-hidden="true" />
-        <div className="tle-agent-title">让 创作Agent 辅助你的无限创意</div>
+        <div className="tle-agent-orb" aria-hidden="true"><Icon name="sparkle" size="s" /></div>
+        <div className="tle-agent-title">让创作助手辅助你的剪辑</div>
         <div className="tle-agent-prompts">
           {QUICK_PROMPTS.map((q) => <button key={q.label} type="button" className="tle-agent-prompt" data-agent-quick={q.label} onClick={() => void send(q.prompt, q.fast)}>
             <Icon name={q.icon} size="xs" />

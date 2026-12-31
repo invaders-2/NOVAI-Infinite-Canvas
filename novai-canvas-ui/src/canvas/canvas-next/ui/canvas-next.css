@@ -5130,7 +5130,7 @@ body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 .cn-root:not([data-theme=light]) .tle-studio .tle-tb-center .tle-tc{color:#f2f2f4}
 .cn-root:not([data-theme=light]) .tle-studio .tle-tb-center .tle-total{color:#a3a3ab}
 .cn-root:not([data-theme=light]) .tle-studio .tle-side{color:#eaeaee}
-.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-num,.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-sel,.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-input,.cn-root:not([data-theme=light]) .tle-studio .tle-side .pill{background:rgba(255,255,255,.07);color:#f0f0f3}
+.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-num,.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-sel,.cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-input,.cn-root:not([data-theme=light]) .tle-studio .tle-side .pill{background-color:rgba(255,255,255,.07);color:#f0f0f3}
 .cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-seg{background:rgba(255,255,255,.06)}
 .cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-seg button{color:#b7b7be}
 .cn-root:not([data-theme=light]) .tle-studio .tle-side .tle-seg button.on{background:rgba(255,255,255,.14);color:#fff}
@@ -5244,109 +5244,124 @@ body:has([data-tabledoc]) .cn-root .modal-bg{z-index:90}
 .cn-root .tle-side .tle-sec[data-sec="尺寸"] .tle-rc{gap:6px}
 
 
-/* 7) LibTV 全量对齐波次 1：字幕/文字预设卡、双语开关、子标签、全局画幅网格（遵循无边框磨砂玻璃体系） */
-.cn-root .tle-panel-stack{display:flex;flex-direction:column;gap:12px}
-.cn-root .tle-subtabs{display:flex;align-items:center;gap:14px;min-height:30px;padding-bottom:4px}
+/* 7) LibTV 全量对齐波次 1：字幕/文字预设卡、双语开关、子标签、全局画幅网格（统一 8/12/16 圆角与 Geist/系统字体、无边框磨砂玻璃体系） */
+.cn-root .tle-panel-stack{display:flex;flex-direction:column;gap:12px;font-family:var(--font)}
+.cn-root .tle-panel-stack :is(button,input,select,textarea){font-family:inherit}
+.cn-root .tle-subtabs{display:flex;align-items:center;gap:16px;min-height:30px;padding-bottom:4px}
 .cn-root .tle-subtabs button{position:relative;padding:5px 2px;font-size:13px;color:var(--fg2);font-weight:500;background:transparent;border:0}
 .cn-root .tle-subtabs button:hover:not(:disabled){color:var(--fg)}
 .cn-root .tle-subtabs button.on{color:var(--hi);font-weight:600}
 .cn-root .tle-subtabs button.on:after{content:"";position:absolute;left:0;right:0;bottom:0;height:2px;border-radius:2px;background:var(--hi)}
 .cn-root .tle-subtabs button:disabled{opacity:.4;cursor:not-allowed}
 .cn-root .tle-cats{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-.cn-root .tle-cats button{padding:4px 9px;border-radius:8px;font-size:12px;color:var(--fg2);background:transparent;border:0}
+.cn-root .tle-cats button{padding:5px 10px;border-radius:var(--r-s);font-size:12px;color:var(--fg2);background:rgba(var(--ink),.04);border:0;transition:background .14s ease,color .14s ease}
 .cn-root .tle-cats button:hover{background:var(--hover);color:var(--fg)}
-.cn-root .tle-cats button.on{background:rgba(var(--ink),.12);color:var(--hi);font-weight:600}
+.cn-root .tle-cats button.on{background:rgba(var(--ink),.13);color:var(--hi);font-weight:600}
 .cn-root .tle-kv-row{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12.5px;color:var(--fg1)}
-.cn-root .tle-kv-row .tle-sel{max-width:156px}
+.cn-root .tle-kv-row .tle-sel{max-width:168px;padding-right:24px;border-radius:var(--r-s)}
 .cn-root .tle-switch{position:relative;width:36px;height:20px;border-radius:999px;background:rgba(var(--ink),.18);border:0;padding:0;transition:background .16s ease}
 .cn-root .tle-switch i{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .16s ease}
 .cn-root .tle-switch.on{background:var(--solid)}
 .cn-root .tle-switch.on i{transform:translateX(16px)}
 .cn-root .tle-style-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.cn-root .tle-style-card{position:relative;display:grid;place-items:center;min-height:62px;padding:8px 6px;border-radius:10px;background:var(--sunken);border:0;box-shadow:0 1px 4px rgba(0,0,0,.14);transition:transform .12s ease,background .14s ease,box-shadow .14s ease;overflow:hidden}
-.cn-root .tle-style-card:hover{background:var(--hover);transform:translateY(-1px)}
-.cn-root .tle-style-card.on{box-shadow:0 4px 14px rgba(0,0,0,.28);background:rgba(var(--ink),.16)}
-.cn-root .tle-style-card.on:after{content:"";position:absolute;top:6px;right:6px;width:7px;height:7px;border-radius:50%;background:var(--solid)}
+.cn-root .tle-style-card{position:relative;display:grid;place-items:center;min-height:62px;padding:8px 8px;border-radius:var(--r-m);background:linear-gradient(135deg,#222328,#141519);border:0;box-shadow:0 2px 6px rgba(0,0,0,.16);transition:transform .12s ease,filter .14s ease,box-shadow .14s ease;overflow:hidden}
+.cn-root .tle-style-card:hover{filter:brightness(1.1);transform:translateY(-1px)}
+.cn-root .tle-style-card.on{box-shadow:0 6px 18px rgba(0,0,0,.32);filter:brightness(1.14)}
+.cn-root .tle-style-card.on:after{content:"";position:absolute;top:7px;right:7px;width:7px;height:7px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45)}
 .cn-root .tle-style-sample{font-size:14px;line-height:1.25;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cn-root .tle-sub-t2{color:var(--fg2);font-size:11.5px}
 .cn-root .tle-ratio-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.cn-root .tle-ratio-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:64px;padding:8px 4px;border-radius:10px;background:var(--sunken);color:var(--fg2);font-size:11.5px;border:0;transition:background .14s ease,color .14s ease}
+.cn-root .tle-ratio-card{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:64px;padding:8px 4px;border-radius:var(--r-m);background:var(--sunken);color:var(--fg2);font-size:11.5px;font-variant-numeric:tabular-nums;border:0;transition:background .14s ease,color .14s ease}
 .cn-root .tle-ratio-card:hover{background:var(--hover);color:var(--fg)}
-.cn-root .tle-ratio-card.on{background:rgba(var(--ink),.16);color:var(--hi);font-weight:600;box-shadow:0 3px 10px rgba(0,0,0,.18)}
+.cn-root .tle-ratio-card.on{background:rgba(var(--ink),.15);color:var(--hi);font-weight:600;box-shadow:0 3px 10px rgba(0,0,0,.14)}
 .cn-root .tle-ratio-box{display:inline-block;border:1.5px solid currentColor;border-radius:3px;opacity:.9}
 .cn-root .tle-custom-ratio{display:flex;align-items:center;gap:6px;margin-top:8px}
-.cn-root .tle-custom-ratio .tle-num{width:56px}
-.cn-root .tle-custom-ratio .tle-sel{flex:1;min-width:0}
+.cn-root .tle-custom-ratio .tle-num{width:56px;border-radius:var(--r-s)}
+.cn-root .tle-custom-ratio .tle-sel{flex:1;min-width:0;border-radius:var(--r-s)}
 .cn-root .tle-sr-ratio{margin-top:8px;width:100%}
 
-/* 8) LibTV 全量对齐波次 2：独立调色轨 + 智能调色预设/LUT/基础/质感/HSL（无边框磨砂玻璃体系） */
-.cn-root .tle-clip.k-color{background:linear-gradient(135deg,#4f4568,#3a3f5c);color:#f3f1ff}
-.cn-root .tle-zbar.k-color{background:#4f4568}
+/* 8) LibTV 全量对齐波次 2：独立调色轨（统一灰白中性色系）+ 智能调色预设/LUT/基础/质感/HSL */
+.cn-root .tle .tle-clip.k-color{background-color:#54535a}
+.cn-root[data-theme=light] .tle .tle-clip.k-color{background-color:rgba(var(--ink),.13);color:var(--fg)}
+.cn-root .tle-zbar.k-color{background:rgba(var(--ink),.28)}
 .cn-root .tle-color-grid{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:12px 10px!important}
 .cn-root .tle-color-card-wrap{position:relative;display:grid}
-.cn-root .tle-color-card-wrap .tle-preset i{aspect-ratio:16/10!important}
-.cn-root .tle-color-add,.cn-root .tle-color-del{position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:7px;display:grid;place-items:center;background:rgba(16,16,20,.72);color:#fff;opacity:0;transition:opacity .12s ease,background .12s ease;backdrop-filter:blur(12px);border:0;z-index:2}
+.cn-root .tle-color-card-wrap .tle-preset i{aspect-ratio:16/10!important;border-radius:var(--r-m)!important}
+.cn-root .tle-color-add,.cn-root .tle-color-del{position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:var(--r-s);display:grid;place-items:center;background:rgba(16,16,20,.74);color:#fff;opacity:0;transition:opacity .12s ease,background .12s ease;backdrop-filter:blur(12px);border:0;z-index:2}
 .cn-root .tle-color-del{right:auto;left:6px}
 .cn-root .tle-color-card-wrap:is(:hover,:focus-within) :is(.tle-color-add,.tle-color-del){opacity:1}
 .cn-root .tle-color-add:hover,.cn-root .tle-color-del:hover{background:rgba(28,28,34,.92)}
-.cn-root .tle-lut-upload{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:84px;border-radius:10px;background:var(--sunken);color:var(--fg2);font-size:12px;border:0;transition:background .14s ease,color .14s ease}
+.cn-root .tle-lut-upload{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:84px;border-radius:var(--r-m);background:var(--sunken);color:var(--fg2);font-size:12px;border:0;transition:background .14s ease,color .14s ease}
 .cn-root .tle-lut-upload:hover{background:var(--hover);color:var(--fg)}
-.cn-root .tle-lut-plus{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:rgba(var(--ink),.08)}
-.cn-root .tle-csec{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:10px;background:var(--sunken)}
+.cn-root .tle-lut-plus{width:28px;height:28px;border-radius:var(--r-s);display:grid;place-items:center;background:rgba(var(--ink),.08)}
+.cn-root .tle-csec{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:var(--r-m);background:var(--sunken)}
 .cn-root .tle-csec-h{font-size:12.5px;font-weight:600;color:var(--fg1)}
-.cn-root .tle-cslider{display:flex;flex-direction:column;gap:4px}
+.cn-root .tle-cslider{display:flex;flex-direction:column;gap:5px}
 .cn-root .tle-cslider-hd{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--fg2)}
-.cn-root .tle-cslider-num{width:48px;height:22px;padding:0 5px;border-radius:6px;background:rgba(var(--ink),.07);color:var(--fg);text-align:right;font-size:11.5px;border:0}
-.cn-root .tle-cslider-rng{width:100%;height:4px;accent-color:var(--solid);cursor:pointer}
+.cn-root .tle-cslider-num{width:50px;height:24px;padding:0 6px;border-radius:var(--r-s);background:rgba(var(--ink),.07);color:var(--fg);text-align:right;font:500 11.5px/1 var(--mono);font-variant-numeric:tabular-nums;border:0}
+.cn-root .tle-cslider-rng{appearance:none;-webkit-appearance:none;width:100%;height:4px;border-radius:4px;background:rgba(var(--ink),.18);accent-color:var(--fg);cursor:pointer}
 .cn-root .tle-hsl-dots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-bottom:4px}
-.cn-root .tle-hsl-dot{position:relative;display:flex;align-items:center;justify-content:center;gap:4px;padding:5px 4px;border-radius:8px;background:rgba(var(--ink),.05);color:var(--fg2);font-size:11px;border:0}
+.cn-root .tle-hsl-dot{position:relative;display:flex;align-items:center;justify-content:center;gap:4px;padding:5px 4px;border-radius:var(--r-s);background:rgba(var(--ink),.05);color:var(--fg2);font-size:11px;border:0}
 .cn-root .tle-hsl-dot i{width:9px;height:9px;border-radius:50%;flex:none}
 .cn-root .tle-hsl-dot.on{background:rgba(var(--ink),.16);color:var(--hi);font-weight:600}
 .cn-root .tle-hsl-dot.dirty:after{content:"";position:absolute;top:3px;right:3px;width:5px;height:5px;border-radius:50%;background:var(--solid)}
-.cn-root .tle-color-foot{position:sticky;bottom:0;padding-top:6px}
+.cn-root .tle-color-foot{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:4px}
+.cn-root .tle-color-foot .pill{justify-content:center;height:32px;border-radius:var(--r-s)}
 
-/* 9) LibTV 全量对齐波次 3：剪辑器右侧内嵌对话 Agent + 脚本顶栏进度与示例连线（无边框磨砂玻璃体系） */
-.cn-root .tle-agent-drawer{width:336px;flex:none;display:flex;flex-direction:column;gap:12px;padding:14px;border-radius:14px;background:color-mix(in srgb,var(--panel) 84%,transparent);backdrop-filter:blur(32px) saturate(180%);box-shadow:0 8px 28px rgba(0,0,0,.22);overflow:hidden}
-.cn-root .tle-agent-head{display:flex;align-items:center;gap:8px;min-height:28px}
-.cn-root .tle-agent-new{font-size:13px;font-weight:600;color:var(--fg);padding:4px 8px;border-radius:8px;background:transparent;border:0}
+/* 9) LibTV 全量对齐波次 3：剪辑器右侧内嵌对话 Agent（灰白磨砂体系）+ 脚本顶栏进度与示例连线 */
+.cn-root .tle-agent-drawer{width:336px;flex:none;margin:6px 12px 6px 0;display:flex;flex-direction:column;gap:12px;padding:14px;border-radius:var(--r-l);background:color-mix(in srgb,var(--panel) 84%,transparent);-webkit-backdrop-filter:var(--glass-blur);backdrop-filter:var(--glass-blur);box-shadow:0 12px 34px rgba(0,0,0,.18),0 2px 8px rgba(0,0,0,.08);overflow:hidden;font-family:var(--font)}
+.cn-root[data-theme=light] .tle-agent-drawer{background:rgba(255,255,255,.86);box-shadow:0 12px 32px rgba(0,0,0,.08),0 2px 8px rgba(0,0,0,.04)}
+.cn-root .tle-agent-drawer :is(button,input,select,textarea){font-family:inherit}
+.cn-root .tle-agent-head{display:flex;align-items:center;gap:8px;min-height:30px}
+.cn-root .tle-agent-new{display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:600;color:var(--fg);height:30px;padding:0 10px;border-radius:var(--r-s);background:rgba(var(--ink),.05);border:0;transition:background .14s ease}
 .cn-root .tle-agent-new:hover{background:var(--hover)}
+.cn-root .tle-agent-close{width:28px!important;height:28px!important;border-radius:var(--r-s)!important}
 .cn-root .tle-agent-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:10px;padding:4px 2px}
 .cn-root .tle-agent-empty{margin:auto 0;display:flex;flex-direction:column;align-items:center;gap:14px;padding:12px 4px}
-.cn-root .tle-agent-orb{width:38px;height:38px;border-radius:50%;background:radial-gradient(circle at 32% 28%,#d8f5ff 0%,#63b4ff 42%,#3c6cf0 75%,#232d68 100%);box-shadow:0 4px 18px rgba(99,180,255,.42)}
-.cn-root .tle-agent-orb.sm{width:20px;height:20px;display:inline-block;flex:none}
-.cn-root .tle-agent-title{font-size:14px;font-weight:600;color:var(--hi);text-align:center}
+.cn-root .tle-agent-orb{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;color:var(--on-solid);background:radial-gradient(circle at 32% 28%,rgba(var(--ink),.25) 0%,var(--solid) 72%);box-shadow:0 6px 20px rgba(0,0,0,.18)}
+.cn-root .tle-agent-orb.sm{width:18px;height:18px;display:inline-grid;flex:none;box-shadow:none}
+.cn-root .tle-agent-title{font-size:14px;font-weight:600;color:var(--hi);text-align:center;letter-spacing:-.01em}
 .cn-root .tle-agent-prompts{width:100%;display:flex;flex-direction:column;gap:6px}
-.cn-root .tle-agent-prompt{display:flex;align-items:center;gap:8px;width:100%;padding:9px 10px;border-radius:10px;background:var(--sunken);color:var(--fg1);font-size:12.5px;text-align:left;border:0;transition:background .14s ease,color .14s ease}
+.cn-root .tle-agent-prompt{display:flex;align-items:center;gap:8px;width:100%;padding:9px 11px;border-radius:var(--r-m);background:var(--sunken);color:var(--fg1);font-size:12.5px;text-align:left;border:0;transition:background .14s ease,color .14s ease}
 .cn-root .tle-agent-prompt:hover{background:var(--hover);color:var(--hi)}
 .cn-root .tle-agent-prompt span{flex:1;min-width:0}
 .cn-root .tle-agent-arrow{opacity:.55}
 .cn-root .tle-agent-msgs{display:flex;flex-direction:column;gap:10px}
 .cn-root .tle-agent-msg{display:flex}
 .cn-root .tle-agent-msg.user{justify-content:flex-end}
-.cn-root .tle-agent-bubble{max-width:90%;padding:9px 11px;border-radius:12px;font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;background:var(--sunken);color:var(--fg)}
-.cn-root .tle-agent-msg.user .tle-agent-bubble{background:rgba(var(--ink),.14);color:var(--hi)}
+.cn-root .tle-agent-bubble{max-width:90%;padding:9px 12px;border-radius:var(--r-m);font-size:12.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;background:var(--sunken);color:var(--fg)}
+.cn-root .tle-agent-msg.user .tle-agent-bubble{background:rgba(var(--ink),.12);color:var(--hi)}
 .cn-root .tle-agent-foot{display:flex;flex-direction:column;gap:8px;flex:none}
 .cn-root .tle-agent-chips{display:flex;flex-wrap:wrap;gap:6px}
-.cn-root .tle-agent-composer{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;background:var(--sunken)}
+.cn-root .tle-agent-chips .pill{height:26px;padding:0 9px;border-radius:var(--r-s);background:rgba(var(--ink),.055);color:var(--fg2);font-size:11.5px;gap:4px}
+.cn-root .tle-agent-chips .pill:hover{background:rgba(var(--ink),.11);color:var(--hi)}
+.cn-root .tle-agent-composer{display:flex;flex-direction:column;gap:8px;padding:10px 11px;border-radius:var(--r-m);background:var(--sunken)}
 .cn-root .tle-agent-ctx{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--fg2)}
-.cn-root .tle-agent-input{width:100%;resize:none;border:0;background:transparent;color:var(--fg);font-size:12.5px;line-height:1.5;outline:none}
+.cn-root .tle-agent-input{width:100%;resize:none;border:0;background:transparent;color:var(--fg);font-family:var(--font);font-size:12.5px;line-height:1.55;outline:none}
 .cn-root .tle-agent-bar{display:flex;align-items:center;gap:8px}
-.cn-root .tle-agent-mode{height:26px;font-size:11.5px;padding:0 22px 0 8px}
-.cn-root .tle-agent-send{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--solid);color:var(--on-solid);border:0}
-.cn-root .tle-agent-send:disabled{opacity:.38}
+.cn-root .tle-agent-mode{height:26px;font-size:11.5px;padding:0 24px 0 8px;border-radius:var(--r-s)}
+.cn-root .tle-agent-send{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--solid);color:var(--on-solid);border:0;transition:opacity .14s ease,transform .1s ease}
+.cn-root .tle-agent-send:hover:not(:disabled){opacity:.88}
+.cn-root .tle-agent-send:active:not(:disabled){transform:scale(.95)}
+.cn-root .tle-agent-send:disabled{opacity:.32}
 .cn-root .sc-step-sub{display:block;font-size:10.5px;font-weight:400;color:var(--fg2);line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.cn-root .sc-readiness{font-size:12px;color:var(--fg2);padding:4px 10px;border-radius:999px;background:rgba(var(--ink),.06);white-space:nowrap}
-.cn-root .sc-readiness.ready{background:rgba(46,160,67,.16);color:#3fb950;font-weight:600}
+.cn-root .sc-readiness{font:500 12px/1 var(--sp-font);font-variant-numeric:tabular-nums;color:var(--fg2);height:28px;display:inline-flex;align-items:center;padding:0 10px;border-radius:999px;background:rgba(var(--ink),.06);white-space:nowrap}
+.cn-root .sc-readiness.ready{background:var(--sp-success-fill);color:var(--sp-success);font-weight:600}
 .cn-root .sn-empty{position:relative}
-.cn-root .sn-sample-btn{position:absolute;top:10px;right:10px;margin:0;display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:4px 9px;border-radius:999px;background:rgba(var(--ink),.07);color:var(--fg2);font-size:11px;border:0;transition:background .14s ease,color .14s ease}
+.cn-root .sn-sample-btn{position:absolute;top:10px;right:10px;margin:0;display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:4px 10px;border-radius:999px;background:rgba(var(--ink),.07);color:var(--fg2);font:400 11px/1.2 var(--sp-font);border:0;transition:background .14s ease,color .14s ease}
 .cn-root .sn-sample-btn:hover{background:rgba(var(--ink),.14);color:var(--hi)}
 .cn-root .sn-to-tl{margin-top:6px;background:rgba(var(--ink),.08)}
 
 /* 10) LibTV 全量对齐波次 4：智能配乐面板 + 声音分离组合按钮 */
-.cn-root .tle-music-hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:14px 10px;border-radius:12px;background:var(--sunken)}
-.cn-root .tle-music-ic{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;background:rgba(var(--ink),.08);color:var(--hi)}
+.cn-root .tle-music-seg{width:100%}
+.cn-root .tle-music-seg button{flex:1}
+.cn-root .tle-music-hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:14px 12px;border-radius:var(--r-m);background:var(--sunken)}
+.cn-root .tle-music-ic{width:36px;height:36px;border-radius:var(--r-s);display:grid;place-items:center;background:rgba(var(--ink),.08);color:var(--hi)}
+.cn-root .tle-music-ta{resize:none!important;border-radius:var(--r-m)!important;font-family:var(--font)!important;font-size:12.5px!important;line-height:1.55!important}
+.cn-root .tle-music-acts{width:100%}
+.cn-root .tle-music-cta{width:100%;height:34px!important;justify-content:center;border-radius:var(--r-s)!important;font-weight:600}
 .cn-root .tle-music-list{display:flex;flex-direction:column;gap:10px}
-.cn-root .tle-music-item{display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:10px;background:var(--sunken)}
+.cn-root .tle-music-item{display:flex;flex-direction:column;gap:6px;padding:12px;border-radius:var(--r-m);background:var(--sunken)}
 .cn-root .tle-music-item-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px}
 .cn-root .tle-music-prompt{margin:0;font-size:11.5px;color:var(--fg2);line-height:1.45}
 .cn-root .tle-music-audio{width:100%;height:30px}

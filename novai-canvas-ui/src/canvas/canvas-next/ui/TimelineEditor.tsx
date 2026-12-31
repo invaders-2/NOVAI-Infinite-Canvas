@@ -2822,7 +2822,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
           </>)}
         {sourcePanel(true)}
       </> : <div className="tle-panel-stack tle-music-panel" data-tl-music-panel>
-        <div className="tle-subtabs" role="tablist" aria-label="智能配乐分区">
+        <div className="tle-seg tle-music-seg" role="tablist" aria-label="智能配乐分区">
           <button type="button" role="tab" aria-selected={musicSubTab === "gen"} className={musicSubTab === "gen" ? "on" : ""} onClick={() => setMusicSubTab("gen")}>生成配乐</button>
           <button type="button" role="tab" aria-selected={musicSubTab === "history"} className={musicSubTab === "history" ? "on" : ""} onClick={() => setMusicSubTab("history")}>生成历史{musicHistory.length ? ` (${musicHistory.length})` : ""}</button>
         </div>
@@ -2843,10 +2843,10 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
             {["电影史诗", "轻快 Vlog", "悬疑紧张", "国风古韵", "电商节奏", "温暖抒情"].map((st) =>
               <button key={st} type="button" className={musicStyle === st ? "on" : ""} onClick={() => setMusicStyle(st)}>{st}</button>)}
           </div>
-          <textarea className="tle-ta" data-tl="music-mood" rows={2} value={musicMood} placeholder="补充配乐情绪或乐器要求（可选），例如：钢琴渐入，高潮弦乐推进"
+          <textarea className="tle-ta tle-music-ta" data-tl="music-mood" rows={3} value={musicMood} placeholder="补充配乐情绪或乐器要求（可选），例如：钢琴渐入，高潮弦乐推进"
             onChange={(e) => setMusicMood(e.target.value)} />
-          <div className="tle-side-acts">
-            <button type="button" className="pill strong" data-tl="gen-music" disabled={!total || !!busy} onClick={() => void generateSmartMusic()}>
+          <div className="tle-side-acts tle-music-acts">
+            <button type="button" className="pill strong tle-music-cta" data-tl="gen-music" disabled={!total || !!busy} onClick={() => void generateSmartMusic()}>
               <Icon name="sparkle" size="xs" />开始分析并生成
             </button>
           </div>
@@ -3231,7 +3231,7 @@ export function TimelineEditor({ node, full, onFull, dock, onDock, session, quic
         </div>
       </div>
       {timelineLanes}
-      {studio && !agentOpen ? <button className="tle-assistant-fab tipT" data-tl="assistant" aria-label="告诉我你想怎么剪？" data-tip="打开剪辑创作 Agent" title="告诉我你想怎么剪？" onPointerDown={stopOnControl} onClick={() => setAgentOpen(true)}><span>告诉我你想怎么剪？</span><i className="tle-agent-orb sm" aria-hidden="true" /></button> : null}
+      {studio && !agentOpen ? <button className="tle-assistant-fab tipT" data-tl="assistant" aria-label="告诉我你想怎么剪？" data-tip="打开剪辑创作助手" title="告诉我你想怎么剪？" onPointerDown={stopOnControl} onClick={() => setAgentOpen(true)}><span>告诉我你想怎么剪？</span><span className="tle-agent-orb sm" aria-hidden="true"><Icon name="sparkle" size="xs" /></span></button> : null}
     </div> : null}
 
     {quick ? createPortal(<div className={"tle tle-float" + (!clips.length ? " tle-blank" : "")} data-timeline-dock={node.id}

@@ -192,7 +192,7 @@ export const TEXT_PRESETS: TextPreset[] = [
       textPreset: "default", fontSize: 6.5, fontWeight: 600, fontFamily: SANS,
       textColor: "#ffffff", strokeColor: "#000000", strokeWidth: 0,
       bgColor: "#000000", bgAlpha: 0, bgRadius: 8, letterSpacing: 0, lineHeight: 1.3,
-      animIn: "fade", animOut: "fade",
+      animIn: "none", animOut: "none",
     },
   },
   {
@@ -201,7 +201,7 @@ export const TEXT_PRESETS: TextPreset[] = [
       textPreset: "highlight", fontSize: 7.5, fontWeight: 800, fontFamily: IMPACT,
       textColor: "#f2ff49", strokeColor: "#111111", strokeWidth: 4,
       bgColor: "#111111", bgAlpha: 0, bgRadius: 10, letterSpacing: 0.04, lineHeight: 1.25,
-      animIn: "rise", animOut: "fade",
+      animIn: "none", animOut: "none",
     },
   },
   {
@@ -210,7 +210,7 @@ export const TEXT_PRESETS: TextPreset[] = [
       textPreset: "slogan", fontSize: 6.8, fontWeight: 700, fontFamily: SANS,
       textColor: "#ffffff", strokeColor: "#000000", strokeWidth: 0,
       bgColor: "#111216", bgAlpha: 72, bgRadius: 14, letterSpacing: 0.1, lineHeight: 1.3,
-      animIn: "rise", animOut: "fade",
+      animIn: "none", animOut: "none",
     },
   },
   {
@@ -219,7 +219,7 @@ export const TEXT_PRESETS: TextPreset[] = [
       textPreset: "film-title", fontSize: 9.5, fontWeight: 500, fontFamily: SERIF,
       textColor: "#f5f1e6", strokeColor: "#000000", strokeWidth: 0,
       bgColor: "#000000", bgAlpha: 0, bgRadius: 0, letterSpacing: 0.24, lineHeight: 1.35,
-      animIn: "fade", animOut: "fade",
+      animIn: "none", animOut: "none",
     },
   },
   {
@@ -228,7 +228,7 @@ export const TEXT_PRESETS: TextPreset[] = [
       textPreset: "ancient-title", fontSize: 9.8, fontWeight: 600, fontFamily: SERIF,
       textColor: "#eed5ad", strokeColor: "#24160c", strokeWidth: 2,
       bgColor: "#000000", bgAlpha: 0, bgRadius: 0, letterSpacing: 0.22, lineHeight: 1.35,
-      animIn: "fade", animOut: "fade",
+      animIn: "none", animOut: "none",
     },
   },
   {
@@ -237,7 +237,7 @@ export const TEXT_PRESETS: TextPreset[] = [
       textPreset: "chapter", fontSize: 6.2, fontWeight: 600, fontFamily: SERIF,
       textColor: "#eef0f5", strokeColor: "#000000", strokeWidth: 0,
       bgColor: "#0f1014", bgAlpha: 64, bgRadius: 6, letterSpacing: 0.18, lineHeight: 1.4,
-      animIn: "fade", animOut: "fade",
+      animIn: "none", animOut: "none",
     },
   },
   {
@@ -255,7 +255,7 @@ export const TEXT_PRESETS: TextPreset[] = [
       textPreset: "handnote", fontSize: 7.4, fontWeight: 500, fontFamily: HAND,
       textColor: "#fff8e8", strokeColor: "#1a1714", strokeWidth: 2,
       bgColor: "#000000", bgAlpha: 0, bgRadius: 0, letterSpacing: 0.06, lineHeight: 1.35,
-      animIn: "rise", animOut: "fade",
+      animIn: "none", animOut: "none",
     },
   },
   {
@@ -264,7 +264,7 @@ export const TEXT_PRESETS: TextPreset[] = [
       textPreset: "luxury-min", fontSize: 6.0, fontWeight: 400, fontFamily: SANS,
       textColor: "#f7f8fb", strokeColor: "#000000", strokeWidth: 0,
       bgColor: "#000000", bgAlpha: 0, bgRadius: 0, letterSpacing: 0.28, lineHeight: 1.4,
-      animIn: "fade", animOut: "fade",
+      animIn: "none", animOut: "none",
     },
   },
 ];
