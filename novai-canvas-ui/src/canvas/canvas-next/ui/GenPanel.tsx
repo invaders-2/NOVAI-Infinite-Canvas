@@ -64,7 +64,7 @@ import { createSegRetake, replaceSourceWithTake, segRetakeOf, segRetakeReady, Se
 import type { CanvasStore } from "../store";
 import { openModelMenu } from "./ModelMenu";
 import { NodePanel, NodePanelTop, NodePanelPortal, PresetAction, SendAction } from "./NodePanel";
-import { layoutPanelBelow, PANEL_NATURAL_WIDTH } from "./panelLayout";
+import { layoutPanelBelow, PANEL_MIN_READABLE, PANEL_NATURAL_WIDTH } from "./panelLayout";
 import "./panel-fixed.css";
 
 /**
@@ -187,23 +187,18 @@ export function SelectionUI() {
           minReadable: batchExpanded ? 340 : undefined,
           gap: 14,
           stripH: srH,
-          noShift: dragging,
+          noShift: true,
         });
-        const rawLeft = out.left - out.shiftX, rawTop = out.top - out.shiftY;
+        // 不主动平移画布视口（避免节点拖到窗口边缘松手后整块画布回跳）：面板只在安全区内限位
+        const rightLimit = Math.max(leftSafe, sr.width - 8);
+        const minH = Math.min(batchExpanded ? 340 : PANEL_MIN_READABLE, Math.max(120, bottomEdge - topSafe));
+        const clampedLeft = clamp(out.left, leftSafe, Math.max(leftSafe, rightLimit - out.width));
+        const clampedTop = clamp(out.top, topSafe, Math.max(topSafe, bottomEdge - minH));
+        const maxHeight = Math.max(120, bottomEdge - clampedTop);
         const wpx = out.width + "px"; if (gpEl.style.width !== wpx) gpEl.style.width = wpx;
-        const mhpx = out.maxHeight + "px"; if (gpEl.style.maxHeight !== mhpx) gpEl.style.maxHeight = mhpx;
-        // 浮点残差（如 4.5e-13 px）绝对不能再触发 setView：会让订阅微任务无限重跑并把视口漂移；小于 0.05px 的位移视为已对齐。
-        const applyShift = !dragging && (Math.abs(out.shiftX) > 0.05 || Math.abs(out.shiftY) > 0.05);
-        if (applyShift) {
-          const v = store.state.view;
-          const nx = v.x + out.shiftX, ny = v.y + out.shiftY;
-          if (nx !== v.x || ny !== v.y) store.setView({ ...v, x: nx, y: ny });
-          gpBox = { left: out.left, top: out.top, width: out.width };
-          if (srEl) stripBox = { left: out.left, top: out.top - out.gap - srH, width: out.width };
-        } else {
-          gpBox = { left: rawLeft, top: rawTop, width: out.width };
-          if (srEl) stripBox = { left: rawLeft, top: rawTop - out.gap - srH, width: out.width };
-        }
+        const mhpx = maxHeight + "px"; if (gpEl.style.maxHeight !== mhpx) gpEl.style.maxHeight = mhpx;
+        gpBox = { left: clampedLeft, top: clampedTop, width: out.width };
+        if (srEl) stripBox = { left: clampedLeft, top: clampedTop - out.gap - srH, width: out.width };
         gpEl.dataset.panelMode = out.mode;
         gpEl.dataset.panelGap = String(out.gap);
       }
